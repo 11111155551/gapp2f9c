@@ -283,11 +283,11 @@ class MediaProxy {
         final inner = base64.decode(base64.normalize(
           utf8.decode(bytes).replaceAll(RegExp(r'\s'), ''),
         ));
-        bytes = gzip.decode(inner);
+        bytes = Uint8List.fromList(gzip.decode(inner));
       } catch (_) {}
     } else if (bytes.length > 2 && bytes[0] == 0x1f && bytes[1] == 0x8b) {
       try {
-        bytes = gzip.decode(bytes);
+        bytes = Uint8List.fromList(gzip.decode(bytes));
       } catch (_) {}
     }
     final text = utf8.decode(bytes, allowMalformed: true);
