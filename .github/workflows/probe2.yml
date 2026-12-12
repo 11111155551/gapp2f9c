@@ -4,14 +4,12 @@ on:
 jobs:
   p:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
       - run: pip install pycryptodome
-      - run: python3 tools/bt_login.py > bt-login.log 2>&1 || true
-      - run: cat bt-login.log
       - run: |
-          git config user.name bot && git config user.email bot@local
-          git add bt-login.log && git commit -m "login log" || true
-          git push || true
+          python3 tools/bt_login.py > bt-login.log 2>&1 || true
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          cat bt-login.log >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+      - run: cat bt-login.log
