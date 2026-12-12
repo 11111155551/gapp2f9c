@@ -33,7 +33,7 @@ env:
   UPDATE_SERVER_URL: ${{ vars.UPDATE_SERVER_URL }}
   MODULE_UPDATE_URL: ${{ vars.MODULE_UPDATE_URL }}
   MODULE_UPDATE_PUBLIC_KEY: ${{ vars.MODULE_UPDATE_PUBLIC_KEY }}
-  PACKAGE_NAME: ${{ vars.PACKAGE_NAME }}
+  PACKAGE_NAME: 'com.jiaguoliang.candy'
   BUNDLED_MODULES: 'bundled-modules/hongguo'
   PYTHONUTF8: '1'
   PROJECT_URL: ${{ vars.PROJECT_URL }}
