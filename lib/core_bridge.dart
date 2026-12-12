@@ -1810,11 +1810,26 @@ class NativeRepository extends AppRepository {
         _rememberMemoryCover(key, Uint8List.fromList(bytes)),
       );
     }
-    final result = await _call({
-      'action': 'cover',
-      'drama': drama.toJson(),
-      'force': force,
-    });
+    Map<String, dynamic> result;
+    try {
+      result = await _call({
+        'action': 'cover',
+        'drama': drama.toJson(),
+        'force': force,
+      });
+    } catch (error) {
+      // core 侧取图失败（源站防盗链、UA 被拒、跨域 302 等）时，
+      // 用 Dart 侧再试一次：换浏览器 UA + 同域 Referer，很多站的封面能救回来。
+      final fallback = await _fetchCoverDirect(drama.cover);
+      if (fallback != null) {
+        _authorize(drama.source);
+        if (epoch != access?.profileEpoch) {
+          throw AppFailure(tr('用户已切换，请重新操作'));
+        }
+        return CoverAsset.memory(_rememberMemoryCover(key, fallback));
+      }
+      throw AppFailure(tr('海报暂不可用'));
+    }
     if (result['bytes'] case final String encoded when encoded.isNotEmpty) {
       return CoverAsset.memory(
         _rememberMemoryCover(key, base64Decode(encoded)),
@@ -1829,7 +1844,29 @@ class NativeRepository extends AppRepository {
       return CoverAsset.memory(_rememberMemoryCover(key, bytes));
     }
     final file = result['path'] as String? ?? '';
-    if (file.isEmpty) throw AppFailure(tr('海报暂不可用'));
+    if (file.isEmpty) {
+      final fallback = await _fetchCoverDirect(drama.cover);
+      if (fallback != null) {
+        _authorize(drama.source);
+        return CoverAsset.memory(_rememberMemoryCover(key, fallback));
+      }
+      throw AppFailure(tr('海报暂不可用'));
+    }
+    // core 有时把源站的错误页（几百字节的 text/plain）当成图片存下来了，
+    // 界面就显示成一片空白。这种小文件也走一次直连。
+    if (result['heic'] != true && force) {
+      var size = 0;
+      try {
+        size = await File(file).length();
+      } catch (_) {}
+      if (size < 1024) {
+        final fallback = await _fetchCoverDirect(drama.cover);
+        if (fallback != null) {
+          _authorize(drama.source);
+          return CoverAsset.memory(_rememberMemoryCover(key, fallback));
+        }
+      }
+    }
     if (result['heic'] != true) {
       return CoverAsset.file(_rememberCover(key, file));
     }
@@ -1857,6 +1894,67 @@ class NativeRepository extends AppRepository {
       _memoryCovers.remove(_memoryCovers.keys.first);
     }
     return bytes;
+  }
+
+  /// 直连抓封面：core 走的是自带 UA，很多站（尤其看图床和秀场站）会直接
+  /// 403 或回一张错误图。这里换成手机浏览器 UA + 同域 Referer 再取一次，
+  /// 只接受像样的图片字节，避免把错误页当封面缓存下来。
+  Future<Uint8List?> _fetchCoverDirect(String raw) async {
+    final uri = Uri.tryParse(raw.trim());
+    if (uri == null || uri.host.isEmpty) return null;
+    if (uri.scheme != 'http' && uri.scheme != 'https') return null;
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 8)
+      ..autoUncompress = true;
+    try {
+      final request = await client.getUrl(uri);
+      request.followRedirects = true;
+      request.headers.set(
+        HttpHeaders.userAgentHeader,
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) '
+        'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 '
+        'Mobile/15E148 Safari/604.1',
+      );
+      request.headers.set(
+        HttpHeaders.refererHeader,
+        '${uri.scheme}://${uri.host}/',
+      );
+      final response = await request.close().timeout(
+        const Duration(seconds: 12),
+      );
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        return null;
+      }
+      final bytes = await response
+          .fold<List<int>>([], (all, chunk) => all..addAll(chunk))
+          .timeout(const Duration(seconds: 20));
+      // 小于 1KB 基本是“图片不存在/防盗链”的占位返回
+      if (bytes.length < 1024) return null;
+      // 认一下文件头，别把 HTML 当图
+      final head = bytes.length >= 12 ? bytes.sublist(0, 12) : bytes;
+      final isJpeg = head.length > 3 && head[0] == 0xFF && head[1] == 0xD8;
+      final isPng =
+          head.length > 8 && head[0] == 0x89 && head[1] == 0x50;
+      final isGif = head.length > 3 && head[0] == 0x47 && head[1] == 0x49;
+      final isWebp =
+          head.length > 12 &&
+          head[0] == 0x52 &&
+          head[1] == 0x49 &&
+          head[8] == 0x57 &&
+          head[9] == 0x45;
+      final isHeic =
+          head.length > 12 &&
+          head[4] == 0x66 &&
+          head[5] == 0x74 &&
+          head[6] == 0x79 &&
+          head[7] == 0x70;
+      if (!isJpeg && !isPng && !isGif && !isWebp && !isHeic) return null;
+      return Uint8List.fromList(bytes);
+    } catch (_) {
+      return null;
+    } finally {
+      client.close(force: true);
+    }
   }
 
   @override
