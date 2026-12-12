@@ -762,37 +762,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
     if (!mounted) return;
     final session = _session;
     final state = session.player.state;
-    final playing = !session.paused && session.error == null;
     if (Platform.isIOS) {
-      final opened = session.videoOpened;
-      final hasVideo =
-          !session.audio && (opened && session.aspectKnown || _pip.active);
-      _pip.updateIOS(
-        hasVideo
-            ? (
-                player: session.player,
-                generation: session.videoGeneration,
-                acceptingFrames: opened || session.openingVideo,
-                opened: opened,
-                failed: session.error != null,
-                playing: playing,
-                autoEnter: false,
-                continues:
-                    !session.sleepAtEpisodeEnd &&
-                    (session.hasNext || session.detail.nextSeason != null),
-                position: opened ? state.position : Duration.zero,
-                duration: opened ? state.duration : Duration.zero,
-                rate:
-                    opened &&
-                        playing &&
-                        state.playing &&
-                        !state.buffering &&
-                        !state.completed
-                    ? state.rate
-                    : 0.0,
-              )
-            : null,
-      );
+      // iOS 侧彻底关闭画中画：不再把播放状态同步给原生控制器，
+      // 系统就没有可自动接管的内容，退到后台不会弹悬浮小窗。
+      _pip.updateIOS(null);
     } else {
       _pip.update(
         aspectRatio: session.aspectRatio,
