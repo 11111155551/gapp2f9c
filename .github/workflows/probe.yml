@@ -4,13 +4,25 @@ on:
 jobs:
   probe:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
+      - uses: actions/checkout@v4
       - name: probe bantang hosts
         run: |
-          for u in https://103.44.236.131:8001 https://211.154.21.150:8020 https://byapi.h8h4h.com https://kk.zzijzn.com:8001 https://cdn.jsdelivr.net; do
-            code=$(curl -k -sS -m 12 -o /tmp/out -w "%{http_code}" "$u/api/common/domain_config" || echo ERR)
-            echo "$code $u size=$(wc -c < /tmp/out 2>/dev/null)"
-          done
-          echo "--- root ---"
-          curl -k -sS -m 12 -o /tmp/o2 -w "%{http_code}\n" "https://103.44.236.131:8001/" || true
-          head -c 200 /tmp/o2 || true
+          {
+            for u in https://103.44.236.131:8001 https://211.154.21.150:8020 https://byapi.h8h4h.com https://kk.zzijzn.com:8001 https://cdn.jsdelivr.net; do
+              code=$(curl -k -sS -m 12 -o /tmp/out -w "%{http_code}" "$u/api/common/domain_config" 2>&1 || echo ERR)
+              echo "$code $u size=$(wc -c < /tmp/out 2>/dev/null || echo 0)"
+            done
+            echo "--- jsdelivr npm info ---"
+            curl -k -sS -m 12 -o /tmp/o3 -w "%{http_code}\n" "https://cdn.jsdelivr.net/npm/6vd-pub-api1@latest/info.json" || true
+            wc -c < /tmp/o3 || true
+            head -c 300 /tmp/o3 || true
+          } > probe-result.txt 2>&1
+          cat probe-result.txt
+      - name: commit result
+        run: |
+          git config user.name bot && git config user.email bot@local
+          git add probe-result.txt && git commit -m "probe result" || true
+          git push || true
