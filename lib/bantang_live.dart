@@ -71,6 +71,7 @@ class BantangLive {
   String _cookie = '';
   List<String> _bases = const <String>[];
   int _basesAt = 0;
+  bool _discovering = false;
 
   /// 频道分组：公开房 / 收费房。
   static const List<(String, String)> categories = <(String, String)>[
@@ -196,17 +197,33 @@ class BantangLive {
     String path,
     Map<String, String> extra,
   ) async {
+    final first = await _apiOnce(path, extra);
+    if (first != null) return first;
+    // 会话被拒（1003/1077）时换个游客会话再试一次
+    if (!await _ensureToken(force: true)) return null;
+    return _apiOnce(path, extra);
+  }
+
+  Future<Map<String, dynamic>?> _apiOnce(
+    String path,
+    Map<String, String> extra,
+  ) async {
     if (!await _ensureToken()) return null;
     final query = _signParams();
     query['data'] = _reqEncode(extra);
     final qs = _encodeQuery(query);
-    for (final base in await _baseOrder(false)) {
+    final bases = await _baseOrder(false);
+    final hit = await _race<String>(bases, (base) async {
       final r = await _fetch('$base$path?$qs');
-      if (r.status < 200 || r.status >= 300 || r.body.isEmpty) continue;
+      if (r.status < 200 || r.status >= 300 || r.body.isEmpty) return '';
       final parsed = _decodeResponse(r.body);
-      if (parsed != null) return parsed;
-    }
-    return null;
+      if (parsed == null) return '';
+      final code = _int(parsed['code'], 100000);
+      if (code != 200 && code != 0) return '';
+      return jsonEncode(parsed);
+    });
+    if (hit.isEmpty) return null;
+    return _decodeObject(hit);
   }
 
   Future<bool> _ensureToken({bool force = false}) async {
@@ -220,15 +237,16 @@ class BantangLive {
       }),
     });
     final query = _encodeQuery(_signParams());
-    for (final base in await _baseOrder(force)) {
+    final bases = await _baseOrder(force);
+    final hit = await _race<String>(bases, (base) async {
       final r = await _fetch(
         '$base/api/tourist_login?$query',
         method: 'POST',
         body: body,
       );
-      if (r.status < 200 || r.status >= 300) continue;
+      if (r.status < 200 || r.status >= 300) return '';
       final parsed = _decodeResponse(r.body);
-      if (parsed == null) continue;
+      if (parsed == null) return '';
       final data = parsed['data'];
       var token = '';
       if (data is Map) {
@@ -236,12 +254,43 @@ class BantangLive {
       } else if (data is String) {
         token = data.trim();
       }
-      if (token.isEmpty) continue;
-      _token = token;
-      _base = base;
-      return true;
+      return token.isEmpty ? '' : '$base\u0000$token';
+    });
+    if (hit.isEmpty) return false;
+    final parts = hit.split('\u0000');
+    _base = parts.first;
+    _token = parts.length > 1 ? parts[1] : '';
+    return _token.isNotEmpty;
+  }
+
+  /// 多条线路同时打，谁先给出有效结果用谁。
+  Future<String> _race<T>(
+    List<T> items,
+    Future<String> Function(T item) task,
+  ) async {
+    if (items.isEmpty) return '';
+    final completer = Completer<String>();
+    var pending = items.length;
+    for (final item in items) {
+      unawaited(() async {
+        String value;
+        try {
+          value = await task(item);
+        } catch (_) {
+          value = '';
+        }
+        if (value.isNotEmpty) {
+          if (!completer.isCompleted) completer.complete(value);
+          return;
+        }
+        pending--;
+        if (pending == 0 && !completer.isCompleted) completer.complete('');
+      }());
     }
-    return false;
+    return completer.future.timeout(
+      const Duration(seconds: 16),
+      onTimeout: () => '',
+    );
   }
 
   Map<String, String> _signParams() {
@@ -259,33 +308,44 @@ class BantangLive {
     final out = <String>[];
     final seen = <String>{};
     if (!forceNew && _base.isNotEmpty && seen.add(_base)) out.add(_base);
-    for (final base in await _candidateBases()) {
+    final known = _bases.isNotEmpty ? _bases : _staticHosts;
+    for (final base in _expandBases(known)) {
       if (seen.add(base)) out.add(base);
     }
+    // 线路发现丢到后台，别让首屏等它
+    if (_bases.isEmpty) unawaited(_discover());
     return out;
   }
 
-  Future<List<String>> _candidateBases() async {
+  Future<void> _discover() async {
+    if (_discovering) return;
     final now = DateTime.now().millisecondsSinceEpoch;
-    if (_bases.isNotEmpty && now - _basesAt < 600000) return _bases;
-    final hosts = <String>[];
-    final first = await _fetch('$_kkEntry/api/common/domain_config');
-    if (first.status >= 200 && first.status < 300) {
-      hosts.addAll(_bbsHosts(first.body));
+    if (_bases.isNotEmpty && now - _basesAt < 600000) return;
+    _discovering = true;
+    try {
+      final results = await Future.wait(<Future<_Resp>>[
+        _fetch('$_kkEntry/api/common/domain_config'),
+        _fetch(_npmInfo),
+      ]);
+      final hosts = <String>[];
+      for (final r in results) {
+        if (r.status >= 200 && r.status < 300) {
+          hosts.addAll(_bbsHosts(r.body));
+        }
+      }
+      hosts.addAll(_staticHosts);
+      var bases = _expandBases(hosts);
+      final hot = bases.where((b) => b.contains('103.44.236.131')).toList();
+      final rest = bases.where((b) => !b.contains('103.44.236.131')).toList();
+      bases = <String>[...hot, ...rest];
+      if (bases.length > 10) bases = bases.sublist(0, 10);
+      _bases = bases;
+      _basesAt = DateTime.now().millisecondsSinceEpoch;
+    } catch (_) {
+      // 发现失败就继续用静态线路
+    } finally {
+      _discovering = false;
     }
-    final second = await _fetch(_npmInfo);
-    if (second.status >= 200 && second.status < 300) {
-      hosts.addAll(_bbsHosts(second.body));
-    }
-    hosts.addAll(_staticHosts);
-    var bases = _expandBases(hosts);
-    final hot = bases.where((b) => b.contains('103.44.236.131')).toList();
-    final rest = bases.where((b) => !b.contains('103.44.236.131')).toList();
-    bases = <String>[...hot, ...rest];
-    if (bases.length > 10) bases = bases.sublist(0, 10);
-    _bases = bases;
-    _basesAt = now;
-    return bases;
   }
 
   List<String> _bbsHosts(String text) {
@@ -349,7 +409,10 @@ class BantangLive {
     String method = 'GET',
     String? body,
   }) async {
-    final client = HttpClient()..connectionTimeout = _timeout;
+    final client = HttpClient()
+      ..connectionTimeout = _timeout
+      ..badCertificateCallback = (_, _, _) => true
+      ..findProxy = (_) => 'DIRECT';
     try {
       final request = await client.openUrl(method, Uri.parse(url));
       request.headers.set('User-Agent', _ua);

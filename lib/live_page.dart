@@ -736,10 +736,12 @@ class _LiveChannelsPageState extends State<LiveChannelsPage> {
       _error = null;
       if (!append) _channels = const <LiveChannel>[];
     });
-    final page = await BantangLive.instance.rooms(
-      _bantangPage,
-      roomType: _bantangRoomType,
-    );
+    final page = await BantangLive.instance
+        .rooms(_bantangPage, roomType: _bantangRoomType)
+        .timeout(
+          const Duration(seconds: 22),
+          onTimeout: () => const BantangPage(rooms: [], count: 0, code: 0),
+        );
     if (!mounted) return;
     final groups = <LiveGroup>[
       for (final category in BantangLive.categories)
@@ -768,7 +770,11 @@ class _LiveChannelsPageState extends State<LiveChannelsPage> {
       ];
       _loading = false;
       _bantangMore = false;
-      _error = _channels.isEmpty ? tr('这个分组暂时没有直播间') : null;
+      _error = _channels.isEmpty
+          ? (page.code == 0 && page.rooms.isEmpty
+                ? tr('连不上半糖的线路，点右上角刷新重试')
+                : tr('这个分组暂时没有直播间'))
+          : null;
     });
   }
 
