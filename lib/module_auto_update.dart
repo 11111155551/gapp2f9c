@@ -1,8 +1,5 @@
-import 'dart:async';
-
 import 'package:flutter/widgets.dart';
 
-import 'core_bridge.dart';
 import 'local_store.dart';
 import 'module_updates.dart';
 import 'source_modules.dart';
@@ -32,6 +29,8 @@ abstract final class ModuleAutoUpdate {
   }) async {
     if (_running) return 0;
     if (!store.moduleAutoUpdate) return 0;
+    // 先取仓库再进 async：后面不能再跨异步间隙碰 context
+    final repository = AppScope.of(context).repository;
     final preferences = store.preferences;
     final now = DateTime.now().millisecondsSinceEpoch;
     final last = preferences.getInt(_lastRunKey) ?? 0;
@@ -42,7 +41,6 @@ abstract final class ModuleAutoUpdate {
     } catch (_) {}
     _running = true;
     try {
-      final repository = AppScope.of(context).repository;
       List<SourceModule> installed;
       try {
         installed = await repository.modules();
