@@ -63,7 +63,7 @@ class BantangLive {
   ];
 
   static const int _pageSize = 30;
-  static const Duration _timeout = Duration(seconds: 8);
+  static const Duration _timeout = Duration(seconds: 6);
 
   String _token = '';
   String _device = '';
@@ -212,18 +212,34 @@ class BantangLive {
     final query = _signParams();
     query['data'] = _reqEncode(extra);
     final qs = _encodeQuery(query);
-    final bases = await _baseOrder(false);
+    // 上次成功的线路先用：正常情况一条就够，不用把十条都打一遍
+    if (_base.isNotEmpty) {
+      final hit = await _tryApi(_base, path, qs);
+      if (hit != null) return hit;
+    }
+    final bases = (await _baseOrder(false))
+        .where((base) => base != _base)
+        .toList();
     final hit = await _race<String>(bases, (base) async {
-      final r = await _fetch('$base$path?$qs');
-      if (r.status < 200 || r.status >= 300 || r.body.isEmpty) return '';
-      final parsed = _decodeResponse(r.body);
-      if (parsed == null) return '';
-      final code = _int(parsed['code'], 100000);
-      if (code != 200 && code != 0) return '';
-      return jsonEncode(parsed);
+      final parsed = await _tryApi(base, path, qs);
+      return parsed == null ? '' : jsonEncode(parsed);
     });
     if (hit.isEmpty) return null;
     return _decodeObject(hit);
+  }
+
+  Future<Map<String, dynamic>?> _tryApi(
+    String base,
+    String path,
+    String qs,
+  ) async {
+    final r = await _fetch('$base$path?$qs');
+    if (r.status < 200 || r.status >= 300 || r.body.isEmpty) return null;
+    final parsed = _decodeResponse(r.body);
+    if (parsed == null) return null;
+    final code = _int(parsed['code'], 100000);
+    if (code != 200 && code != 0) return null;
+    return parsed;
   }
 
   Future<bool> _ensureToken({bool force = false}) async {
@@ -243,6 +259,7 @@ class BantangLive {
         '$base/api/tourist_login?$query',
         method: 'POST',
         body: body,
+        timeout: const Duration(seconds: 6),
       );
       if (r.status < 200 || r.status >= 300) return '';
       final parsed = _decodeResponse(r.body);
@@ -415,10 +432,11 @@ class BantangLive {
     String url, {
     String method = 'GET',
     String? body,
+    Duration? timeout,
   }) async {
+    final limit = timeout ?? _timeout;
     final client = HttpClient()
-      ..connectionTimeout = _timeout
-      ..findProxy = ((_) => 'DIRECT')
+      ..connectionTimeout = limit
       ..badCertificateCallback = ((_, _, _) => true);
     try {
       final request = await client.openUrl(method, Uri.parse(url));
@@ -430,7 +448,7 @@ class BantangLive {
         request.headers.contentType = ContentType.json;
         request.add(utf8.encode(body));
       }
-      final response = await request.close().timeout(_timeout);
+      final response = await request.close().timeout(limit);
       final cookie = response.headers['set-cookie'];
       if (cookie != null && cookie.isNotEmpty) {
         final first = cookie.first.split(';').first.trim();
@@ -439,7 +457,7 @@ class BantangLive {
       final text = await response
           .transform(utf8.decoder)
           .join()
-          .timeout(_timeout);
+          .timeout(limit);
       return _Resp(response.statusCode, text);
     } catch (_) {
       return const _Resp(0, '');
