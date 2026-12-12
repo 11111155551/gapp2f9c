@@ -71,7 +71,6 @@ class _LivePageState extends State<LivePage> {
   _Platform? _platform;
   List<_Channel> _channels = const [];
   bool _loading = true;
-  bool _loadingChannels = false;
   String? _error;
 
   @override
