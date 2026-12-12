@@ -30,6 +30,7 @@ import '../ranking/ranking_page.dart';
 import '../swipe/swipe_feed_page.dart';
 import '../player/docked_playback_bar.dart';
 import '../update_prompt.dart';
+import '../../module_auto_update.dart';
 import '../modules/module_install.dart';
 import '../widgets/bar_button.dart';
 import '../theme/app_skin.dart';
@@ -157,6 +158,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   FocusNode? _lastFocus;
   Timer? _exitWindow;
   Timer? _startupTimer;
+  Timer? _moduleUpdateTimer;
   DownloadOverview? _downloads;
   DownloadConverter? _converter;
   MergeQueue? _merges;
@@ -187,6 +189,11 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       _startupTimer = Timer(const Duration(seconds: 2), () {
         if (!mounted) return;
         unawaited(runStartupChecks(context, widget.store));
+      });
+      // 静默更新已装模块：等启动的站源/封面请求跑完再连仓库，不抢带宽。
+      _moduleUpdateTimer = Timer(const Duration(seconds: 20), () {
+        if (!mounted) return;
+        unawaited(ModuleAutoUpdate.start(context, widget.store));
       });
     });
   }
@@ -248,6 +255,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     _barsShown.dispose();
     _exitWindow?.cancel();
     _startupTimer?.cancel();
+    _moduleUpdateTimer?.cancel();
     _converter?.dispose();
     _merges?.dispose();
     _downloads?.dispose();
