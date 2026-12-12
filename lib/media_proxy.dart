@@ -18,20 +18,31 @@ class MediaProxy {
 
   static bool get running => _server != null;
 
+  static String lastError = '';
+
   static Future<void> start() async {
     if (_server != null) return;
-    try {
-      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
-      _server = server;
-      server.listen(
-        (request) {
-          _handle(request);
-        },
-        onError: (_) {},
-        cancelOnError: false,
-      );
-    } catch (_) {
-      // 端口被占用或环境不允许时静默失败，不影响主流程。
+    for (var attempt = 0; attempt < 3; attempt++) {
+      try {
+        final server = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          port,
+          shared: false,
+        );
+        _server = server;
+        lastError = '';
+        server.listen(
+          (request) {
+            _handle(request);
+          },
+          onError: (_) {},
+          cancelOnError: false,
+        );
+        return;
+      } catch (e) {
+        lastError = e.toString();
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+      }
     }
   }
 
@@ -49,7 +60,7 @@ class MediaProxy {
       }
       if (request.method == 'GET' && path == '/ping') {
         response.headers.contentType = ContentType.text;
-        response.write('ok');
+        response.write('ok 18923 v2');
       } else {
         response.statusCode = HttpStatus.notFound;
       }
