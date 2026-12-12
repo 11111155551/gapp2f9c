@@ -179,8 +179,10 @@ final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
   }
 
   private func setAutoEnter(_ enabled: Bool) {
-    if controller.canStartPictureInPictureAutomaticallyFromInline != enabled {
-      controller.canStartPictureInPictureAutomaticallyFromInline = enabled
+    // 退到后台不再自动弹画中画：自动进入一律关闭，只能由用户手动点小窗。
+    _ = enabled
+    if controller.canStartPictureInPictureAutomaticallyFromInline {
+      controller.canStartPictureInPictureAutomaticallyFromInline = false
     }
   }
 
