@@ -876,8 +876,8 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     _player = Player();
     _controller = VideoController(_player);
     SystemChrome.setPreferredOrientations(const [
-      DeviceOrientation.landscapeLeft,
-      DeviceOrientation.landscapeRight,
+      DeviceOrientation.portraitUp,
+      DeviceOrientation.portraitDown,
     ]);
     _open();
   }
@@ -896,6 +896,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   void dispose() {
     SystemChrome.setPreferredOrientations(const [
       DeviceOrientation.portraitUp,
+      DeviceOrientation.portraitDown,
       DeviceOrientation.landscapeLeft,
       DeviceOrientation.landscapeRight,
     ]);
@@ -908,53 +909,79 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     return Scaffold(
       backgroundColor: Colors.black,
       body: SafeArea(
-        child: Stack(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Positioned.fill(
-              child: _message != null
-                  ? Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            _message!,
-                            style: const TextStyle(color: Colors.white70),
-                          ),
-                          const SizedBox(height: 16),
-                          FilledButton(
-                            onPressed: _open,
-                            child: Text(tr('重试')),
-                          ),
-                        ],
-                      ),
-                    )
-                  : Video(
-                      controller: _controller,
-                      controls: NoVideoControls,
-                      fit: BoxFit.contain,
+            Row(
+              children: [
+                IconButton(
+                  onPressed: () => Navigator.of(context).maybePop(),
+                  icon: const Icon(Icons.arrow_back_rounded),
+                  color: Colors.white,
+                ),
+                Expanded(
+                  child: Text(
+                    widget.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w600,
                     ),
-            ),
-            Positioned(
-              left: 8,
-              top: 8,
-              right: 8,
-              child: Row(
-                children: [
-                  IconButton(
-                    onPressed: () => Navigator.of(context).maybePop(),
-                    icon: const Icon(Icons.arrow_back_rounded),
-                    color: Colors.white,
                   ),
-                  Expanded(
-                    child: Text(
-                      widget.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w600,
+                ),
+                IconButton(
+                  onPressed: _open,
+                  icon: const Icon(Icons.refresh_rounded),
+                  color: Colors.white,
+                ),
+              ],
+            ),
+            AspectRatio(
+              aspectRatio: 16 / 9,
+              child: Container(
+                color: Colors.black,
+                child: _message != null
+                    ? Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              _message!,
+                              style: const TextStyle(color: Colors.white70),
+                            ),
+                            const SizedBox(height: 14),
+                            FilledButton(
+                              onPressed: _open,
+                              child: Text(tr('重试')),
+                            ),
+                          ],
+                        ),
+                      )
+                    : Video(
+                        controller: _controller,
+                        controls: NoVideoControls,
+                        fit: BoxFit.contain,
                       ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    widget.title,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
                     ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    tr('竖屏播放中，画面按 16:9 显示'),
+                    style: const TextStyle(color: Colors.white54, fontSize: 12),
                   ),
                 ],
               ),
