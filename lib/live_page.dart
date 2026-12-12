@@ -947,7 +947,12 @@ class _LiveChannelsPageState extends State<LiveChannelsPage> {
           onTap: () => Navigator.of(context).push(
             MaterialPageRoute<void>(
               builder: (_) =>
-                  LivePlayerPage(title: channel.title, url: channel.url),
+                  LivePlayerPage(
+                    title: channel.title,
+                    url: channel.url,
+                    playlist: _channels,
+                    index: index,
+                  ),
             ),
           ),
           child: Column(
@@ -981,12 +986,20 @@ class _LiveChannelsPageState extends State<LiveChannelsPage> {
   }
 }
 
-/// 直播播放页：媒体地址本身带鉴权参数，直接交给播放器。
+/// 直播播放页：竖屏全屏，上下滑切换上一个/下一个直播间。
 class LivePlayerPage extends StatefulWidget {
-  const LivePlayerPage({super.key, required this.title, required this.url});
+  const LivePlayerPage({
+    super.key,
+    required this.title,
+    required this.url,
+    this.playlist = const <LiveChannel>[],
+    this.index = 0,
+  });
 
   final String title;
   final String url;
+  final List<LiveChannel> playlist;
+  final int index;
 
   @override
   State<LivePlayerPage> createState() => _LivePlayerPageState();
@@ -995,9 +1008,13 @@ class LivePlayerPage extends StatefulWidget {
 class _LivePlayerPageState extends State<LivePlayerPage> {
   late final Player _player;
   late final VideoController _controller;
+  late final PageController _pager;
+  late List<LiveChannel> _items;
+  late int _current;
   String? _message;
   var _opening = false;
   var _fill = true;
+  var _visible = false;
 
   @override
   void initState() {
@@ -1005,19 +1022,29 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     MediaKit.ensureInitialized();
     _player = Player();
     _controller = VideoController(_player);
+    _items = widget.playlist.isEmpty
+        ? <LiveChannel>[
+            LiveChannel(title: widget.title, url: widget.url, image: ''),
+          ]
+        : widget.playlist;
+    _current = widget.index >= 0 && widget.index < _items.length
+        ? widget.index
+        : 0;
+    _pager = PageController(initialPage: _current);
     SystemChrome.setPreferredOrientations(const [
       DeviceOrientation.portraitUp,
       DeviceOrientation.portraitDown,
     ]);
-    _open();
+    _open(_items[_current]);
   }
 
-  Future<void> _open() async {
+  Future<void> _open(LiveChannel channel) async {
     setState(() {
       _message = null;
       _opening = true;
+      _visible = false;
     });
-    var url = widget.url;
+    var url = channel.url;
     if (url.startsWith(_bantangRoomPrefix)) {
       final roomId = url.substring(_bantangRoomPrefix.length);
       url = await BantangLive.instance.playUrl(roomId);
@@ -1031,13 +1058,27 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
       }
     }
     if (!mounted) return;
-    setState(() => _opening = false);
     try {
       await _player.open(Media(url, httpHeaders: {'User-Agent': _ua}));
     } catch (_) {
       if (!mounted) return;
-      setState(() => _message = tr('这个频道播不了，可能已下播'));
+      setState(() {
+        _opening = false;
+        _message = tr('这个频道播不了，可能已下播');
+      });
+      return;
     }
+    if (!mounted) return;
+    setState(() {
+      _opening = false;
+      _visible = true;
+    });
+  }
+
+  void _onPage(int index) {
+    if (index == _current) return;
+    setState(() => _current = index);
+    _open(_items[index]);
   }
 
   @override
@@ -1049,47 +1090,97 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
       DeviceOrientation.landscapeRight,
     ]);
     _player.dispose();
+    _pager.dispose();
     super.dispose();
+  }
+
+  Widget _card(LiveChannel item) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        const ColoredBox(color: Colors.black),
+        if (item.image.isNotEmpty)
+          Image.network(
+            item.image,
+            fit: BoxFit.cover,
+            errorBuilder: (_, _, _) => const ColoredBox(color: Colors.black),
+          ),
+        const DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Colors.black38, Colors.transparent, Colors.black54],
+              stops: [0, 0.5, 1],
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final item = _items[_current];
     return Scaffold(
       backgroundColor: Colors.black,
       body: Stack(
         children: [
-          Positioned.fill(
-            child: _message != null
-                ? Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          _message!,
-                          style: const TextStyle(color: Colors.white70),
-                        ),
-                        const SizedBox(height: 14),
-                        FilledButton(
-                          onPressed: _open,
-                          child: Text(tr('重试')),
-                        ),
-                      ],
-                    ),
-                  )
-                : _opening
-                ? const Center(
-                    child: SizedBox(
-                      width: 26,
-                      height: 26,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                  )
-                : Video(
-                    controller: _controller,
-                    controls: NoVideoControls,
-                    fit: _fill ? BoxFit.cover : BoxFit.contain,
-                  ),
+          NotificationListener<ScrollNotification>(
+            onNotification: (notification) {
+              if (notification is ScrollStartNotification && _visible) {
+                setState(() => _visible = false);
+              }
+              return false;
+            },
+            child: PageView.builder(
+              scrollDirection: Axis.vertical,
+              controller: _pager,
+              itemCount: _items.length,
+              onPageChanged: _onPage,
+              itemBuilder: (context, index) => _card(_items[index]),
+            ),
           ),
+          Positioned.fill(
+            child: IgnorePointer(
+              child: AnimatedOpacity(
+                opacity: _visible ? 1 : 0,
+                duration: const Duration(milliseconds: 160),
+                child: Video(
+                  controller: _controller,
+                  controls: NoVideoControls,
+                  fit: _fill ? BoxFit.cover : BoxFit.contain,
+                ),
+              ),
+            ),
+          ),
+          if (_opening || _message != null)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: Center(
+                  child: _message != null
+                      ? Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              _message!,
+                              style: const TextStyle(color: Colors.white70),
+                            ),
+                            const SizedBox(height: 14),
+                            FilledButton(
+                              onPressed: () => _open(_items[_current]),
+                              child: Text(tr('重试')),
+                            ),
+                          ],
+                        )
+                      : const SizedBox(
+                          width: 26,
+                          height: 26,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                ),
+              ),
+            ),
           Positioned(
             left: 0,
             right: 0,
@@ -1113,7 +1204,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
                     ),
                     Expanded(
                       child: Text(
-                        widget.title,
+                        item.title,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
@@ -1133,7 +1224,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
                       tooltip: _fill ? tr('适应画面') : tr('铺满屏幕'),
                     ),
                     IconButton(
-                      onPressed: _open,
+                      onPressed: () => _open(_items[_current]),
                       icon: const Icon(Icons.refresh_rounded),
                       color: Colors.white,
                     ),
@@ -1149,10 +1240,30 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
             child: SafeArea(
               top: false,
               child: Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: Text(
-                  _fill ? tr('铺满屏幕，点右上角方框可切回完整画面') : tr('完整画面'),
-                  style: const TextStyle(color: Colors.white38, fontSize: 11),
+                padding: const EdgeInsets.only(bottom: 14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      item.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      tr('上下滑切换直播间 · 点右上角方框切换铺满/完整'),
+                      style: const TextStyle(
+                        color: Colors.white38,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
