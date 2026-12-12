@@ -9,6 +9,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_language.dart';
+import 'bantang_live.dart';
 import 'models.dart';
 
 /// 直播主控页：只管“有哪些源”，点进去才是房间墙。
@@ -22,9 +23,17 @@ const String _ua =
 
 const String _sourceKindCatalog = 'catalog';
 const String _sourceKindDirect = 'direct';
+const String _sourceKindBantang = 'bantang';
+const String _bantangUrl = 'bantang://live';
+const String _bantangRoomPrefix = 'bantang://';
 
 /// 首次启动写入的内置源。用户删掉就不会再加回来。
 const List<Map<String, String>> _builtinSources = [
+  {
+    'name': '半糖直播',
+    'url': _bantangUrl,
+    'kind': _sourceKindBantang,
+  },
   {
     'name': '秀场线路 A',
     'url': 'http://api.hclyz.com:81/mf/',
@@ -86,7 +95,12 @@ class LiveSource {
 
   bool get isDirect => kind == _sourceKindDirect;
 
-  String get kindLabel => isDirect ? tr('直链') : tr('清单');
+  bool get isBantang => kind == _sourceKindBantang;
+
+  String get kindLabel {
+    if (isBantang) return tr('内置');
+    return isDirect ? tr('直链') : tr('清单');
+  }
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -107,7 +121,11 @@ class LiveSource {
           ? url
           : '${raw['name']}'.trim(),
       url: url,
-      kind: kind == _sourceKindDirect ? _sourceKindDirect : _sourceKindCatalog,
+      kind: kind == _sourceKindDirect
+          ? _sourceKindDirect
+          : (kind == _sourceKindBantang
+                ? _sourceKindBantang
+                : _sourceKindCatalog),
       builtin: raw['builtin'] == true,
     );
   }
@@ -117,34 +135,57 @@ abstract final class LiveSourceStore {
   static const _key = 'liveSources.v1';
   static const _seededKey = 'liveSources.seeded.v1';
 
+  static const _bantangSeedKey = 'liveSources.bantang.v1';
+
   static Future<List<LiveSource>> load() async {
     final preferences = await SharedPreferences.getInstance();
+    var sources = <LiveSource>[];
     final raw = preferences.getString(_key);
+    var parsedOk = false;
     if (raw != null) {
       try {
         final decoded = jsonDecode(raw);
         if (decoded is List) {
-          return [
+          parsedOk = true;
+          sources = [
             for (final item in decoded)
               if (LiveSource.fromJson(item) case final source?) source,
           ];
         }
       } catch (_) {}
     }
-    if (preferences.getBool(_seededKey) == true) return const [];
-    final seeded = [
-      for (var index = 0; index < _builtinSources.length; index++)
-        LiveSource(
-          id: 'builtin-$index',
-          name: _builtinSources[index]['name']!,
-          url: _builtinSources[index]['url']!,
-          kind: _builtinSources[index]['kind']!,
-          builtin: true,
-        ),
-    ];
-    await preferences.setBool(_seededKey, true);
-    await save(seeded);
-    return seeded;
+    if (!parsedOk && preferences.getBool(_seededKey) != true) {
+      sources = [
+        for (var index = 0; index < _builtinSources.length; index++)
+          LiveSource(
+            id: 'builtin-$index',
+            name: _builtinSources[index]['name']!,
+            url: _builtinSources[index]['url']!,
+            kind: _builtinSources[index]['kind']!,
+            builtin: true,
+          ),
+      ];
+      await preferences.setBool(_seededKey, true);
+      await save(sources);
+    }
+    // 老用户也补上内置的半糖直播源；用户手动删过就不再塞回。
+    if (preferences.getBool(_bantangSeedKey) != true) {
+      if (!sources.any((source) => source.isBantang)) {
+        sources = [
+          const LiveSource(
+            id: 'builtin-bantang',
+            name: '半糖直播',
+            url: _bantangUrl,
+            kind: _sourceKindBantang,
+            builtin: true,
+          ),
+          ...sources,
+        ];
+        await save(sources);
+      }
+      await preferences.setBool(_bantangSeedKey, true);
+    }
+    return sources;
   }
 
   static Future<void> save(List<LiveSource> sources) async {
@@ -677,6 +718,9 @@ class _LiveChannelsPageState extends State<LiveChannelsPage> {
   List<LiveChannel> _channels = const [];
   var _loading = true;
   String? _error;
+  var _bantangRoomType = '1';
+  var _bantangPage = 1;
+  var _bantangMore = false;
 
   @override
   void initState() {
@@ -684,7 +728,55 @@ class _LiveChannelsPageState extends State<LiveChannelsPage> {
     _load();
   }
 
+  /// 半糖直播：直连它的房间列表接口，分组是公开房/收费房。
+  Future<void> _loadBantang({bool append = false}) async {
+    setState(() {
+      _loading = !append;
+      if (append) _bantangMore = true;
+      _error = null;
+      if (!append) _channels = const <LiveChannel>[];
+    });
+    final page = await BantangLive.instance.rooms(
+      _bantangPage,
+      roomType: _bantangRoomType,
+    );
+    if (!mounted) return;
+    final groups = <LiveGroup>[
+      for (final category in BantangLive.categories)
+        LiveGroup(
+          title: category.$2,
+          address: category.$1,
+          count: category.$1 == _bantangRoomType && page.count > 0
+              ? '${page.count}'
+              : '',
+        ),
+    ];
+    setState(() {
+      _groups = groups;
+      _group = groups.firstWhere(
+        (group) => group.address == _bantangRoomType,
+        orElse: () => groups.first,
+      );
+      _channels = <LiveChannel>[
+        ..._channels,
+        for (final room in page.rooms)
+          LiveChannel(
+            title: room.name,
+            url: '$_bantangRoomPrefix${room.id}',
+            image: room.cover,
+          ),
+      ];
+      _loading = false;
+      _bantangMore = false;
+      _error = _channels.isEmpty ? tr('这个分组暂时没有直播间') : null;
+    });
+  }
+
   Future<void> _load() async {
+    if (widget.source.isBantang) {
+      _bantangPage = 1;
+      return _loadBantang();
+    }
     setState(() {
       _loading = true;
       _error = null;
@@ -719,6 +811,10 @@ class _LiveChannelsPageState extends State<LiveChannelsPage> {
   }
 
   Future<void> _loadGroup(LiveGroup group) async {
+    if (widget.source.isBantang) {
+      _bantangPage = 1;
+      return _loadBantang();
+    }
     setState(() {
       _loading = true;
       _channels = const [];
@@ -736,6 +832,15 @@ class _LiveChannelsPageState extends State<LiveChannelsPage> {
 
   void _selectGroup(LiveGroup group) {
     if (_group?.address == group.address) return;
+    if (widget.source.isBantang) {
+      setState(() {
+        _group = group;
+        _bantangRoomType = group.address;
+        _bantangPage = 1;
+      });
+      _loadBantang();
+      return;
+    }
     setState(() => _group = group);
     _loadGroup(group);
   }
@@ -811,8 +916,25 @@ class _LiveChannelsPageState extends State<LiveChannelsPage> {
         crossAxisSpacing: 10,
         childAspectRatio: 0.66,
       ),
-      itemCount: _channels.length,
+      itemCount: _channels.length + (widget.source.isBantang ? 1 : 0),
       itemBuilder: (context, index) {
+        if (index >= _channels.length) {
+          return Center(
+            child: _bantangMore
+                ? const SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : TextButton(
+                    onPressed: () {
+                      _bantangPage++;
+                      _loadBantang(append: true);
+                    },
+                    child: Text(tr('加载更多')),
+                  ),
+          );
+        }
         final channel = _channels[index];
         return InkWell(
           borderRadius: BorderRadius.circular(10),
@@ -868,6 +990,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   late final Player _player;
   late final VideoController _controller;
   String? _message;
+  var _opening = false;
 
   @override
   void initState() {
@@ -883,9 +1006,27 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   }
 
   Future<void> _open() async {
-    setState(() => _message = null);
+    setState(() {
+      _message = null;
+      _opening = true;
+    });
+    var url = widget.url;
+    if (url.startsWith(_bantangRoomPrefix)) {
+      final roomId = url.substring(_bantangRoomPrefix.length);
+      url = await BantangLive.instance.playUrl(roomId);
+      if (!mounted) return;
+      if (url.isEmpty) {
+        setState(() {
+          _opening = false;
+          _message = tr('这个房间现在播不了，可能已下播');
+        });
+        return;
+      }
+    }
+    if (!mounted) return;
+    setState(() => _opening = false);
     try {
-      await _player.open(Media(widget.url, httpHeaders: {'User-Agent': _ua}));
+      await _player.open(Media(url, httpHeaders: {'User-Agent': _ua}));
     } catch (_) {
       if (!mounted) return;
       setState(() => _message = tr('这个频道播不了，可能已下播'));
@@ -956,6 +1097,14 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
                               child: Text(tr('重试')),
                             ),
                           ],
+                        ),
+                      )
+                    : _opening
+                    ? const Center(
+                        child: SizedBox(
+                          width: 26,
+                          height: 26,
+                          child: CircularProgressIndicator(strokeWidth: 2),
                         ),
                       )
                     : Video(
