@@ -1722,6 +1722,14 @@ class PlaybackSession extends ChangeNotifier {
       await platform.setProperty('video-sync', 'audio');
       await platform.setProperty('framedrop', 'vo');
     }
+    // 直播流（秀场/主播站的 flv）没有总时长，不能按点播的大缓存策略配：
+    // 预读窗口 30 秒会把带宽吃到零余量，任何抖动都表现为一顿一顿；
+    // 断流后 reconnect 还要重新缓存一遍不存在的 30 秒。这里单独走低延迟配法。
+    final liveUrl = plan.decryptedOrRawUrl.toLowerCase();
+    final liveStream = !plan.local &&
+        (liveUrl.contains('.flv') ||
+            liveUrl.contains('wssecret') ||
+            liveUrl.contains('/live/'));
     await platform.setProperty(
       'demuxer-lavf-o',
       [
@@ -1732,7 +1740,13 @@ class PlaybackSession extends ChangeNotifier {
           // 网络流断流自动重连，直播掉线不用手动点
           'reconnect=1',
           'reconnect_streamed=1',
-          'reconnect_delay_max=5',
+          liveStream ? 'reconnect_delay_max=2' : 'reconnect_delay_max=5',
+        ],
+        if (liveStream) ...[
+          // 直播不探测尾部、不扫全流：探太深就起播慢，抖一下还要重来
+          'analyzeduration=1500000',
+          'probesize=500000',
+          'fflags=nobuffer',
         ],
         plan.local
             ? 'protocol_whitelist=[file,crypto,data]'
@@ -1741,23 +1755,40 @@ class PlaybackSession extends ChangeNotifier {
           'decryption_key=${plan.decryptionKey}',
       ].join(','),
     );
-    await platform.setProperty('network-timeout', '20');
+    await platform.setProperty('network-timeout', liveStream ? '8' : '20');
     // 满速预读：mpv 默认只缓存 10 秒、ffmpeg 每次只读 32KiB，
     // 网络流因此长期停在几十~几百 KB/s。这里把预读窗口和读取块一次拉到最大，
     // 让它开播就把带宽吃满。逐条 try：个别属性在某些平台不存在时不能拖垮整段配置。
-    for (final entry in const {
-      'cache': 'yes',
-      'cache-pause': 'no',
-      'cache-secs': '30',
-      'cache-on-disk': 'no',
-      'demuxer-max-bytes': '256MiB',
-      'demuxer-max-back-bytes': '64MiB',
-      'demuxer-readahead-secs': '30',
-      'demuxer-thread': 'yes',
-      // ffmpeg 单次读取块，默认 32KiB 是拉不快的元凶之一
-      'demuxer-lavf-buffersize': '1048576',
-      'stream-buffer-size': '4194304',
-    }.entries) {
+    // 直播流反过来：缓存压到几秒、余量留足，卡顿时才能立刻回弹追上直播点。
+    final cacheProfile = liveStream
+        ? const {
+            'cache': 'yes',
+            'cache-pause': 'no',
+            'cache-pause-initial': 'no',
+            'cache-pause-wait': '1',
+            'cache-secs': '4',
+            'cache-on-disk': 'no',
+            'demuxer-max-bytes': '25165824',
+            'demuxer-max-back-bytes': '2097152',
+            'demuxer-readahead-secs': '2',
+            'demuxer-thread': 'yes',
+            'demuxer-lavf-buffersize': '524288',
+            'stream-buffer-size': '2097152',
+          }
+        : const {
+            'cache': 'yes',
+            'cache-pause': 'no',
+            'cache-secs': '30',
+            'cache-on-disk': 'no',
+            'demuxer-max-bytes': '256MiB',
+            'demuxer-max-back-bytes': '64MiB',
+            'demuxer-readahead-secs': '30',
+            'demuxer-thread': 'yes',
+            // ffmpeg 单次读取块，默认 32KiB 是拉不快的元凶之一
+            'demuxer-lavf-buffersize': '1048576',
+            'stream-buffer-size': '4194304',
+          };
+    for (final entry in cacheProfile.entries) {
       try {
         await platform.setProperty(entry.key, entry.value);
       } catch (_) {}

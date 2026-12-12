@@ -124,17 +124,37 @@ class IOSMpvQueuePlayer extends NativePlayer implements SeamlessQueuePlayer {
     }
     final currentLavf = await getProperty('demuxer-lavf-o');
     final currentHeaders = await getProperty('http-header-fields');
+    // 直播 flv：不能预读下一集（本来就只有一路流），也不该让 mpv 去探尾部。
+    final liveUrl = url.toLowerCase();
+    final liveStream = !local &&
+        (liveUrl.contains('.flv') ||
+            liveUrl.contains('wssecret') ||
+            liveUrl.contains('/live/'));
     final canPrefetch =
+        !liveStream &&
         key.isEmpty &&
         headers.isEmpty &&
         !currentLavf.contains('decryption_key') &&
         currentHeaders.isEmpty;
     await setProperty('prefetch-playlist', canPrefetch ? 'yes' : 'no');
     final media = Media(url, httpHeaders: headers, extras: {'tag': tag});
+    // 这里必须自己带 reconnect：loadfile 会用这份 lavf 覆盖掉
+    // PlaybackSession._configure 设的 demuxer-lavf-o，漏了的话
+    // 直播流一断就永久停在缓冲，表现就是播十几秒一直转圈。
     final lavf = [
       'seg_max_retry=3',
       'strict=experimental',
       'allowed_extensions=ALL',
+      if (!local) ...[
+        'reconnect=1',
+        'reconnect_streamed=1',
+        'reconnect_delay_max=2',
+      ],
+      if (liveStream) ...[
+        'analyzeduration=1500000',
+        'probesize=500000',
+        'fflags=nobuffer',
+      ],
       local
           ? 'protocol_whitelist=[file,crypto,data]'
           : 'protocol_whitelist=[http,https,tcp,tls,crypto,data,file]',
@@ -146,7 +166,8 @@ class IOSMpvQueuePlayer extends NativePlayer implements SeamlessQueuePlayer {
     final options = [
       'demuxer-lavf-o=${_quote(lavf)}',
       'http-header-fields=${_quote(fields)}',
-      'start=0',
+      // 直播没有起点可 seek，start=0 只会让 mpv 多试一次无用的定位
+      if (!liveStream) 'start=0',
     ].join(',');
     _mpvVersion ??= await getProperty('mpv-version');
     final arguments = loadfileCommand(media.uri, options, _mpvVersion!);
