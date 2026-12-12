@@ -89,6 +89,10 @@ class _ModulesPageState extends State<ModulesPage>
   bool _scanningArchives = false;
   final _archiveSelected = <String>{};
 
+  /// 批量模式：已安装页多选卸载。
+  bool _batchInstalled = false;
+  final _installedPicked = <String>{};
+
   /// 在线仓库（index.json）：只保留官方 + 个人两个预置仓库，
   /// 可切换，当前地址持久化并在页签顶部明示；不再提供添加
   /// 第三方仓库入口，旧版存的自定义/第三方地址回落官方仓库。
@@ -324,12 +328,14 @@ class _ModulesPageState extends State<ModulesPage>
     );
   }
 
+  /// 手动安装：可选一个或多个 .zip，多选时逐个装完再汇总结果。
   Future<void> _installFile() => _run(() async {
-    final PlatformFile? file;
+    final List<PlatformFile> picked;
     try {
-      file = await FilePicker.pickFile(
+      picked = await FilePicker.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['zip'],
+        dialogTitle: tr('选择 .zip 模块包（可多选）'),
       );
     } on PlatformException catch (error) {
       if (error.code == 'explorer_not_found') {
@@ -337,33 +343,75 @@ class _ModulesPageState extends State<ModulesPage>
       }
       rethrow;
     }
-    if (file == null) return;
-    var location = file.path;
-    if (location == null) {
-      final size = await file.length();
-      if (size == null || size > 128 * 1024 * 1024) {
-        throw AppFailure(tr('安装包过大或无法读取'));
+    if (picked.isEmpty) return;
+    if (picked.length == 1) {
+      final location = await _pickedLocation(picked.single, 0);
+      final bytes = await File(location).readAsBytes();
+      if (parseModuleBundle(bytes) != null) {
+        final count = await installModuleArchiveBytes(
+          _repository,
+          _store,
+          bytes,
+          name: path_lib.basename(location),
+        );
+        _show(tr('已安装 {0} 个模块', [count]));
+        return;
       }
-      location = path_lib.join(
-        (await getApplicationCacheDirectory()).path,
-        'module-picked.zip',
-      );
-      await File(location).writeAsBytes(await file.readAsBytes());
-    }
-    final String resolvedLocation = location;
-    final bytes = await File(resolvedLocation).readAsBytes();
-    if (parseModuleBundle(bytes) != null) {
-      final count = await installModuleArchiveBytes(
-        _repository,
-        _store,
-        bytes,
-        name: path_lib.basename(resolvedLocation),
-      );
-      _show(tr('已安装 {0} 个模块', [count]));
+      await _install(await _repository.prepareModule(file: location));
       return;
     }
-    await _install(await _repository.prepareModule(file: resolvedLocation));
+    // 多选：不走确认弹窗，装完一次性汇报成败，避免一个个点。
+    var installed = 0;
+    var modules = 0;
+    final failed = <String>[];
+    for (var i = 0; i < picked.length; i++) {
+      final file = picked[i];
+      try {
+        final location = await _pickedLocation(file, i);
+        final bytes = await File(location).readAsBytes();
+        if (parseModuleBundle(bytes) != null) {
+          modules += await installModuleArchiveBytes(
+            _repository,
+            _store,
+            bytes,
+            name: path_lib.basename(location),
+          );
+        } else {
+          await _applyInstall(await _repository.prepareModule(file: location));
+          modules += 1;
+        }
+        installed += 1;
+      } catch (failure) {
+        failed.add(tr('{0}：{1}', [file.name, '$failure']));
+      }
+    }
+    if (!mounted) return;
+    _show(
+      failed.isEmpty
+          ? tr('已安装 {0} 个包、共 {1} 个模块', ['$installed', '$modules'])
+          : tr('成功 {0} 个、失败 {1} 个：{2}', [
+              '$installed',
+              '${failed.length}',
+              failed.join('；'),
+            ]),
+    );
   });
+
+  /// 把系统选择器给出的文件落到本地可读路径（部分平台只给字节）。
+  Future<String> _pickedLocation(PlatformFile file, int index) async {
+    final path = file.path;
+    if (path != null) return path;
+    final size = await file.length();
+    if (size == null || size > 128 * 1024 * 1024) {
+      throw AppFailure(tr('安装包过大或无法读取'));
+    }
+    final target = path_lib.join(
+      (await getApplicationCacheDirectory()).path,
+      'module-picked-$index.zip',
+    );
+    await File(target).writeAsBytes(await file.readAsBytes());
+    return target;
+  }
 
   Future<void> _installAddress() async {
     final address = await showDialog<String>(
@@ -887,8 +935,26 @@ class _ModulesPageState extends State<ModulesPage>
               enabled: canManage,
               onTap: canManage ? () => _exportInstalled(installed) : null,
             ),
+            SettingsTile(
+              icon: Icons.checklist_rounded,
+              title: _batchInstalled ? tr('退出批量选择') : tr('批量卸载'),
+              subtitle: _batchInstalled
+                  ? tr('已选 {0} 个，点下面「卸载所选」一起卸', [
+                      '${_installedPicked.length}',
+                    ])
+                  : tr('一次勾选多个模块，一起卸载'),
+              enabled: canManage,
+              onTap: canManage
+                  ? () => setState(() {
+                      _batchInstalled = !_batchInstalled;
+                      _installedPicked.clear();
+                    })
+                  : null,
+            ),
           ],
         ),
+      if (_batchInstalled && installed.isNotEmpty && canManage)
+        _installedBatchBar(installed),
       if (_error case final error?)
         _Note(error)
       else if (modules == null)
@@ -896,15 +962,155 @@ class _ModulesPageState extends State<ModulesPage>
       else if (installed.isEmpty)
         _Note(tr('还没有已安装的站源模块，去在线仓库、内置或热加载里装。'))
       else
-        for (final module in installed)
-          _installedCard(module, canManage: canManage),
+        for (var i = 0; i < installed.length; i++)
+          _installedCard(
+            installed[i],
+            canManage: canManage,
+            index: i,
+            count: installed.length,
+          ),
     ]);
   }
 
-  Widget _installedCard(SourceModule module, {required bool canManage}) {
+  /// 批量卸载工具条：全选 / 已选计数 / 卸载所选。
+  Widget _installedBatchBar(List<SourceModule> installed) {
+    final picked = installed
+        .where((module) => _installedPicked.contains(module.id))
+        .length;
+    final all = picked == installed.length;
+    Widget button(IconData icon, String label, VoidCallback? onPressed) =>
+        FocusRing(
+          radius: 20,
+          child: OutlinedButton.icon(
+            onPressed: onPressed,
+            icon: Icon(icon, size: 18),
+            label: Text(label),
+          ),
+        );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Wrap(
+        spacing: 9,
+        runSpacing: 9,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          button(
+            all ? Icons.deselect_rounded : Icons.select_all_rounded,
+            all ? tr('取消全选') : tr('全选'),
+            () => setState(() {
+              _installedPicked.clear();
+              if (!all) {
+                _installedPicked.addAll([for (final module in installed) module.id]);
+              }
+            }),
+          ),
+          Text(tr('已选 {0} 个', ['$picked'])),
+          button(
+            Icons.delete_outline_rounded,
+            tr('卸载所选'),
+            picked > 0 ? _uninstallPicked : null,
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 一次卸载勾选的多个模块，逐个卸载后汇总结果。
+  Future<void> _uninstallPicked() async {
+    final picked = [
+      for (final module in _modules ?? const <SourceModule>[])
+        if (!module.isCatvod && _installedPicked.contains(module.id)) module,
+    ];
+    if (picked.isEmpty) return;
+    final names = [for (final module in picked) module.name];
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(tr('卸载 {0} 个模块？', ['${names.length}'])),
+        content: Text(
+          [
+            names.length > 10
+                ? tr('{0} 等 {1} 个', [
+                    names.take(10).join('、'),
+                    '${names.length}',
+                  ])
+                : names.join('、'),
+            tr('卸载后这些站源就不能用了，追剧、观看记录和已下载视频保留，重新安装后恢复显示。'),
+            if (picked.any((module) => module.bundled))
+              tr('其中含内置站源，卸载后会恢复随包内置的版本。'),
+          ].join('\n\n'),
+        ),
+        actions: [
+          FocusRing(
+            radius: 20,
+            child: TextButton(
+              autofocus: true,
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: Text(tr('取消')),
+            ),
+          ),
+          FocusRing(
+            radius: 20,
+            child: FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: Text(tr('全部卸载')),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true || !mounted) return;
+    await _run(() async {
+      var done = 0;
+      final failed = <String>[];
+      for (final module in picked) {
+        try {
+          await _repository.uninstallModule(module.id);
+          done += 1;
+        } catch (failure) {
+          failed.add(tr('{0}：{1}', [module.name, '$failure']));
+        }
+      }
+      if (!mounted) return;
+      setState(() {
+        _batchInstalled = false;
+        _installedPicked.clear();
+      });
+      _show(
+        failed.isEmpty
+            ? tr('已卸载 {0} 个模块', ['$done'])
+            : tr('已卸载 {0} 个，失败 {1} 个：{2}', [
+                '$done',
+                '${failed.length}',
+                failed.join('；'),
+              ]),
+      );
+    });
+  }
+
+  Widget _installedCard(
+    SourceModule module, {
+    required bool canManage,
+    int index = 0,
+    int count = 0,
+  }) {
     final (icon, iconColor) = _moduleIcon(module.runtime, module.name);
     final enabled = _store.sourceEnabled(module.id);
     return _ModuleCard(
+      leading: _batchInstalled
+          ? Checkbox(
+              value: _installedPicked.contains(module.id),
+              onChanged: canManage
+                  ? (value) => setState(() {
+                      if (value == true) {
+                        _installedPicked.add(module.id);
+                      } else {
+                        _installedPicked.remove(module.id);
+                      }
+                    })
+                  : null,
+            )
+          : null,
       name: module.name,
       adult: module.adult,
       icon: icon,
@@ -920,15 +1126,39 @@ class _ModulesPageState extends State<ModulesPage>
               if (module.description.isNotEmpty) module.description,
             ].join(' · '),
       actions: [
-        FocusRing(
-          radius: 20,
-          child: IconButton.outlined(
-            visualDensity: VisualDensity.compact,
-            tooltip: tr('卸载'),
-            onPressed: canManage ? () => _uninstallInstalled(module) : null,
-            icon: const Icon(Icons.delete_outline_rounded, size: 18),
+        if (!_batchInstalled) ...[
+          FocusRing(
+            radius: 20,
+            child: IconButton.outlined(
+              visualDensity: VisualDensity.compact,
+              tooltip: tr('上移'),
+              onPressed: canManage && index > 0
+                  ? () => _moveInstalled(index, -1)
+                  : null,
+              icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 18),
+            ),
           ),
-        ),
+          FocusRing(
+            radius: 20,
+            child: IconButton.outlined(
+              visualDensity: VisualDensity.compact,
+              tooltip: tr('下移'),
+              onPressed: canManage && index < count - 1
+                  ? () => _moveInstalled(index, 1)
+                  : null,
+              icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
+            ),
+          ),
+          FocusRing(
+            radius: 20,
+            child: IconButton.outlined(
+              visualDensity: VisualDensity.compact,
+              tooltip: tr('卸载'),
+              onPressed: canManage ? () => _uninstallInstalled(module) : null,
+              icon: const Icon(Icons.delete_outline_rounded, size: 18),
+            ),
+          ),
+        ],
       ],
       trailing: Switch(
         value: enabled,
@@ -937,6 +1167,29 @@ class _ModulesPageState extends State<ModulesPage>
             : null,
       ),
     );
+  }
+
+  /// 手动调整已装模块的先后顺序：上移/下移一位，写入站源顺序并刷新。
+  Future<void> _moveInstalled(int index, int delta) async {
+    final modules = _modules;
+    if (modules == null) return;
+    final installed = [
+      for (final module in modules)
+        if (!module.isCatvod) module,
+    ];
+    final target = index + delta;
+    if (target < 0 || target >= installed.length) return;
+    final ids = [for (final module in installed) module.id];
+    ids.insert(target, ids.removeAt(index));
+    try {
+      await _store.setSourceOrder(ids);
+      SourceSite.arrange(ids);
+      final refreshed = await _repository.modules();
+      if (!mounted) return;
+      setState(() => _modules = refreshed);
+    } catch (failure) {
+      if (mounted) _show(tr('调整顺序失败：{0}', ['$failure']));
+    }
   }
 
   Future<void> _toggleInstalled(SourceModule module, bool value) {
@@ -1787,6 +2040,7 @@ class _ModuleCard extends StatelessWidget {
     this.subtitle,
     this.subtitleColor,
     this.trailing,
+    this.leading,
     this.actions = const [],
   });
   final String name;
@@ -1796,6 +2050,9 @@ class _ModuleCard extends StatelessWidget {
   final String? subtitle;
   final Color? subtitleColor;
   final Widget? trailing;
+
+  /// 左侧附加控件（批量选择时的勾选框），排在图标之前。
+  final Widget? leading;
 
   /// 右侧紧凑操作（图标按钮等），排在状态控件之前。
   final List<Widget> actions;
@@ -1815,6 +2072,7 @@ class _ModuleCard extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
       child: Row(
         children: [
+          ?leading,
           SettingsIconBadge(icon: icon, color: iconColor),
           const SizedBox(width: 12),
           Expanded(
