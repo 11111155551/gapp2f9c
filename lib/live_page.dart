@@ -1024,6 +1024,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   var _opening = false;
   var _fill = true;
   var _visible = false;
+  int? _playingIndex;
 
   @override
   void initState() {
@@ -1044,10 +1045,10 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
       DeviceOrientation.portraitUp,
       DeviceOrientation.portraitDown,
     ]);
-    _open(_items[_current]);
+    _open(_items[_current], _current);
   }
 
-  Future<void> _open(LiveChannel channel) async {
+  Future<void> _open(LiveChannel channel, int index) async {
     setState(() {
       _message = null;
       _opening = true;
@@ -1081,13 +1082,14 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     setState(() {
       _opening = false;
       _visible = true;
+      _playingIndex = index;
     });
   }
 
   void _onPage(int index) {
     if (index == _current) return;
     setState(() => _current = index);
-    _open(_items[index]);
+    _open(_items[index], index);
   }
 
   @override
@@ -1141,6 +1143,15 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
               if (notification is ScrollStartNotification && _visible) {
                 setState(() => _visible = false);
               }
+              // 只是点了一下屏幕（手指微动触发了滚动通知、但没换页）：
+              // 把画面接回来，别停在一张封面上。
+              if (notification is ScrollEndNotification &&
+                  !_visible &&
+                  !_opening &&
+                  _message == null &&
+                  _playingIndex == _current) {
+                setState(() => _visible = true);
+              }
               return false;
             },
             child: PageView.builder(
@@ -1178,7 +1189,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
                             ),
                             const SizedBox(height: 14),
                             FilledButton(
-                              onPressed: () => _open(_items[_current]),
+                              onPressed: () => _open(_items[_current], _current),
                               child: Text(tr('重试')),
                             ),
                           ],
@@ -1234,7 +1245,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
                       tooltip: _fill ? tr('适应画面') : tr('铺满屏幕'),
                     ),
                     IconButton(
-                      onPressed: () => _open(_items[_current]),
+                      onPressed: () => _open(_items[_current], _current),
                       icon: const Icon(Icons.refresh_rounded),
                       color: Colors.white,
                     ),
