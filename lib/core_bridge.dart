@@ -1854,12 +1854,21 @@ class NativeRepository extends AppRepository {
     }
     // core 有时把源站的错误页（几百字节的 text/plain）当成图片存下来了，
     // 界面就显示成一片空白。这种小文件也走一次直连。
-    if (result['heic'] != true && force) {
-      var size = 0;
+    if (result['heic'] != true) {
+      var healthy = false;
       try {
-        size = await File(file).length();
-      } catch (_) {}
-      if (size < 1024) {
+        final raf = await File(file).open();
+        try {
+          final head = await raf.read(12);
+          healthy = _looksLikeImage(head);
+        } finally {
+          await raf.close();
+        }
+      } catch (_) {
+        healthy = false;
+      }
+      // 文件不是图片（源站错误页）时直接用内存兜底，别再显示一片空白
+      if (!healthy) {
         final fallback = await _fetchCoverDirect(drama.cover);
         if (fallback != null) {
           _authorize(drama.source);
@@ -1918,6 +1927,28 @@ class NativeRepository extends AppRepository {
     return null;
   }
 
+  bool _looksLikeImage(List<int> head) {
+    if (head.length < 4) return false;
+    final isJpeg = head[0] == 0xFF && head[1] == 0xD8;
+    final isPng = head.length > 8 && head[0] == 0x89 && head[1] == 0x50;
+    final isGif = head[0] == 0x47 && head[1] == 0x49;
+    final isWebp =
+        head.length > 12 &&
+        head[0] == 0x52 &&
+        head[1] == 0x49 &&
+        head[8] == 0x57 &&
+        head[9] == 0x45;
+    final isHeic =
+        head.length > 12 &&
+        head[4] == 0x66 &&
+        head[5] == 0x74 &&
+        head[6] == 0x79 &&
+        head[7] == 0x70;
+    final isBmp = head[0] == 0x42 && head[1] == 0x4D;
+    final isAvif = head.length > 12 && head[4] == 0x66 && head[5] == 0x74;
+    return isJpeg || isPng || isGif || isWebp || isHeic || isBmp || isAvif;
+  }
+
   Future<Uint8List?> _tryCoverFetch(Uri uri, String referer) async {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 8)
@@ -1948,22 +1979,7 @@ class NativeRepository extends AppRepository {
       if (bytes.length < 1024) return null;
       // 认一下文件头，别把 HTML 当图
       final head = bytes.length >= 12 ? bytes.sublist(0, 12) : bytes;
-      final isJpeg = head.length > 3 && head[0] == 0xFF && head[1] == 0xD8;
-      final isPng = head.length > 8 && head[0] == 0x89 && head[1] == 0x50;
-      final isGif = head.length > 3 && head[0] == 0x47 && head[1] == 0x49;
-      final isWebp =
-          head.length > 12 &&
-          head[0] == 0x52 &&
-          head[1] == 0x49 &&
-          head[8] == 0x57 &&
-          head[9] == 0x45;
-      final isHeic =
-          head.length > 12 &&
-          head[4] == 0x66 &&
-          head[5] == 0x74 &&
-          head[6] == 0x79 &&
-          head[7] == 0x70;
-      if (!isJpeg && !isPng && !isGif && !isWebp && !isHeic) return null;
+      if (!_looksLikeImage(head)) return null;
       return Uint8List.fromList(bytes);
     } catch (_) {
       return null;
