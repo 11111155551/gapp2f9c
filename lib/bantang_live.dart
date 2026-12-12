@@ -308,12 +308,19 @@ class BantangLive {
     final out = <String>[];
     final seen = <String>{};
     if (!forceNew && _base.isNotEmpty && seen.add(_base)) out.add(_base);
+    // 首次还没线路表时先等一下发现结果：静态那三条经常整组挂掉，
+    // 只靠它们会直接判成“连不上”（2.5.50 就是这么误报的）。
+    if (_bases.isEmpty) {
+      try {
+        await _discover().timeout(const Duration(seconds: 9));
+      } catch (_) {}
+    }
     final known = _bases.isNotEmpty ? _bases : _staticHosts;
     for (final base in _expandBases(known)) {
       if (seen.add(base)) out.add(base);
     }
-    // 线路发现丢到后台，别让首屏等它
-    if (_bases.isEmpty) unawaited(_discover());
+    // 已有线路表但可能过期，后台再刷一次，不挡这次请求
+    if (_bases.isNotEmpty) unawaited(_discover());
     return out;
   }
 
