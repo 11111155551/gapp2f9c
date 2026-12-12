@@ -24,6 +24,7 @@ import '../v3/v3_tokens.dart';
 import '../explore/source_actions.dart';
 import '../follow/follow_page.dart';
 import '../history/history_page.dart';
+import '../../live_page.dart';
 import '../mine/mine_page.dart';
 import '../ranking/ranking_page.dart';
 import '../swipe/swipe_feed_page.dart';
@@ -39,6 +40,7 @@ import '../widgets/motion/motion_widgets.dart';
 enum AppTab {
   explore('首页', Icons.home_outlined, Icons.home_rounded),
   follow('追剧', Icons.bookmark_border_rounded, Icons.bookmark_rounded),
+  live('直播', Icons.live_tv_outlined, Icons.live_tv_rounded),
   history('历史', Icons.history_rounded, Icons.history_rounded),
   mine('我的', Icons.person_outline_rounded, Icons.person_rounded);
 
@@ -259,7 +261,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
         AppTab.explore => widget.store.canBrowse,
         AppTab.history =>
           widget.store.historyTab && !AppScope.of(context).television,
-        AppTab.follow || AppTab.mine => true,
+        AppTab.follow || AppTab.live || AppTab.mine => true,
       })
         tab,
   ];
@@ -413,6 +415,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       entryFocus: _followEntry,
       onExitUp: _tabFocus[AppTab.follow.index].requestFocus,
     ),
+    AppTab.live => const LivePage(),
     AppTab.history => HistoryPage(store: widget.store, root: true),
     AppTab.mine => MinePage(
       store: widget.store,
@@ -517,6 +520,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                                 ? switch (tab) {
                                     AppTab.explore => tr('发现'),
                                     AppTab.follow => tr('追剧'),
+                                    AppTab.live => tr('直播'),
                                     AppTab.history => tr('最近观看'),
                                     AppTab.mine => tr('设置'),
                                   }
@@ -533,6 +537,8 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                                           Icons.explore_outlined,
                                         AppTab.follow =>
                                           Icons.bookmark_border_rounded,
+                                        AppTab.live =>
+                                          Icons.live_tv_outlined,
                                         AppTab.history => Icons.history_rounded,
                                         AppTab.mine => Icons.settings_outlined,
                                       }
@@ -549,6 +555,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                                     ? switch (tab) {
                                         AppTab.explore => Icons.explore_rounded,
                                         AppTab.follow => Icons.bookmark_rounded,
+                                        AppTab.live => Icons.live_tv_rounded,
                                         AppTab.history => Icons.history_rounded,
                                         AppTab.mine => Icons.settings_rounded,
                                       }
