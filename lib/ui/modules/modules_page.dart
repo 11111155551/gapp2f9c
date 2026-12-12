@@ -26,6 +26,7 @@ import 'module_export.dart';
 import 'module_bundle.dart';
 import 'module_hotload.dart';
 import 'module_install.dart';
+import 'module_probe.dart';
 import '../widgets/bar_button.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
@@ -446,6 +447,12 @@ class _ModulesPageState extends State<ModulesPage>
         await Process.run('open', [directory]);
       } else if (Platform.isLinux) {
         await Process.run('xdg-open', [directory]);
+      } else if (Platform.isIOS) {
+        // iOS 没有「打开目录」，走系统「文件」App 的共享目录。
+        _show(
+          tr('在「文件」App → 我的 iPhone → 小果 → Candy/modules 里能看到这些 zip'),
+        );
+        return;
       } else {
         throw StateError('unsupported');
       }
@@ -765,7 +772,11 @@ class _ModulesPageState extends State<ModulesPage>
 
   /// 已安装一键导出整包：与仓库打包同格式，落热加载目录，
   /// 重装/换机后启动自动恢复或热加载页签手动安装。
-  Future<void> _exportInstalled(List<SourceModule> modules) async {
+  /// [toFiles] 为真时再弹系统保存面板，存到「文件」App 的任意文件夹。
+  Future<void> _exportInstalled(
+    List<SourceModule> modules, {
+    bool toFiles = false,
+  }) async {
     if (modules.isEmpty) {
       _show(tr('还没有已安装的站源模块，去在线仓库、内置或热加载里装。'));
       return;
@@ -790,20 +801,237 @@ class _ModulesPageState extends State<ModulesPage>
       String two(int v) => v.toString().padLeft(2, '0');
       final name =
           'candy-installed-${stamp.year}${two(stamp.month)}${two(stamp.day)}-${packages.length}.zip';
-      final path = await saveModuleArchive(
-        buildModuleBundle(packages, source: 'installed'),
-        name,
-      );
+      final bytes = buildModuleBundle(packages, source: 'installed');
+      final path = await saveModuleArchive(bytes, name);
       await _scanArchives();
       if (!mounted) return;
-      await _showArchivePath(
-        tr('已导出 {0} 个模块', [packages.length]),
-        path,
-        note: failures.isEmpty
-            ? tr('整包已落热加载目录，重装或换机后自动恢复。')
-            : tr('{0} 个失败：{1}', [failures.length, failures.join('；')]),
-      );
+      if (toFiles) {
+        final saved = await _saveToFiles(bytes, name);
+        if (!mounted) return;
+        await _showArchivePath(
+          saved == null
+              ? tr('已导出 {0} 个模块到热加载目录', [packages.length])
+              : tr('已导出 {0} 个模块到「文件」', [packages.length]),
+          path,
+          note: [
+            if (saved == null)
+              tr('存到「文件」App 时你取消了，文件仍在热加载目录，可以在「热加载」页签扫到。')
+            else
+              tr('已在「文件」App 里存好：{0}', [saved]),
+            if (failures.isNotEmpty)
+              tr('{0} 个失败：{1}', [failures.length, failures.join('；')]),
+          ].join('\n'),
+        );
+      } else {
+        await _showArchivePath(
+          tr('已导出 {0} 个模块', [packages.length]),
+          path,
+          note: failures.isEmpty
+              ? tr('整包已落热加载目录，重装或换机后自动恢复。')
+              : tr('{0} 个失败：{1}', [failures.length, failures.join('；')]),
+        );
+      }
     });
+  }
+
+  /// 选中导出：打包勾选的模块并让用户自己挑「文件」App 里的存放文件夹。
+  Future<void> _exportPicked(List<SourceModule> installed) async {
+    final picked = [
+      for (final module in installed)
+        if (_installedPicked.contains(module.id)) module,
+    ];
+    if (picked.isEmpty) return;
+    await _exportInstalled(picked, toFiles: true);
+  }
+
+  /// 系统「存储到文件」面板：返回用户选择的路径，取消返回 null。
+  /// iOS 上就是「我的 iPhone / iCloud 云盘 → 选文件夹」，选完 zip 就在那里。
+  Future<String?> _saveToFiles(Uint8List bytes, String name) async {
+    if (!Platform.isIOS && !Platform.isAndroid) return null;
+    try {
+      final saved = await FilePicker.saveFile(
+        fileName: name,
+        bytes: bytes,
+        mimeType: 'application/zip',
+        dialogTitle: tr('选择保存位置，可以新建或挑一个文件夹'),
+      );
+      if (saved == null) return null;
+      return saved.scheme == 'file' ? saved.toFilePath() : saved.toString();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 一键体检：所有已装模块分别用直连 / 代理各测一次，结果按
+  /// 「都通 / 只能直连 / 必须代理 / 都不通」分组展示，可整段复制。
+  Future<void> _probeAll(List<SourceModule> installed) async {
+    if (_busy) return;
+    final targets = [
+      for (final module in installed)
+        if (moduleProbeUrl(module).isNotEmpty) module,
+    ];
+    if (targets.isEmpty) {
+      _show(tr('这些模块里没有可测试的地址'));
+      return;
+    }
+    setState(() => _busy = true);
+    var proxyVia = 'system';
+    String? proxy;
+    try {
+      final status = await _repository.mihomoStatus();
+      if (status.running) {
+        proxy = '127.0.0.1:${status.mixedPort}';
+        proxyVia = 'mihomo';
+      }
+    } catch (_) {}
+    final progress = ValueNotifier<(int, int)>((0, targets.length));
+    if (mounted) {
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialog) => AlertDialog(
+          title: Text(tr('正在测网络')),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ValueListenableBuilder<(int, int)>(
+                valueListenable: progress,
+                builder: (_, value, _) => Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    LinearProgressIndicator(
+                      value: value.$2 == 0 ? null : value.$1 / value.$2,
+                    ),
+                    const SizedBox(height: 12),
+                    Text(tr('已测 {0}/{1}', ['${value.$1}', '${value.$2}'])),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                tr('每个模块都要打两次（直连、代理），几十个模块要等一会儿。'),
+                style: Theme.of(dialog).textTheme.bodySmall,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    List<ModuleProbeResult> results;
+    try {
+      results = await probeModules(
+        targets,
+        proxy: proxy,
+        proxyVia: proxyVia,
+        onProgress: (done, total) => progress.value = (done, total),
+      );
+    } finally {
+      if (mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+        setState(() => _busy = false);
+      }
+      // 等弹窗退场动画走完再销毁，避免退场期间读到已释放的 notifier
+      Future<void>.delayed(const Duration(milliseconds: 400), progress.dispose);
+    }
+    if (!mounted) return;
+    await _showProbeResults(results, proxyVia: proxyVia);
+  }
+
+  Future<void> _showProbeResults(
+    List<ModuleProbeResult> results, {
+    required String proxyVia,
+  }) {
+    final directOnly = results.where((r) => r.directOk && !r.proxyOk).toList();
+    final proxyOnly = results.where((r) => !r.directOk && r.proxyOk).toList();
+    final both = results.where((r) => r.directOk && r.proxyOk).toList();
+    final none = results.where((r) => !r.directOk && !r.proxyOk).toList();
+    String ms(int value) => value <= 0 ? '-' : '${value}ms';
+    final lines = <String>[
+      tr('共测 {0} 个模块', ['${results.length}']),
+      tr('直连、代理都通：{0}', ['${both.length}']),
+      tr('只能直连：{0}', ['${directOnly.length}']),
+      tr('必须走代理：{0}', ['${proxyOnly.length}']),
+      tr('两条路都不通：{0}', ['${none.length}']),
+      if (proxyVia != 'mihomo')
+        tr('代理列走的是系统当前网络（mihomo 内核没在跑），开着小火箭的结果就是走小火箭。'),
+      '',
+      for (final result in results)
+        [
+          result.module.name,
+          result.verdict,
+          '${tr('直连')} ${result.directOk ? '✓' : '✗'}${ms(result.directMs)}${result.directReason.isEmpty ? '' : ' ${result.directReason}'}',
+          '${tr('代理')} ${result.proxyOk ? '✓' : '✗'}${ms(result.proxyMs)}${result.proxyReason.isEmpty ? '' : ' ${result.proxyReason}'}',
+        ].join(' · '),
+    ];
+    return showDialog<void>(
+      context: context,
+      builder: (dialog) {
+        final theme = Theme.of(dialog);
+        Widget section(String title, List<ModuleProbeResult> group) => group.isEmpty
+            ? const SizedBox.shrink()
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12, bottom: 4),
+                    child: Text(
+                      '$title（${group.length}）',
+                      style: theme.textTheme.titleSmall,
+                    ),
+                  ),
+                  for (final result in group)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Text(
+                        '${result.module.name} · ${tr('直连')}${result.directOk ? '✓${ms(result.directMs)}' : '✗'}'
+                        ' · ${tr('代理')}${result.proxyOk ? '✓${ms(result.proxyMs)}' : '✗'}',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ),
+                ],
+              );
+        return AlertDialog(
+          title: Text(tr('模块网络体检')),
+          content: SizedBox(
+            width: 460,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    proxyVia == 'mihomo'
+                        ? tr('代理列走的是内置 mihomo 内核。')
+                        : tr('代理列走的是系统当前网络；想看内核线路，先在设置里启动 mihomo。'),
+                    style: theme.textTheme.bodySmall,
+                  ),
+                  section(tr('直连、代理都通'), both),
+                  section(tr('只能直连（挂代理反而失败）'), directOnly),
+                  section(tr('必须走代理'), proxyOnly),
+                  section(tr('两条路都不通（可能站点挂了）'), none),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: lines.join('\n')));
+                _show(tr('体检结果已复制'));
+              },
+              child: Text(tr('复制结果')),
+            ),
+            FilledButton(
+              autofocus: true,
+              onPressed: () => Navigator.pop(dialog),
+              child: Text(tr('好')),
+            ),
+          ],
+        );
+      },
+    );
   }
 
   /// 运行时：Python/JS 两个爬虫引擎已写死内置进壳子，只读展示，
@@ -937,12 +1165,12 @@ class _ModulesPageState extends State<ModulesPage>
             ),
             SettingsTile(
               icon: Icons.checklist_rounded,
-              title: _batchInstalled ? tr('退出批量选择') : tr('批量卸载'),
+              title: _batchInstalled ? tr('退出批量选择') : tr('批量选择'),
               subtitle: _batchInstalled
-                  ? tr('已选 {0} 个，点下面「卸载所选」一起卸', [
+                  ? tr('已选 {0} 个，下面可以一起卸载或一起导出', [
                       '${_installedPicked.length}',
                     ])
-                  : tr('一次勾选多个模块，一起卸载'),
+                  : tr('一次勾选多个模块，一起卸载、一起导出 zip'),
               enabled: canManage,
               onTap: canManage
                   ? () => setState(() {
@@ -950,6 +1178,34 @@ class _ModulesPageState extends State<ModulesPage>
                       _installedPicked.clear();
                     })
                   : null,
+            ),
+            SettingsTile(
+              icon: Icons.save_alt_rounded,
+              title: tr('批量导出 zip 到「文件」'),
+              subtitle: tr(
+                '勾选的模块打成一个 zip，存到 iPhone 的「文件」App，换机或重装时导回来',
+              ),
+              enabled: canManage,
+              onTap: canManage
+                  ? () async {
+                      setState(() {
+                        _batchInstalled = true;
+                        if (_installedPicked.isEmpty) {
+                          _installedPicked.addAll([
+                            for (final module in installed) module.id,
+                          ]);
+                        }
+                      });
+                      _show(tr('已默认全选，取消不想要的，再点下面「导出所选」'));
+                    }
+                  : null,
+            ),
+            SettingsTile(
+              icon: Icons.network_check_rounded,
+              title: tr('一键测网络（直连 / 代理）'),
+              subtitle: tr('逐个测已装模块：哪些直连就能用，哪些必须挂代理'),
+              enabled: canManage,
+              onTap: canManage ? () => _probeAll(installed) : null,
             ),
           ],
         ),
@@ -1005,6 +1261,11 @@ class _ModulesPageState extends State<ModulesPage>
             }),
           ),
           Text(tr('已选 {0} 个', ['$picked'])),
+          button(
+            Icons.save_alt_rounded,
+            tr('导出所选'),
+            picked > 0 ? () => _exportPicked(installed) : null,
+          ),
           button(
             Icons.delete_outline_rounded,
             tr('卸载所选'),
