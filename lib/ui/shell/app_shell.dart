@@ -317,6 +317,9 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   bool get _v3Ui => widget.store.v3Ui;
 
+  /// 启动默认落在红果短剧的预览流上（站源 id 固定为 hongguo）。
+  static const String _startTab = hongguoSourceId;
+
   void _tap(AppTab tab) {
     if (tab != _tab) return _select(tab);
     final navigator = _navigator;
@@ -402,8 +405,8 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   Widget _root(AppTab tab) => switch (tab) {
     AppTab.explore =>
       _v3Ui
-          ? V3Home(key: _v3Home, store: widget.store)
-          : ExplorePage(key: _explore, store: widget.store),
+          ? V3Home(key: _v3Home, store: widget.store, initialTabId: _startTab)
+          : ExplorePage(key: _explore, store: widget.store, initialTabId: _startTab),
     AppTab.follow => FollowPage(
       store: widget.store,
       updater: _followUpdater,
