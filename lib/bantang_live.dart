@@ -411,8 +411,8 @@ class BantangLive {
   }) async {
     final client = HttpClient()
       ..connectionTimeout = _timeout
-      ..badCertificateCallback = (_, _, _) => true
-      ..findProxy = (_) => 'DIRECT';
+      ..findProxy = ((_) => 'DIRECT')
+      ..badCertificateCallback = ((_, _, _) => true);
     try {
       final request = await client.openUrl(method, Uri.parse(url));
       request.headers.set('User-Agent', _ua);

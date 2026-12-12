@@ -1903,6 +1903,22 @@ class NativeRepository extends AppRepository {
     final uri = Uri.tryParse(raw.trim());
     if (uri == null || uri.host.isEmpty) return null;
     if (uri.scheme != 'http' && uri.scheme != 'https') return null;
+    final origin = '${uri.scheme}://${uri.host}/';
+    final dir = uri.path.contains('/')
+        ? '${uri.scheme}://${uri.host}${uri.path.substring(0, uri.path.lastIndexOf('/') + 1)}'
+        : origin;
+    // 有的 CDN 认 Referer、有的只放行空 Referer，几种都试一遍再放弃。
+    final referers = <String>[origin, '', dir, raw.trim()];
+    final seen = <String>{};
+    for (final referer in referers) {
+      if (!seen.add(referer)) continue;
+      final bytes = await _tryCoverFetch(uri, referer);
+      if (bytes != null) return bytes;
+    }
+    return null;
+  }
+
+  Future<Uint8List?> _tryCoverFetch(Uri uri, String referer) async {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 8)
       ..autoUncompress = true;
@@ -1915,10 +1931,10 @@ class NativeRepository extends AppRepository {
         'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 '
         'Mobile/15E148 Safari/604.1',
       );
-      request.headers.set(
-        HttpHeaders.refererHeader,
-        '${uri.scheme}://${uri.host}/',
-      );
+      request.headers.set(HttpHeaders.acceptHeader, 'image/*,*/*;q=0.8');
+      if (referer.isNotEmpty) {
+        request.headers.set(HttpHeaders.refererHeader, referer);
+      }
       final response = await request.close().timeout(
         const Duration(seconds: 12),
       );
@@ -1933,8 +1949,7 @@ class NativeRepository extends AppRepository {
       // 认一下文件头，别把 HTML 当图
       final head = bytes.length >= 12 ? bytes.sublist(0, 12) : bytes;
       final isJpeg = head.length > 3 && head[0] == 0xFF && head[1] == 0xD8;
-      final isPng =
-          head.length > 8 && head[0] == 0x89 && head[1] == 0x50;
+      final isPng = head.length > 8 && head[0] == 0x89 && head[1] == 0x50;
       final isGif = head.length > 3 && head[0] == 0x47 && head[1] == 0x49;
       final isWebp =
           head.length > 12 &&

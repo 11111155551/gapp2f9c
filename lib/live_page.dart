@@ -966,6 +966,7 @@ class _LiveChannelsPageState extends State<LiveChannelsPage> {
                       : Image.network(
                           channel.image,
                           fit: BoxFit.cover,
+                          headers: const {'User-Agent': _ua},
                           errorBuilder: (_, _, _) =>
                               const ColoredBox(color: Color(0xFF232323)),
                         ),
@@ -1103,6 +1104,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
           Image.network(
             item.image,
             fit: BoxFit.cover,
+            headers: const {'User-Agent': _ua},
             errorBuilder: (_, _, _) => const ColoredBox(color: Colors.black),
           ),
         const DecoratedBox(
