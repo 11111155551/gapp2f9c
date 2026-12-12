@@ -165,7 +165,8 @@ class IOSMpvQueuePlayer extends NativePlayer implements SeamlessQueuePlayer {
         .join(',');
     final options = [
       'demuxer-lavf-o=${_quote(lavf)}',
-      'http-header-fields=${_quote(fields)}',
+      // 没有自定义头时别写这个选项，否则会把上层设好的 Referer 冲掉
+      if (fields.isNotEmpty) 'http-header-fields=${_quote(fields)}',
       // 直播没有起点可 seek，start=0 只会让 mpv 多试一次无用的定位
       if (!liveStream) 'start=0',
     ].join(',');

@@ -1756,6 +1756,21 @@ class PlaybackSession extends ChangeNotifier {
       ].join(','),
     );
     await platform.setProperty('network-timeout', liveStream ? '8' : '20');
+    // 有些源站的 m3u8 分片必须带 Referer 才给下一片，
+    // 少这一个头就是“能播一两秒、拖一下就又有一两秒”那种怪现象。
+    if (!plan.local) {
+      final mediaUri = Uri.tryParse(plan.decryptedOrRawUrl);
+      final host = mediaUri?.host ?? '';
+      if (host.isNotEmpty) {
+        final origin = '${mediaUri!.scheme}://$host';
+        try {
+          await platform.setProperty(
+            'http-header-fields',
+            'Referer: $origin/,Origin: $origin',
+          );
+        } catch (_) {}
+      }
+    }
     // 满速预读：mpv 默认只缓存 10 秒、ffmpeg 每次只读 32KiB，
     // 网络流因此长期停在几十~几百 KB/s。这里把预读窗口和读取块一次拉到最大，
     // 让它开播就把带宽吃满。逐条 try：个别属性在某些平台不存在时不能拖垮整段配置。
@@ -1787,6 +1802,9 @@ class PlaybackSession extends ChangeNotifier {
             // ffmpeg 单次读取块，默认 32KiB 是拉不快的元凶之一
             'demuxer-lavf-buffersize': '1048576',
             'stream-buffer-size': '4194304',
+            // seek 后不要丢掉已缓冲的分片；断流由 http 层自己重连
+            'demuxer-seekable-cache': 'yes',
+            'http-reconnect': 'yes',
           };
     for (final entry in cacheProfile.entries) {
       try {
