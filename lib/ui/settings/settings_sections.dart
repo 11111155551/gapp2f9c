@@ -689,6 +689,16 @@ class SettingsSection extends StatelessWidget {
                   savePreferences(preferences.copyWith(swipeEpisodes: value)),
             ),
             SwitchTile(
+              title: tr('竖屏播控点一下才出'),
+              subtitle: preferences.portraitTapControls
+                  ? tr('竖屏全屏播放时底部播放设置不常驻，点一下屏幕才出现，几秒后自动收起')
+                  : tr('竖屏全屏播放时底部播放设置一直显示在画面上'),
+              value: preferences.portraitTapControls,
+              onChanged: (value) => savePreferences(
+                preferences.copyWith(portraitTapControls: value),
+              ),
+            ),
+            SwitchTile(
               title: tr('竖屏自动隐藏播控'),
               subtitle: tr('竖屏播放几秒后隐藏标题、进度条和选集，单击暂停时重新显示'),
               value: preferences.autoHideControls,
