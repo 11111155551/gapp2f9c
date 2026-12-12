@@ -1,0 +1,35 @@
+name: publish-ipa
+
+on:
+  workflow_dispatch:
+    inputs:
+      artifact_id:
+        description: 'artifact id'
+        default: '16600718143'
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifact
+        run: |
+          set -e
+          curl -sL -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            -o ios.zip "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/${{ inputs.artifact_id }}/zip"
+          ls -l ios.zip
+          unzip -o ios.zip -d out
+          find out -type f | head -20
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          tag="ipa-$(date +%Y%m%d-%H%M%S)"
+          gh release create "$tag" $(find out -name '*.ipa') \
+            --title "iOS 未签名包" --notes "个人构建：模块排序、启动进红果、双击暂停、批量装卸" \
+            -R "${{ github.repository }}"
+          echo "TAG=$tag" >> "$GITHUB_OUTPUT"
