@@ -37,8 +37,9 @@ import 'v3_tokens.dart';
 /// 电视端左侧导航在 shell，Hero 同样居中、板块横版卡、焦点白描边放大。
 /// 小玻璃件一律无实时模糊，只用半透明底，滚动与转场不掉帧。
 class V3Home extends StatefulWidget {
-  const V3Home({super.key, required this.store});
+  const V3Home({super.key, required this.store, this.initialTabId});
   final LocalStore store;
+  final String? initialTabId;
 
   @override
   State<V3Home> createState() => V3HomeState();
@@ -94,6 +95,13 @@ class V3HomeState extends State<V3Home> {
   void initState() {
     super.initState();
     _scheduleHero();
+    final initial = widget.initialTabId;
+    if (initial != null && initial.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _explore.select(initial);
+      });
+    }
   }
 
   void _scheduleHero([Duration delay = _heroInterval]) {
