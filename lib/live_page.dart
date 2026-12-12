@@ -285,20 +285,35 @@ class _LivePageState extends State<LivePage> {
 
   Future<void> _probe(LiveSource source) async {
     if (source.isBantang) return;
+    final watch = Stopwatch()..start();
     final json = await _getJson('${_normalizeCatalogUrl(source.url)}json.txt');
+    watch.stop();
     if (!mounted) return;
     if (json == null) {
       setState(() => _status[source.id] = tr('连不上'));
       return;
     }
+    final ms = watch.elapsedMilliseconds;
     final parsed = _parseCatalog(json);
     setState(() {
-      _status[source.id] = parsed.groups.isEmpty
+      final base = parsed.groups.isEmpty
           ? (parsed.channels.isEmpty
                 ? tr('没有可播的频道')
                 : tr('{0} 个频道', ['${parsed.channels.length}']))
           : tr('{0} 个分组', ['${parsed.groups.length}']);
+      _status[source.id] = '$base · $ms ms';
     });
+  }
+
+  Future<void> _speedTestAll() async {
+    final targets = _sources.where((s) => !s.isDirect && !s.isBantang).toList();
+    if (targets.isEmpty) return;
+    setState(() {
+      for (final source in targets) {
+        _status[source.id] = tr('测速中…');
+      }
+    });
+    await Future.wait(targets.map(_probe));
   }
 
   Future<void> _add() async {
@@ -371,6 +386,11 @@ class _LivePageState extends State<LivePage> {
         title: Text(tr('直播')),
         actions: [
           IconButton(
+            onPressed: _speedTestAll,
+            icon: const Icon(Icons.speed_rounded),
+            tooltip: tr('全部测速'),
+          ),
+          IconButton(
             onPressed: _add,
             icon: const Icon(Icons.add_rounded),
             tooltip: tr('添加直播源'),
@@ -389,7 +409,7 @@ class _LivePageState extends State<LivePage> {
                   Padding(
                     padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
                     child: Text(
-                      tr('点源进频道，右上角 + 可以加自己的源'),
+                      tr('点源进频道，⚡ 全部测速，+ 加自己的源'),
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ),
