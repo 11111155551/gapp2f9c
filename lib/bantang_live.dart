@@ -57,13 +57,15 @@ class BantangLive {
       'https://cdn.jsdelivr.net/npm/6vd-pub-api1@latest/info.json';
   static const String _cdnSuffix = '7kv5kqq7k77g.hebeisaixin.com';
   static const List<String> _staticHosts = <String>[
+    // 2026-12 实测：只有这条线路的游客登录能通（200 + token），
+    // 另外两条长期超时，放前面只会白白等一轮。
+    'https://103.44.236.131:8001/',
     'https://211.154.21.150:8020/',
     'https://byapi.h8h4h.com/',
-    'https://103.44.236.131:8001/',
   ];
 
   static const int _pageSize = 30;
-  static const Duration _timeout = Duration(seconds: 6);
+  static const Duration _timeout = Duration(seconds: 10);
 
   String _token = '';
   String _device = '';
@@ -244,6 +246,12 @@ class BantangLive {
 
   Future<bool> _ensureToken({bool force = false}) async {
     if (!force && _token.isNotEmpty && _device.isNotEmpty) return true;
+    if (await _loginOnce(force)) return true;
+    // 和模块一致：游客会话偶发被拒时换一个设备 ID 再来一轮，别一次判死。
+    return _loginOnce(true);
+  }
+
+  Future<bool> _loginOnce(bool force) async {
     if (force || _device.isEmpty) _device = _newUuid();
     final body = jsonEncode(<String, String>{
       'data': _reqEncode(<String, String>{
@@ -259,7 +267,7 @@ class BantangLive {
         '$base/api/tourist_login?$query',
         method: 'POST',
         body: body,
-        timeout: const Duration(seconds: 6),
+        timeout: _timeout,
       );
       if (r.status < 200 || r.status >= 300) return '';
       final parsed = _decodeResponse(r.body);
@@ -325,12 +333,14 @@ class BantangLive {
     final out = <String>[];
     final seen = <String>{};
     if (!forceNew && _base.isNotEmpty && seen.add(_base)) out.add(_base);
-    // 首次还没线路表时先等一下发现结果：静态那三条经常整组挂掉，
-    // 只靠它们会直接判成“连不上”（2.5.50 就是这么误报的）。
+    // 首次还没有线路表时直接用静态线路开打，发现放后台：
+    // 静态里 103 那条是实测能通的，等发现只会白等好几秒。
     if (_bases.isEmpty) {
-      try {
-        await _discover().timeout(const Duration(seconds: 9));
-      } catch (_) {}
+      unawaited(_discover());
+      for (final base in _expandBases(_staticHosts)) {
+        if (seen.add(base)) out.add(base);
+      }
+      return out;
     }
     final known = _bases.isNotEmpty ? _bases : _staticHosts;
     for (final base in _expandBases(known)) {
