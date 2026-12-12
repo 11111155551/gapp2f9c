@@ -997,6 +997,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   late final VideoController _controller;
   String? _message;
   var _opening = false;
+  var _fill = true;
 
   @override
   void initState() {
@@ -1055,94 +1056,108 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.black,
-      body: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                IconButton(
-                  onPressed: () => Navigator.of(context).maybePop(),
-                  icon: const Icon(Icons.arrow_back_rounded),
-                  color: Colors.white,
-                ),
-                Expanded(
-                  child: Text(
-                    widget.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w600,
+      body: Stack(
+        children: [
+          Positioned.fill(
+            child: _message != null
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          _message!,
+                          style: const TextStyle(color: Colors.white70),
+                        ),
+                        const SizedBox(height: 14),
+                        FilledButton(
+                          onPressed: _open,
+                          child: Text(tr('重试')),
+                        ),
+                      ],
                     ),
+                  )
+                : _opening
+                ? const Center(
+                    child: SizedBox(
+                      width: 26,
+                      height: 26,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  )
+                : Video(
+                    controller: _controller,
+                    controls: NoVideoControls,
+                    fit: _fill ? BoxFit.cover : BoxFit.contain,
                   ),
+          ),
+          Positioned(
+            left: 0,
+            right: 0,
+            top: 0,
+            child: Container(
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Colors.black54, Colors.transparent],
                 ),
-                IconButton(
-                  onPressed: _open,
-                  icon: const Icon(Icons.refresh_rounded),
-                  color: Colors.white,
-                ),
-              ],
-            ),
-            AspectRatio(
-              aspectRatio: 16 / 9,
-              child: Container(
-                color: Colors.black,
-                child: _message != null
-                    ? Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              _message!,
-                              style: const TextStyle(color: Colors.white70),
-                            ),
-                            const SizedBox(height: 14),
-                            FilledButton(
-                              onPressed: _open,
-                              child: Text(tr('重试')),
-                            ),
-                          ],
+              ),
+              child: SafeArea(
+                bottom: false,
+                child: Row(
+                  children: [
+                    IconButton(
+                      onPressed: () => Navigator.of(context).maybePop(),
+                      icon: const Icon(Icons.arrow_back_rounded),
+                      color: Colors.white,
+                    ),
+                    Expanded(
+                      child: Text(
+                        widget.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w600,
                         ),
-                      )
-                    : _opening
-                    ? const Center(
-                        child: SizedBox(
-                          width: 26,
-                          height: 26,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        ),
-                      )
-                    : Video(
-                        controller: _controller,
-                        controls: NoVideoControls,
-                        fit: BoxFit.contain,
                       ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    widget.title,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
                     ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    tr('竖屏播放中，画面按 16:9 显示'),
-                    style: const TextStyle(color: Colors.white54, fontSize: 12),
-                  ),
-                ],
+                    IconButton(
+                      onPressed: () => setState(() => _fill = !_fill),
+                      icon: Icon(
+                        _fill
+                            ? Icons.crop_free_rounded
+                            : Icons.fullscreen_rounded,
+                      ),
+                      color: Colors.white,
+                      tooltip: _fill ? tr('适应画面') : tr('铺满屏幕'),
+                    ),
+                    IconButton(
+                      onPressed: _open,
+                      icon: const Icon(Icons.refresh_rounded),
+                      color: Colors.white,
+                    ),
+                  ],
+                ),
               ),
             ),
-          ],
-        ),
+          ),
+          Positioned(
+            left: 16,
+            right: 16,
+            bottom: 0,
+            child: SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Text(
+                  _fill ? tr('铺满屏幕，点右上角方框可切回完整画面') : tr('完整画面'),
+                  style: const TextStyle(color: Colors.white38, fontSize: 11),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
