@@ -166,6 +166,7 @@ class PlaybackPreferences {
     this.showClock = true,
     this.showNetworkSpeed = true,
     this.autoHideControls = true,
+    this.portraitTapControls = true,
     this.hideSystemBars = true,
     this.portraitStyleForWide = false,
     this.directPlay = false,
@@ -214,6 +215,9 @@ class PlaybackPreferences {
   final bool showClock;
   final bool showNetworkSpeed;
   final bool autoHideControls;
+
+  /// 竖屏全屏播放时底部播控只在点一下屏幕后短暂出现，不常驻。
+  final bool portraitTapControls;
   final bool hideSystemBars;
   final bool portraitStyleForWide;
   final bool directPlay;
@@ -259,6 +263,7 @@ class PlaybackPreferences {
     bool? showClock,
     bool? showNetworkSpeed,
     bool? autoHideControls,
+    bool? portraitTapControls,
     bool? hideSystemBars,
     bool? portraitStyleForWide,
     bool? directPlay,
@@ -299,6 +304,7 @@ class PlaybackPreferences {
     showClock: showClock ?? this.showClock,
     showNetworkSpeed: showNetworkSpeed ?? this.showNetworkSpeed,
     autoHideControls: autoHideControls ?? this.autoHideControls,
+    portraitTapControls: portraitTapControls ?? this.portraitTapControls,
     hideSystemBars: hideSystemBars ?? this.hideSystemBars,
     portraitStyleForWide: portraitStyleForWide ?? this.portraitStyleForWide,
     directPlay: directPlay ?? this.directPlay,
@@ -343,6 +349,7 @@ class PlaybackPreferences {
     'showClock': showClock,
     'showNetworkSpeed': showNetworkSpeed,
     'autoHideControls': autoHideControls,
+    'portraitTapControls': portraitTapControls,
     'hideSystemBars': hideSystemBars,
     'portraitStyleForWide': portraitStyleForWide,
     'directPlay': directPlay,
@@ -435,6 +442,7 @@ class PlaybackPreferences {
       showClock: boolOr('showClock', true),
       showNetworkSpeed: boolOr('showNetworkSpeed', true),
       autoHideControls: boolOr('autoHideControls', true),
+      portraitTapControls: boolOr('portraitTapControls', true),
       hideSystemBars: boolOr('hideSystemBars', true),
       portraitStyleForWide: boolOr('portraitStyleForWide', false),
       directPlay: boolOr('directPlay', false),
