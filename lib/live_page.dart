@@ -30,11 +30,6 @@ const String _bantangRoomPrefix = 'bantang://';
 /// 首次启动写入的内置源。用户删掉就不会再加回来。
 const List<Map<String, String>> _builtinSources = [
   {
-    'name': '半糖直播',
-    'url': _bantangUrl,
-    'kind': _sourceKindBantang,
-  },
-  {
     'name': '秀场线路 A',
     'url': 'http://api.hclyz.com:81/mf/',
     'kind': _sourceKindCatalog,
@@ -98,7 +93,7 @@ class LiveSource {
   bool get isBantang => kind == _sourceKindBantang;
 
   String get kindLabel {
-    if (isBantang) return tr('内置');
+    if (isBantang) return tr('半糖');
     return isDirect ? tr('直链') : tr('清单');
   }
 
@@ -135,8 +130,6 @@ abstract final class LiveSourceStore {
   static const _key = 'liveSources.v1';
   static const _seededKey = 'liveSources.seeded.v1';
 
-  static const _bantangSeedKey = 'liveSources.bantang.v1';
-
   static Future<List<LiveSource>> load() async {
     final preferences = await SharedPreferences.getInstance();
     var sources = <LiveSource>[];
@@ -168,22 +161,12 @@ abstract final class LiveSourceStore {
       await preferences.setBool(_seededKey, true);
       await save(sources);
     }
-    // 老用户也补上内置的半糖直播源；用户手动删过就不再塞回。
-    if (preferences.getBool(_bantangSeedKey) != true) {
-      if (!sources.any((source) => source.isBantang)) {
-        sources = [
-          const LiveSource(
-            id: 'builtin-bantang',
-            name: '半糖直播',
-            url: _bantangUrl,
-            kind: _sourceKindBantang,
-            builtin: true,
-          ),
-          ...sources,
-        ];
-        await save(sources);
-      }
-      await preferences.setBool(_bantangSeedKey, true);
+    // 早前版本把半糖写成了内置源，这里清掉：现在由用户自己添加。
+    if (sources.any((source) => source.id == 'builtin-bantang')) {
+      sources = sources
+          .where((source) => source.id != 'builtin-bantang')
+          .toList();
+      await save(sources);
     }
     return sources;
   }
@@ -295,12 +278,13 @@ class _LivePageState extends State<LivePage> {
       _loading = false;
     });
     for (final source in sources) {
-      if (source.isDirect) continue;
+      if (source.isDirect || source.isBantang) continue;
       unawaited(_probe(source));
     }
   }
 
   Future<void> _probe(LiveSource source) async {
+    if (source.isBantang) return;
     final json = await _getJson('${_normalizeCatalogUrl(source.url)}json.txt');
     if (!mounted) return;
     if (json == null) {
@@ -329,7 +313,7 @@ class _LivePageState extends State<LivePage> {
     await LiveSourceStore.save(next);
     if (!mounted) return;
     setState(() => _sources = next);
-    if (!result.isDirect) await _probe(result);
+    if (!result.isDirect && !result.isBantang) await _probe(result);
   }
 
   Future<void> _remove(LiveSource source) async {
@@ -575,6 +559,17 @@ class _AddSourceSheetState extends State<_AddSourceSheet> {
   }
 
   Future<void> _submit() async {
+    if (_kind == _sourceKindBantang) {
+      Navigator.of(context).pop(
+        LiveSource(
+          id: DateTime.now().microsecondsSinceEpoch.toString(),
+          name: _name.text.trim().isEmpty ? tr('半糖直播') : _name.text.trim(),
+          url: _bantangUrl,
+          kind: _sourceKindBantang,
+        ),
+      );
+      return;
+    }
     final url = _url.text.trim();
     if (url.isEmpty) {
       setState(() => _message = tr('地址不能为空'));
@@ -640,9 +635,19 @@ class _AddSourceSheetState extends State<_AddSourceSheet> {
             segments: [
               ButtonSegment(value: _sourceKindCatalog, label: Text(tr('频道清单'))),
               ButtonSegment(value: _sourceKindDirect, label: Text(tr('直链'))),
+              ButtonSegment(
+                value: _sourceKindBantang,
+                label: Text(tr('半糖直播')),
+              ),
             ],
             selected: {_kind},
-            onSelectionChanged: (value) => setState(() => _kind = value.first),
+            onSelectionChanged: (value) => setState(() {
+              _kind = value.first;
+              if (_kind == _sourceKindBantang) {
+                _url.text = _bantangUrl;
+                if (_name.text.trim().isEmpty) _name.text = tr('半糖直播');
+              }
+            }),
           ),
           const SizedBox(height: 12),
           TextField(
@@ -659,10 +664,13 @@ class _AddSourceSheetState extends State<_AddSourceSheet> {
             minLines: 1,
             maxLines: 3,
             keyboardType: TextInputType.url,
+            enabled: _kind != _sourceKindBantang,
             decoration: InputDecoration(
-              labelText: _kind == _sourceKindCatalog
-                  ? tr('清单地址，如 http://xxx/mf/')
-                  : tr('播放地址，flv 或 m3u8'),
+              labelText: _kind == _sourceKindBantang
+                  ? tr('半糖直播源（无需填写）')
+                  : (_kind == _sourceKindCatalog
+                        ? tr('清单地址，如 http://xxx/mf/')
+                        : tr('播放地址，flv 或 m3u8')),
               border: const OutlineInputBorder(),
               isDense: true,
               suffixIcon: IconButton(
@@ -692,7 +700,7 @@ class _AddSourceSheetState extends State<_AddSourceSheet> {
           ),
           const SizedBox(height: 6),
           Text(
-            tr('清单地址会先试连一次再保存；直链保存后直接进播放器。'),
+            tr('清单会先试连一次再保存；直链直接进播放器；半糖直播不需要填地址。'),
             style: Theme.of(context).textTheme.bodySmall,
             textAlign: TextAlign.center,
           ),
