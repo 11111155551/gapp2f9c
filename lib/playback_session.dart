@@ -1728,6 +1728,12 @@ class PlaybackSession extends ChangeNotifier {
         'seg_max_retry=3',
         'strict=experimental',
         'allowed_extensions=ALL',
+        if (!plan.local) ...[
+          // 网络流断流自动重连，直播掉线不用手动点
+          'reconnect=1',
+          'reconnect_streamed=1',
+          'reconnect_delay_max=5',
+        ],
         plan.local
             ? 'protocol_whitelist=[file,crypto,data]'
             : 'protocol_whitelist=[http,https,tcp,tls,crypto,data,file]',
@@ -1736,6 +1742,26 @@ class PlaybackSession extends ChangeNotifier {
       ].join(','),
     );
     await platform.setProperty('network-timeout', '20');
+    // 满速预读：mpv 默认只缓存 10 秒、ffmpeg 每次只读 32KiB，
+    // 网络流因此长期停在几十~几百 KB/s。这里把预读窗口和读取块一次拉到最大，
+    // 让它开播就把带宽吃满。逐条 try：个别属性在某些平台不存在时不能拖垮整段配置。
+    for (final entry in const {
+      'cache': 'yes',
+      'cache-pause': 'no',
+      'cache-secs': '30',
+      'cache-on-disk': 'no',
+      'demuxer-max-bytes': '256MiB',
+      'demuxer-max-back-bytes': '64MiB',
+      'demuxer-readahead-secs': '30',
+      'demuxer-thread': 'yes',
+      // ffmpeg 单次读取块，默认 32KiB 是拉不快的元凶之一
+      'demuxer-lavf-buffersize': '1048576',
+      'stream-buffer-size': '4194304',
+    }.entries) {
+      try {
+        await platform.setProperty(entry.key, entry.value);
+      } catch (_) {}
+    }
     if (Platform.isLinux) {
       await platform.setProperty('audio-stream-silence', 'yes');
     }
