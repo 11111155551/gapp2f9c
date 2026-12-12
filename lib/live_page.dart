@@ -9,6 +9,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_language.dart';
+import 'models.dart';
 
 /// 直播主控页：只管“有哪些源”，点进去才是房间墙。
 ///
@@ -225,7 +226,10 @@ class LiveGroup {
 
 /// 直播主控：源清单 + 添加/删除/试连。
 class LivePage extends StatefulWidget {
-  const LivePage({super.key});
+  const LivePage({super.key, this.onOpenSite});
+
+  /// 点「已装的直播站源」时交给上层：切到那个站源并回到浏览页。
+  final Future<void> Function(String siteId)? onOpenSite;
 
   @override
   State<LivePage> createState() => _LivePageState();
@@ -365,6 +369,24 @@ class _LivePageState extends State<LivePage> {
                     ),
                   ),
                   for (final source in _sources) _card(source),
+                  if (_liveSites.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+                      child: Text(
+                        tr('已装的直播站源'),
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                    ),
+                    for (final site in _liveSites) _siteCard(site),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 2, 4, 10),
+                      child: Text(
+                        tr('这些是模块自带的站源，点一下会切到它并在浏览页打开。'),
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 8),
                   OutlinedButton.icon(
                     onPressed: _add,
@@ -405,6 +427,44 @@ class _LivePageState extends State<LivePage> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  /// 已装站源里名字/描述带直播字样的，多半就是秀场类模块。
+  List<SourceSite> get _liveSites {
+    final result = <SourceSite>[];
+    for (final site in SourceSite.values) {
+      final text = '${site.name}${site.description}'.toLowerCase();
+      if (text.contains('直播') ||
+          text.contains('秀场') ||
+          text.contains('live')) {
+        result.add(site);
+      }
+    }
+    return result;
+  }
+
+  Widget _siteCard(SourceSite site) {
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      margin: const EdgeInsets.only(bottom: 10),
+      child: ListTile(
+        leading: const CircleAvatar(
+          child: Icon(Icons.extension_rounded, size: 20),
+        ),
+        title: Text(site.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+        subtitle: Text(
+          site.description.isEmpty ? tr('模块站源') : site.description,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+        onTap: () {
+          final open = widget.onOpenSite;
+          if (open != null) unawaited(open(site.id));
+        },
       ),
     );
   }
