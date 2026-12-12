@@ -201,24 +201,19 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     _say(tr('已解锁'));
   }
 
-  /// 单击暂停/播放；有全屏入口时手动判双击进全屏
-  /// （与横屏小窗双击同路，300ms 内第二下不触发暂停）。
+  /// 连点两下才暂停/播放；单点只唤出控件，不做播放状态切换。
+  /// （此前单点即暂停，误触很烦；双击改判为暂停，全屏走按钮。）
   void _tap() {
-    final onFullscreen = widget.onFullscreen;
-    if (onFullscreen == null) {
-      _session.togglePlayback();
-      return;
-    }
     if (_tapTimer?.isActive ?? false) {
       _tapTimer!.cancel();
       _tapTimer = null;
       setState(_wake);
-      onFullscreen();
+      _session.togglePlayback();
       return;
     }
-    _tapTimer = Timer(const Duration(milliseconds: 300), () {
+    setState(_wake);
+    _tapTimer = Timer(const Duration(milliseconds: 400), () {
       _tapTimer = null;
-      if (mounted) _session.togglePlayback();
     });
   }
 
