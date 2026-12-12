@@ -423,7 +423,17 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       entryFocus: _followEntry,
       onExitUp: _tabFocus[AppTab.follow.index].requestFocus,
     ),
-    AppTab.live => const LivePage(),
+    AppTab.live => LivePage(
+      onOpenSite: (siteId) async {
+        try {
+          await widget.store.setSource(siteId);
+        } catch (_) {
+          return;
+        }
+        if (!mounted) return;
+        setState(() => _tab = AppTab.explore);
+      },
+    ),
     AppTab.history => HistoryPage(store: widget.store, root: true),
     AppTab.mine => MinePage(
       store: widget.store,
