@@ -20,6 +20,7 @@ import 'local_files.dart';
 import 'local_resources.dart';
 import 'link_diagnostics.dart';
 import 'local_store.dart';
+import 'media_proxy.dart';
 import 'mini_edge_snap.dart';
 import 'picture_in_picture.dart';
 import 'playback_session.dart';
@@ -35,6 +36,7 @@ import 'windows_data_migration.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  MediaProxy.start();
   CrashReporter.install();
   PaintingBinding.instance.imageCache.maximumSizeBytes = 128 << 20;
   if (Platform.isMacOS || Platform.isLinux) {
