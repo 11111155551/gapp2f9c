@@ -395,6 +395,12 @@ final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
   }
 
   func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
+    // 退到后台不悬浮：只有 App 在前台、由用户手动点小窗（start() 已置 starting）才允许进入。
+    if !starting && UIApplication.shared.applicationState != .active {
+      stopping = true
+      DispatchQueue.main.async { controller.stopPictureInPicture() }
+      return
+    }
     starting = true
     restoring = false
     stopping = false
