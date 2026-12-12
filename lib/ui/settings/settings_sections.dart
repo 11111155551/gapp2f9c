@@ -1316,6 +1316,13 @@ class SettingsSection extends StatelessWidget {
                 saveSetting(context, () => store.setCheckUpdates(value)),
           ),
           SwitchTile(
+            title: tr('模块自动更新'),
+            subtitle: tr('启动后每 6 小时连在线仓库检查已装模块，有新版静默覆盖，失败保留旧版'),
+            value: store.moduleAutoUpdate,
+            onChanged: (value) =>
+                saveSetting(context, () => store.setModuleAutoUpdate(value)),
+          ),
+          SwitchTile(
             title: tr('红果模块自动更新'),
             subtitle: tr('启动时和每 6 小时检查内置红果站源新版，静默热更新，失败保留旧版'),
             value: store.hongguoAutoUpdate,
