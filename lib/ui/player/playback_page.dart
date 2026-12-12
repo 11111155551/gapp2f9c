@@ -763,12 +763,6 @@ class _PlaybackPageState extends State<PlaybackPage> {
     final session = _session;
     final state = session.player.state;
     final playing = !session.paused && session.error == null;
-    final autoEnter =
-        playing &&
-        state.playing &&
-        !_television &&
-        !session.audio &&
-        widget.store.playbackPreferences.autoPictureInPicture;
     if (Platform.isIOS) {
       final opened = session.videoOpened;
       final hasVideo =
@@ -782,7 +776,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
                 opened: opened,
                 failed: session.error != null,
                 playing: playing,
-                autoEnter: opened && autoEnter,
+                autoEnter: false,
                 continues:
                     !session.sleepAtEpisodeEnd &&
                     (session.hasNext || session.detail.nextSeason != null),
@@ -805,7 +799,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
         playing: state.playing,
         hasPrevious: session.hasPrevious,
         hasNext: session.hasNextOrSeason,
-        autoEnter: autoEnter,
+        autoEnter: false,
       );
     }
     _pip.resize(session.aspectRatio);
