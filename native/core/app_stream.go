@@ -396,11 +396,13 @@ func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStr
 			if nextPlaylist {
 				contentType = "application/vnd.apple.mpegurl"
 			}
-			line = rewrite(text, false, contentType)
+			rewritten := rewrite(text, false, contentType)
 			nextPlaylist = false
-			if line == "" {
-				return "", errors.New("播放列表中的媒体地址无效")
+			if rewritten == "" {
+				stream.nativeLog(nativeStreamDiagnostic{session: session.diagnosticID, asset: "entry_playlist", source: session.source}, "line_skipped", base, "line="+nativeShorten(text, 120), 0, "")
+				continue
 			}
+			line = rewritten
 		} else if strings.Contains(text, "URI=") {
 			invalid := false
 			line = nativePlaylistURI.ReplaceAllStringFunc(line, func(match string) string {
@@ -422,7 +424,8 @@ func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStr
 				return "URI=\"" + updated + "\""
 			})
 			if invalid {
-				return "", errors.New("播放列表中的附属地址无效")
+				stream.nativeLog(nativeStreamDiagnostic{session: session.diagnosticID, asset: "entry_playlist", source: session.source}, "line_skipped", base, "line="+nativeShorten(text, 120), 0, "")
+				continue
 			}
 		}
 		if strings.HasPrefix(text, "#EXT-X-STREAM-INF:") {
@@ -782,4 +785,11 @@ func nativeNormalizeVOD(body string) string {
 	}
 	out = append(out, "#EXT-X-ENDLIST")
 	return strings.Join(out, "\n")
+}
+
+func nativeShorten(value string, limit int) string {
+	if len(value) <= limit {
+		return value
+	}
+	return value[:limit] + "..."
 }
