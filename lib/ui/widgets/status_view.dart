@@ -16,6 +16,8 @@ class StatusView extends StatelessWidget {
     this.icon = Icons.movie_filter_outlined,
     this.action,
     this.onAction,
+    this.secondaryAction,
+    this.onSecondaryAction,
     this.autofocus = false,
   }) : loading = false;
 
@@ -25,6 +27,8 @@ class StatusView extends StatelessWidget {
       icon = null,
       action = null,
       onAction = null,
+      secondaryAction = null,
+      onSecondaryAction = null,
       autofocus = false,
       loading = true;
 
@@ -33,6 +37,8 @@ class StatusView extends StatelessWidget {
   final IconData? icon;
   final String? action;
   final VoidCallback? onAction;
+  final String? secondaryAction;
+  final VoidCallback? onSecondaryAction;
   final bool autofocus;
   final bool loading;
 
@@ -94,15 +100,32 @@ class StatusView extends StatelessWidget {
                 ),
               ),
             ],
-            if (action case final action?) ...[
+            if (action != null || secondaryAction != null) ...[
               const SizedBox(height: 24),
-              FocusRing(
-                radius: 999,
-                child: PillButton(
-                  label: action,
-                  autofocus: autofocus,
-                  onPressed: onAction,
-                ),
+              Wrap(
+                spacing: 12,
+                runSpacing: 12,
+                alignment: WrapAlignment.center,
+                children: [
+                  if (action case final action?)
+                    FocusRing(
+                      radius: 999,
+                      child: PillButton(
+                        label: action,
+                        autofocus: autofocus,
+                        onPressed: onAction,
+                      ),
+                    ),
+                  if (secondaryAction case final secondary?) 
+                    FocusRing(
+                      radius: 999,
+                      child: PillButton(
+                        label: secondary,
+                        autofocus: false,
+                        onPressed: onSecondaryAction,
+                      ),
+                    ),
+                ],
               ),
             ],
           ],
