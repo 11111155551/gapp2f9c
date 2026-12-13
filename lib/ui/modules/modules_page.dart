@@ -864,6 +864,20 @@ class _ModulesPageState extends State<ModulesPage>
 
   /// 一键体检：所有已装模块分别用直连 / 代理各测一次，结果按
   /// 「都通 / 只能直连 / 必须代理 / 都不通」分组展示，可整段复制。
+  /// 一键测网络的结果，按模块 id 存下来，卡片上直接显示延迟。
+  Map<String, ModuleProbeResult> _probeResults = const {};
+
+  String _probeLabel(ModuleProbeResult result) {
+    if (result.directOk && result.directMs > 0) {
+      return tr('直连 {0} ms', ['${result.directMs}']);
+    }
+    if (result.proxyOk && result.proxyMs > 0) {
+      return tr('需代理 {0} ms', ['${result.proxyMs}']);
+    }
+    if (result.directOk || result.proxyOk) return tr('能连上');
+    return tr('连不上');
+  }
+
   Future<void> _probeAll(List<SourceModule> installed) async {
     if (_busy) return;
     final targets = [
@@ -936,6 +950,11 @@ class _ModulesPageState extends State<ModulesPage>
       Future<void>.delayed(const Duration(milliseconds: 400), progress.dispose);
     }
     if (!mounted) return;
+    setState(() {
+      _probeResults = {
+        for (final result in results) result.module.id: result,
+      };
+    });
     await _showProbeResults(results, proxyVia: proxyVia);
   }
 
@@ -1385,6 +1404,7 @@ class _ModulesPageState extends State<ModulesPage>
               if (_store.source == module.id) tr('当前站源'),
               if (!enabled) tr('已禁用'),
               if (module.description.isNotEmpty) module.description,
+              if (_probeResults[module.id] case final probe?) _probeLabel(probe),
             ].join(' · '),
       actions: [
         if (!_batchInstalled) ...[
