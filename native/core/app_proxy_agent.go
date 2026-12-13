@@ -33,7 +33,7 @@ const (
 	proxyAgentDefaultPort = 31600
 	proxyAgentMaxNodes    = 2000
 	proxyAgentMaxBody     = 8 << 20
-	proxyAgentSpeedLimit  = 6
+	proxyAgentSpeedLimit  = 3
 )
 
 type proxyAgentSettings struct {
@@ -1052,23 +1052,14 @@ type proxyMeasureResult struct {
 	Reason string
 }
 
-// proxyMeasureDelay 与「小火箭」同口径：只计到代理服务器的握手完成时间
-// （TCP + TLS/QUIC + 代理协议头），不发完整请求，数值不会被
-// 「代理 → 目标站」的那次往返抬高；再用一次真实请求确认真的能出网。
-// 每个节点测两遍取小值，抹掉首连的 TLS 冷启动开销。
+// proxyMeasureDelay 与小火箭的「TCP 测速」同口径：
+// 数字 = 本机到节点服务器的 TCP 建连往返（不含 DNS 查询、不含 TLS、
+// 不含「节点 → 目标站」的往返）。TLS/ws/协议头握手只用于判断节点
+// 到底能不能用，握手失败就报具体原因，成功就出这个毫秒数。
 func proxyMeasureDelay(node proxyNode) (int, string) {
-	delay, ok, reason := proxyMeasureOnce(node)
-	if ok {
+	delay, reason := proxyMeasureOnce(node)
+	if delay > 0 {
 		return delay, ""
-	}
-	// 只有「握手通了但没数据」值得补测一次（多半是刚建连的抖动）；
-	// 被认证拒绝、超时、解析失败直接给结论，不再拖时间。
-	if strings.Contains(reason, "握手成功") {
-		if second, retryOK, retryReason := proxyMeasureOnce(node); retryOK {
-			return second, ""
-		} else if retryReason != "" {
-			reason = retryReason
-		}
 	}
 	if reason == "" {
 		reason = "无响应"
@@ -1076,45 +1067,40 @@ func proxyMeasureDelay(node proxyNode) (int, string) {
 	return 0, reason
 }
 
-// proxyMeasureOnce 返回握手毫秒数、是否真的能出网、失败原因。
-func proxyMeasureOnce(node proxyNode) (int, bool, string) {
-	start := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+const proxyMeasureTimeout = 10 * time.Second
+
+// proxyMeasureTarget 只用来生成协议头，不会真的发请求。
+const proxyMeasureTarget = "cp.cloudflare.com:80"
+
+// proxyMeasureOnce 返回毫秒数与失败原因（0 表示不可用）。
+func proxyMeasureOnce(node proxyNode) (int, string) {
+	if node.Type == "hysteria2" {
+		return proxyMeasureHysteria(node)
+	}
+	timing := &proxyProbeTiming{}
+	ctx, cancel := context.WithTimeout(context.Background(), proxyMeasureTimeout)
 	// 不能拔出连接就 cancel：底层可能还挂在这个 ctx 上，
 	// 提前取消会让「握手成功」的节点立刻失效。
 	defer cancel()
-	conn, err := dialProxyNode(ctx, node, "cp.cloudflare.com:80")
+	ctx = context.WithValue(ctx, proxyProbeKey{}, timing)
+	conn, err := dialProxyNode(ctx, node, proxyMeasureTarget)
 	if err != nil {
-		return 0, false, proxyMeasureReason(err)
+		return 0, proxyMeasureReason(err)
 	}
-	defer conn.Close()
-	handshake := int(time.Since(start).Milliseconds())
-	if handshake <= 0 {
-		handshake = 1
+	conn.Close()
+	if timing.tcpRTT > 0 {
+		return int(timing.tcpRTT), ""
 	}
-	_ = conn.SetDeadline(time.Now().Add(6 * time.Second))
-	if _, err := io.WriteString(conn, "GET /generate_204 HTTP/1.1\r\nHost: cp.cloudflare.com\r\n"+
-		"User-Agent: Mozilla/5.0 (iPhone)\r\nAccept: */*\r\nConnection: close\r\n\r\n"); err != nil {
-		return 0, false, "握手成功但发送失败"
-	}
-	reader := bufio.NewReader(conn)
-	line, err := reader.ReadString('\n')
-	if err != nil {
-		return 0, false, "握手成功但无响应"
-	}
-	if !strings.Contains(line, " 204") && !strings.Contains(line, " 200") {
-		trimmed := strings.TrimSpace(line)
-		if len(trimmed) > 40 {
-			trimmed = trimmed[:40]
-		}
-		return 0, false, "响应异常：" + trimmed
-	}
-	return handshake, true, ""
+	return 0, "建连异常"
 }
 
 // proxyMeasureReason 把底层错误压成一句人话。
 func proxyMeasureReason(err error) string {
-	text := err.Error()
+	text := strings.TrimSpace(err.Error())
+	lower := strings.ToLower(text)
+	for _, prefix := range []string{"connect error: ", "proxyconnect tcp: ", "dial tcp4 ", "dial tcp6 ", "dial tcp "} {
+		text = strings.TrimPrefix(text, prefix)
+	}
 	switch {
 	case strings.Contains(text, "REALITY 认证被节点拒绝"):
 		return "节点拒绝 REALITY 认证"
@@ -1124,19 +1110,29 @@ func proxyMeasureReason(err error) string {
 		return "REALITY 公钥无效"
 	case strings.Contains(text, "Hysteria2 证书指纹不匹配"):
 		return "证书指纹不匹配"
+	case strings.Contains(lower, "http3: parsing frame failed"):
+		return "节点不认 Hysteria2 握手"
+	case strings.Contains(lower, "no recent network activity"):
+		return "UDP 无响应（HY2）"
+	case strings.Contains(lower, " 503"):
+		return "节点返回 503（限流）"
+	case strings.Contains(text, "WebSocket 握手失败"):
+		return "WebSocket 被节点拒绝"
+	case strings.Contains(lower, "i/o timeout"), strings.Contains(lower, "deadline exceeded"):
+		return "连接超时"
+	case strings.Contains(lower, "connection refused"):
+		return "端口拒绝连接"
+	case strings.Contains(lower, "no such host"), strings.Contains(lower, "server misbehaving"):
+		return "域名解析失败"
+	case strings.Contains(lower, "reset by peer"):
+		return "连接被重置"
+	case strings.Contains(lower, "eof"):
+		return "连接被中断"
 	case strings.Contains(text, "Hysteria2"):
 		return "Hysteria2 连接失败"
-	case strings.Contains(text, "i/o timeout"), strings.Contains(text, "context deadline exceeded"):
-		return "连接超时"
-	case strings.Contains(text, "connection refused"):
-		return "端口拒绝连接"
-	case strings.Contains(text, "no such host"), strings.Contains(text, "server misbehaving"):
-		return "域名解析失败"
-	case strings.Contains(text, "reset by peer"), strings.Contains(text, "EOF"):
-		return "连接被中断"
 	}
-	if len(text) > 60 {
-		text = text[:60]
+	if runes := []rune(text); len(runes) > 24 {
+		text = string(runes[:24]) + "…"
 	}
 	return text
 }
