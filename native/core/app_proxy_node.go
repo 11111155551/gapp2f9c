@@ -535,12 +535,21 @@ func proxyNodeSummary(nodes []proxyNode) string {
 		counts[node.Type]++
 	}
 	parts := make([]string, 0, 4)
-	for _, name := range []string{"vless", "trojan", "ss"} {
-		if counts[name] > 0 {
-			parts = append(parts, fmt.Sprintf("%s %d", strings.ToUpper(name), counts[name]))
+	labels := []struct{ key, label string }{
+		{"vless", "VLESS"},
+		{"trojan", "Trojan"},
+		{"ss", "SS"},
+		{"hysteria2", "HY2"},
+	}
+	for _, item := range labels {
+		if counts[item.key] > 0 {
+			parts = append(parts, fmt.Sprintf("%s %d", item.label, counts[item.key]))
 		}
 	}
 	summary := strings.Join(parts, " · ")
+	if usable := counts["vless"] + counts["trojan"] + counts["ss"] + counts["hysteria2"]; usable > 0 {
+		summary += fmt.Sprintf(" · 共 %d", usable)
+	}
 	if unsupported > 0 {
 		if summary != "" {
 			summary += " · "
