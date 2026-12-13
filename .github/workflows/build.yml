@@ -391,7 +391,7 @@ jobs:
   ios:
     needs: prepare
     if: needs.prepare.outputs.should_build == 'true' && needs.prepare.outputs.platforms == 'all'
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 60
     env:
       PACKAGE_VERSION_SUFFIX: ${{ needs.prepare.outputs.suffix }}
@@ -439,8 +439,10 @@ jobs:
 
   macos:
     needs: prepare
-    if: needs.prepare.outputs.should_build == 'true' && needs.prepare.outputs.platforms == 'all'
-    runs-on: macos-14
+    # pre-release 只要 iOS 包时不再排队 macOS 桌面版，避免和 ios 抢同一个
+    # macOS runner 池（排不上就被 GitHub 取消）。
+    if: needs.prepare.outputs.should_build == 'true' && needs.prepare.outputs.platforms == 'all' && needs.prepare.outputs.channel == 'release'
+    runs-on: macos-latest
     timeout-minutes: 60
     env:
       PACKAGE_VERSION_SUFFIX: ${{ needs.prepare.outputs.suffix }}
