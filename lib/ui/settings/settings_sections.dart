@@ -35,6 +35,7 @@ import 'appearance_settings.dart';
 import 'backup_actions.dart';
 import 'diagnostics_view.dart';
 import 'diary_view.dart';
+import 'login_verify_view.dart';
 import 'mihomo_settings.dart';
 import 'proxy_agent_card.dart';
 import 'settings_rows.dart';
@@ -1366,6 +1367,19 @@ class SettingsSection extends StatelessWidget {
               await store.setCrashReports(value);
               CrashReporter.setEnabled(value);
             }),
+          ),
+        ],
+      ),
+      SectionHeader(
+        title: tr('登录与验证'),
+        padding: const EdgeInsets.fromLTRB(14, 7, 0, 2),
+      ),
+      SettingsCard(
+        children: [
+          SettingsTile(
+            title: tr('登录与验证'),
+            subtitle: tr('模块浏览器登录、人机验证与 Cookie 管理'),
+            onTap: () => open(tr('登录与验证'), (_) => const LoginVerifyView()),
           ),
         ],
       ),
