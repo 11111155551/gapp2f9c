@@ -1,5 +1,6 @@
 import Flutter
 import UIKit
+import WebKit
 import DuanjuCore
 import CFNetwork
 import AVFoundation
@@ -32,6 +33,31 @@ import MediaPlayer
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "MediaControls") {
       mediaControls = MediaControls(messenger: registrar.messenger())
+    }
+    // 「登录与验证」用：把内嵌浏览器（WKWebView）里的整站 Cookie 交给 Dart。
+    // 走 httpCookieStore 才能拿到 httpOnly 的登录会话与 cf_clearance，
+    // 只靠 JS 的 document.cookie 会漏掉这些，验证就白过了。
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "WebLogin") {
+      let channel = FlutterMethodChannel(name: "guoapp/weblogin", binaryMessenger: registrar.messenger())
+      channel.setMethodCallHandler { call, result in
+        guard call.method == "cookies" else {
+          result(FlutterMethodNotImplemented)
+          return
+        }
+        WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
+          let items: [[String: Any]] = cookies.map { cookie in
+            [
+              "name": cookie.name,
+              "value": cookie.value,
+              "domain": cookie.domain,
+              "path": cookie.path,
+              "secure": cookie.isSecure,
+              "httpOnly": cookie.isHTTPOnly,
+            ]
+          }
+          DispatchQueue.main.async { result(items) }
+        }
+      }
     }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DeviceSettings") {
       let channel = FlutterMethodChannel(name: "duanju/device", binaryMessenger: registrar.messenger())
