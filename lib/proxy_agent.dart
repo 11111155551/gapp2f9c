@@ -10,6 +10,7 @@ class ProxyAgentNode {
     required this.ok,
     required this.selected,
     required this.unsupported,
+    this.nodeError = '',
     this.trafficUp = 0,
     this.trafficDown = 0,
     this.trafficTotal = 0,
@@ -24,6 +25,7 @@ class ProxyAgentNode {
   final bool ok;
   final bool selected;
   final String unsupported;
+  final String nodeError;
   final int trafficUp;
   final int trafficDown;
   final int trafficTotal;
@@ -40,6 +42,7 @@ class ProxyAgentNode {
     ok: json['ok'] as bool? ?? false,
     selected: json['selected'] as bool? ?? false,
     unsupported: json['unsupported'] as String? ?? '',
+    nodeError: json['error'] as String? ?? '',
     trafficUp: (json['trafficUp'] as num?)?.toInt() ?? 0,
     trafficDown: (json['trafficDown'] as num?)?.toInt() ?? 0,
     trafficTotal: (json['trafficTotal'] as num?)?.toInt() ?? 0,
@@ -79,6 +82,10 @@ class ProxyAgentState {
     required this.nodes,
     required this.error,
     required this.logs,
+    this.proxyUp = 0,
+    this.proxyDown = 0,
+    this.directUp = 0,
+    this.directDown = 0,
   });
 
   const ProxyAgentState.empty()
@@ -97,7 +104,11 @@ class ProxyAgentState {
       scenes = const [],
       nodes = const [],
       error = '',
-      logs = const [];
+      logs = const [],
+      proxyUp = 0,
+      proxyDown = 0,
+      directUp = 0,
+      directDown = 0;
 
   final bool running;
   final bool enabled;
@@ -116,6 +127,16 @@ class ProxyAgentState {
   final String error;
   final List<String> logs;
 
+  /// 累计走节点的流量（所有节点相加）。
+  final int proxyUp;
+  final int proxyDown;
+
+  /// 累计直连流量（没走节点的部分，用的是手机自己的网络）。
+  final int directUp;
+  final int directDown;
+
+  int get proxyTotal => proxyUp + proxyDown;
+  int get directTotal => directUp + directDown;
   int get usableCount => nodes.where((node) => node.ok).length;
   int get supportedCount => nodes.where((node) => node.supported).length;
 
@@ -147,6 +168,10 @@ class ProxyAgentState {
           for (final item in (json['nodes'] as List? ?? const []))
             if (item is Map<String, dynamic>) ProxyAgentNode.fromJson(item),
         ],
+        proxyUp: (json['proxyUp'] as num?)?.toInt() ?? 0,
+        proxyDown: (json['proxyDown'] as num?)?.toInt() ?? 0,
+        directUp: (json['directUp'] as num?)?.toInt() ?? 0,
+        directDown: (json['directDown'] as num?)?.toInt() ?? 0,
         error: json['error'] as String? ?? '',
         logs: [
           for (final item in (json['logs'] as List? ?? const []))
