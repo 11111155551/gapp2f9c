@@ -1108,11 +1108,25 @@ func proxyMeasureOnce(node proxyNode) (int, string) {
 	if err != nil {
 		return 0, proxyMeasureReason(err)
 	}
-	conn.Close()
+	defer conn.Close()
+	// 握手能过不代表节点会转发：以前测到这里就 close，于是「46ms 健康」
+	// 的节点点进去一个字节都回不来。这里真发一个 HTTP 请求，
+	// 只看有没有 HTTP 状态行回来。
+	_ = conn.SetDeadline(time.Now().Add(proxyMeasureTimeout))
+	if _, err := io.WriteString(conn,
+		"GET /generate_204 HTTP/1.1\r\nHost: cp.cloudflare.com\r\n"+
+			"User-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n"); err != nil {
+		return 0, "节点不转发（写入失败）"
+	}
+	reader := bufio.NewReader(io.LimitReader(conn, 512))
+	line, err := reader.ReadString('\n')
+	if err != nil || !strings.HasPrefix(line, "HTTP/") {
+		return 0, "节点不通（隧道无响应）"
+	}
 	if timing.tcpRTT > 0 {
 		return int(timing.tcpRTT), ""
 	}
-	return 0, "建连异常"
+	return 1, ""
 }
 
 // proxyMeasureReason 把底层错误压成一句人话。
