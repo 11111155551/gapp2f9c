@@ -154,6 +154,11 @@ func (d *Downloader) FetchText(ctx context.Context, request TextRequest) (TextRe
 	}
 	body, err := d.fetchProviderRequest(ctx, request.URL, request.Referer, request.Body)
 	if err != nil {
+		d.recordDiagnostic(diagnosticEvent{
+			Level:   "error",
+			Event:   "fetch.text",
+			Message: PublicError(err).Error(),
+		})
 		return TextResponse{}, err
 	}
 	address := request.URL
@@ -266,6 +271,13 @@ func (d *Downloader) Fetch(ctx context.Context, input HTTPRequest) (HTTPResponse
 		if shouldResetOnTransportError(ctx, err) {
 			d.resetClientConnections(base)
 		}
+		d.recordDiagnostic(diagnosticEvent{
+			Level:   "error",
+			Event:   "fetch.err",
+			Source:  input.Label,
+			Host:    request.URL.Host,
+			Message: PublicError(err).Error(),
+		})
 		return HTTPResponse{}, fmt.Errorf("%s连接失败：%w", input.Label, PublicError(err))
 	}
 	defer response.Body.Close()
@@ -290,7 +302,18 @@ func (d *Downloader) Fetch(ctx context.Context, input HTTPRequest) (HTTPResponse
 	}
 	isRedirect := input.NoRedirect && response.StatusCode >= 300 && response.StatusCode < 400
 	if !input.AnyStatus && !isRedirect && (response.StatusCode < 200 || response.StatusCode >= 300 || blocked) {
-		return result, d.catalogResponseError(request, response, data)
+		failure := d.catalogResponseError(request, response, data)
+		d.recordDiagnostic(diagnosticEvent{
+			Level:        "error",
+			Event:        "fetch.status",
+			Source:       input.Label,
+			Host:         request.URL.Host,
+			HTTPStatus:   response.StatusCode,
+			CFRay:        response.Header.Get("cf-ray"),
+			ResponseType: response.Header.Get("content-type"),
+			Message:      PublicError(failure).Error(),
+		})
+		return result, failure
 	}
 	if oversized {
 		return HTTPResponse{Oversized: true}, fmt.Errorf("%s返回的数据过大或读取失败", input.Label)
