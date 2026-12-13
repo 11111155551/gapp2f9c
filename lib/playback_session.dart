@@ -1831,6 +1831,7 @@ class PlaybackSession extends ChangeNotifier {
     // 网络流因此长期停在几十~几百 KB/s。这里把预读窗口和读取块一次拉到最大，
     // 让它开播就把带宽吃满。逐条 try：个别属性在某些平台不存在时不能拖垮整段配置。
     // 直播流反过来：缓存压到几秒、余量留足，卡顿时才能立刻回弹追上直播点。
+    final bufferMode = store.playbackPreferences.bufferMode;
     final cacheProfile = liveStream
         ? const {
             'cache': 'yes',
@@ -1846,21 +1847,58 @@ class PlaybackSession extends ChangeNotifier {
             'demuxer-lavf-buffersize': '524288',
             'stream-buffer-size': '2097152',
           }
-        : const {
-            'cache': 'yes',
-            'cache-pause': 'no',
-            'cache-secs': '30',
-            'cache-on-disk': 'no',
-            'demuxer-max-bytes': '256MiB',
-            'demuxer-max-back-bytes': '64MiB',
-            'demuxer-readahead-secs': '30',
-            'demuxer-thread': 'yes',
-            // ffmpeg 单次读取块，默认 32KiB 是拉不快的元凶之一
-            'demuxer-lavf-buffersize': '1048576',
-            'stream-buffer-size': '4194304',
-            // seek 后不要丢掉已缓冲的分片；断流由 http 层自己重连
-            'demuxer-seekable-cache': 'yes',
-            'http-reconnect': 'yes',
+        : switch (bufferMode) {
+            // 大缓冲：预读两分钟、内存上限 512MiB。源站抖一下、换段慢一点
+            // 都靠缓存顶过去，是弱网最稳的一档。
+            BufferMode.large => const {
+              'cache': 'yes',
+              'cache-pause': 'no',
+              'cache-pause-initial': 'no',
+              'cache-secs': '120',
+              'cache-on-disk': 'no',
+              'demuxer-max-bytes': '512MiB',
+              'demuxer-max-back-bytes': '128MiB',
+              'demuxer-readahead-secs': '120',
+              'demuxer-thread': 'yes',
+              'demuxer-lavf-buffersize': '2097152',
+              'stream-buffer-size': '8388608',
+              'demuxer-seekable-cache': 'yes',
+              'http-reconnect': 'yes',
+              'network-timeout': '20',
+            },
+            // 低延迟：能播就行，拖动/换集后立刻响应，代价是抗抖动差。
+            BufferMode.lowLatency => const {
+              'cache': 'yes',
+              'cache-pause': 'no',
+              'cache-pause-initial': 'no',
+              'cache-pause-wait': '1',
+              'cache-secs': '3',
+              'cache-on-disk': 'no',
+              'demuxer-max-bytes': '16777216',
+              'demuxer-max-back-bytes': '4194304',
+              'demuxer-readahead-secs': '1',
+              'demuxer-thread': 'yes',
+              'demuxer-lavf-buffersize': '262144',
+              'stream-buffer-size': '1048576',
+              'demuxer-seekable-cache': 'yes',
+              'http-reconnect': 'yes',
+            },
+            BufferMode.balanced => const {
+              'cache': 'yes',
+              'cache-pause': 'no',
+              'cache-secs': '30',
+              'cache-on-disk': 'no',
+              'demuxer-max-bytes': '256MiB',
+              'demuxer-max-back-bytes': '64MiB',
+              'demuxer-readahead-secs': '30',
+              'demuxer-thread': 'yes',
+              // ffmpeg 单次读取块，默认 32KiB 是拉不快的元凶之一
+              'demuxer-lavf-buffersize': '1048576',
+              'stream-buffer-size': '4194304',
+              // seek 后不要丢掉已缓冲的分片；断流由 http 层自己重连
+              'demuxer-seekable-cache': 'yes',
+              'http-reconnect': 'yes',
+            },
           };
     for (final entry in cacheProfile.entries) {
       try {
