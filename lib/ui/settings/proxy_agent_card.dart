@@ -30,6 +30,7 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
   bool _busy = false;
   String _busyLabel = '';
   bool _expanded = false;
+  bool _autoExpanded = false;
 
   @override
   void initState() {
@@ -43,7 +44,15 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
     if (!mounted) return;
     try {
       final state = await _repository.proxyAgentStatus();
-      if (mounted) setState(() => _state = state);
+      if (!mounted) return;
+      setState(() {
+        _state = state;
+        // 有节点就默认展开：导入完看不到列表，会以为没导入成功。
+        if (!_autoExpanded && state.nodes.isNotEmpty) {
+          _autoExpanded = true;
+          _expanded = true;
+        }
+      });
     } catch (failure) {
       if (mounted) setState(() => _error = '$failure');
     }
@@ -84,6 +93,9 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
       (repository) => repository.proxyAgentImport(address),
       label: tr('正在导入订阅…'),
     );
+    if (mounted && _state.nodes.isNotEmpty) {
+      setState(() => _expanded = true);
+    }
   }
 
   Future<void> _toggle(bool enabled) async {
