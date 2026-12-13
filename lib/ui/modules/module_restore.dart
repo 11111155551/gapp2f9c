@@ -114,9 +114,13 @@ Future<bool> restoreHotloadModules(
     }
     _restoreDone = true;
     return true;
-  } catch (failure) {
-    DiaryService.add('[Modules] 热加载恢复失败：$failure');
-    return false;
+  } catch (failure, stack) {
+    // 一次失败不再每次回前台重试（会把同一条错误刷满日记），
+    // 只记录一次，下次冷启动再试；调试信息保留一行堆栈首帧。
+    _restoreDone = true;
+    final frame = stack.toString().split('\n').skip(1).take(1).join();
+    DiaryService.add('[Modules] 热加载恢复失败：$failure${frame.isEmpty ? '' : ' @$frame'}');
+    return true;
   } finally {
     _restoreRunning = false;
   }
