@@ -21,8 +21,11 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
+	"crypto/ed25519"
 	"crypto/hkdf"
+	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -61,6 +64,26 @@ func proxyDialReality(ctx context.Context, node proxyNode) (net.Conn, error) {
 		return nil, err
 	}
 	return conn, nil
+}
+
+// proxyRealityVerify 用握手得到的 authKey 校验服务端证书：
+// REALITY 服务端会返回一张临时 ed25519 证书，签名 = HMAC-SHA512(authKey, 公钥)。
+// 拿到真实站点证书说明认证被拒（节点已失效、参数不对或服务端不认这个客户端）。
+func proxyRealityVerify(state utls.ConnectionState, authKey []byte) error {
+	if len(state.PeerCertificates) == 0 {
+		return errors.New("REALITY 服务端没有提供证书")
+	}
+	certificate := state.PeerCertificates[0]
+	publicKey, ok := certificate.PublicKey.(ed25519.PublicKey)
+	if !ok {
+		return errors.New("REALITY 认证被节点拒绝（返回了真实站点证书）")
+	}
+	hash := hmac.New(sha512.New, authKey)
+	hash.Write(publicKey)
+	if !hmac.Equal(hash.Sum(nil), certificate.Signature) {
+		return errors.New("REALITY 认证签名不匹配（节点参数可能已失效）")
+	}
+	return nil
 }
 
 func proxyRealityHandshake(base net.Conn, node proxyNode, serverName string, serverPublicKey *ecdh.PublicKey, shortID []byte) (net.Conn, error) {
@@ -120,6 +143,9 @@ func proxyRealityHandshake(base net.Conn, node proxyNode, serverName string, ser
 	copy(hello.Raw[39:], hello.SessionId)
 
 	if err := uconn.HandshakeContext(context.Background()); err != nil {
+		return nil, err
+	}
+	if err := proxyRealityVerify(uconn.ConnectionState(), authKey); err != nil {
 		return nil, err
 	}
 	return uconn, nil
