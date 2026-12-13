@@ -10,6 +10,9 @@ class ProxyAgentNode {
     required this.ok,
     required this.selected,
     required this.unsupported,
+    this.trafficUp = 0,
+    this.trafficDown = 0,
+    this.trafficTotal = 0,
   });
 
   final String id;
@@ -21,6 +24,9 @@ class ProxyAgentNode {
   final bool ok;
   final bool selected;
   final String unsupported;
+  final int trafficUp;
+  final int trafficDown;
+  final int trafficTotal;
 
   bool get supported => unsupported.isEmpty;
 
@@ -34,6 +40,9 @@ class ProxyAgentNode {
     ok: json['ok'] as bool? ?? false,
     selected: json['selected'] as bool? ?? false,
     unsupported: json['unsupported'] as String? ?? '',
+    trafficUp: (json['trafficUp'] as num?)?.toInt() ?? 0,
+    trafficDown: (json['trafficDown'] as num?)?.toInt() ?? 0,
+    trafficTotal: (json['trafficTotal'] as num?)?.toInt() ?? 0,
   );
 }
 
