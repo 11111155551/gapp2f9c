@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../app_language.dart';
+import '../../app_proxy_http.dart';
 import '../../core_bridge.dart';
 import '../../proxy_agent.dart';
 import '../app_scope.dart';
@@ -44,6 +45,7 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
     if (!mounted) return;
     try {
       final state = await _repository.proxyAgentStatus();
+      syncAppProxy(state);
       if (!mounted) return;
       setState(() {
         _state = state;
@@ -70,6 +72,7 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
     });
     try {
       final state = await action(_repository);
+      syncAppProxy(state);
       if (mounted) setState(() => _state = state);
     } catch (failure) {
       if (mounted) setState(() => _error = '$failure');
