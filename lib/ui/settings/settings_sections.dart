@@ -34,6 +34,7 @@ import '../widgets/group_card.dart';
 import 'appearance_settings.dart';
 import 'backup_actions.dart';
 import 'diagnostics_view.dart';
+import 'diary_view.dart';
 import 'mihomo_settings.dart';
 import 'proxy_agent_card.dart';
 import 'settings_rows.dart';
@@ -1378,6 +1379,15 @@ class SettingsSection extends StatelessWidget {
             title: tr('诊断'),
             subtitle: tr('版本、平台、日志导出、播放诊断、引擎状态与崩溃记录'),
             onTap: () => open(tr('诊断'), (_) => DiagnosticsView(store: store)),
+          ),
+        ],
+      ),
+      SettingsCard(
+        children: [
+          SettingsTile(
+            title: tr('播放调试日记'),
+            subtitle: tr('查看并复制运行与播放日志'),
+            onTap: () => open(tr('播放调试日记'), (_) => const DiaryView()),
           ),
         ],
       ),
