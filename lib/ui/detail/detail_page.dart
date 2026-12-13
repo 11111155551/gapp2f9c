@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
@@ -381,7 +382,7 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
         // TV 没有悬浮窗层，加载中点的播放意图仍走跳页，
         // 不能开一个看不见的悬浮会话。
         unawaited(
-          _television
+          _television || Platform.isIOS
               ? _play(_initialIndex, resume: widget.initialEpisode == null)
               : _playFloating(
                   _initialIndex,
@@ -416,7 +417,7 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
       // 点集数同落点——手机/宽屏进悬浮窗，TV 无悬浮层跳播放页，
       // directPlay 按设置跳页并退出详情。此前 autoplay 一律跳页，
       // 同一部剧从历史进和从详情点集数是两个播放面、两套返回层级。
-      if (!_direct && !_television) {
+      if (!_direct && !_television && !Platform.isIOS) {
         await _playFloating(
           _initialIndex,
           resume: widget.initialEpisode == null,
@@ -627,9 +628,14 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
   /// 点集数弹悬浮窗播放，不跳页；窗已开时直接在窗内换集，
   /// 点正在播的那一集只续播、不从头重播。
   /// 这是手机/宽屏详情唯一的播放落点；全屏从窗进、返回回窗。
+  /// iOS 例外：不提供悬浮窗，点了直接进播放页（默认播放器）。
   Future<void> _playFloating(int index, {bool resume = false}) async {
     final details = _details!;
     if (_watching || _opening || !details.allowed) return;
+    if (Platform.isIOS) {
+      await _play(index, resume: resume);
+      return;
+    }
     _opening = true;
     try {
       if (!await _confirmVip(index)) return;
