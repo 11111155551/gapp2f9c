@@ -1,7 +1,7 @@
 name: duanju_app
 description: 独立运行的多端短剧应用
 publish_to: none
-version: 2.5.61+255
+version: 2.5.62+256
 
 environment:
   sdk: '>=3.12.0 <4.0.0'
