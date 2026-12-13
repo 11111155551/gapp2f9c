@@ -106,7 +106,7 @@ func (d *Downloader) prepareWebProviderMedia(ctx context.Context, media Provider
 	if err != nil || !IsProviderHTTPMediaURL(media.URL) || address.User != nil {
 		return ProviderMedia{}, fmt.Errorf("%s未返回有效播放地址，请刷新详情后重试", sourceName)
 	}
-	if strings.HasSuffix(strings.ToLower(address.Path), ".m3u8") {
+	if media.Playlist == "" && strings.HasSuffix(strings.ToLower(address.Path), ".m3u8") {
 		if media.Credentials != nil {
 			ctx = providerMediaContext(ctx, media.Credentials)
 		}

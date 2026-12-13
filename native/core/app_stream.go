@@ -366,6 +366,10 @@ func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStr
 			contentType := ""
 			if nextPlaylist {
 				contentType = "application/vnd.apple.mpegurl"
+			} else {
+				// 分片统一按 TS 传输：无扩展名的分片若留空会退回默认 video/mp4，
+				// 播放器按 mp4 解析 TS 数据必然失败。
+				contentType = "video/mp2t"
 			}
 			line = rewrite(text, false, contentType)
 			nextPlaylist = false

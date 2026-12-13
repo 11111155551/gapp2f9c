@@ -118,7 +118,7 @@ func (d *Downloader) finishProviderMedia(ctx context.Context, media ProviderMedi
 		return ProviderMedia{}, fmt.Errorf("%s 未返回有效播放地址，请刷新章节或确认站点访问权限", source)
 	}
 	parsed, _ := url.Parse(media.URL)
-	if strings.HasSuffix(strings.ToLower(parsed.Path), ".m3u8") {
+	if media.Playlist == "" && strings.HasSuffix(strings.ToLower(parsed.Path), ".m3u8") {
 		if media.Credentials != nil {
 			ctx = providerMediaContext(ctx, media.Credentials)
 		}
