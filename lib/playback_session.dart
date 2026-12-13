@@ -377,6 +377,10 @@ class PlaybackSession extends ChangeNotifier {
   Timer? _standbyIdleTimer;
   Timer? _resumeTimer;
   Timer? _seekWatchdog;
+  Timer? _diagTimer;
+  DateTime? _diagLoggedAt;
+  bool _diagBuffering = false;
+  bool _diagPlaying = false;
   DateTime? _pausedSince;
   DateTime? _sleepAt;
   int _sleepMinutes = 0;
@@ -638,6 +642,57 @@ class PlaybackSession extends ChangeNotifier {
       _error == null &&
       !player.state.completed;
 
+  /// 播放诊断心跳：平稳播放每 5 秒一条，状态一变立刻一条，
+  /// 卡缓冲时每秒一条。位置/缓冲/引擎/集数/线路全部带上，
+  /// 出问题时能直接看出卡在哪一段。
+  void _syncDiagTimer() {
+    final active = !_closed && _playIntent && _error == null && !_loading;
+    if (active) {
+      _diagTimer ??= Timer.periodic(
+        const Duration(seconds: 1),
+        (_) => _diagTick(),
+      );
+    } else {
+      _diagTimer?.cancel();
+      _diagTimer = null;
+      _diagLoggedAt = null;
+    }
+  }
+
+  void _diagTick() {
+    if (_closed) return;
+    final state = player.state;
+    final buffering = state.buffering;
+    final playing = state.playing;
+    final changed = buffering != _diagBuffering || playing != _diagPlaying;
+    final now = DateTime.now();
+    final last = _diagLoggedAt;
+    if (!changed &&
+        !buffering &&
+        last != null &&
+        now.difference(last) < const Duration(seconds: 5)) {
+      return;
+    }
+    _diagBuffering = buffering;
+    _diagPlaying = playing;
+    _diagLoggedAt = now;
+    final current = _plan;
+    final position = state.position.inMilliseconds;
+    final duration = state.duration.inMilliseconds;
+    final buffer = state.buffer.inMilliseconds;
+    unawaited(
+      _recordVideoDiagnostic(
+        'heartbeat 位置=${position}ms 时长=${duration}ms 缓冲=${buffer}ms '
+        '剩余=${duration > 0 ? (duration - position) ~/ 1000 : 0}s '
+        '播放=$playing 缓冲中=$buffering 完成=${state.completed} '
+        '前台=$_foreground 引擎=${_engineFellBack ? "队列" : "mpv"} '
+        '速度=${_rate.toStringAsFixed(2)}x 集=${_index + 1} '
+        '线路=${(current?.routeIndex ?? 0) + 1}/${current?.routeCount ?? 0} '
+        '错误=${_error ?? "none"}',
+      ),
+    );
+  }
+
   void _syncHealthTimer() {
     if (_shouldMonitorHealth) {
       _healthTimer ??= Timer.periodic(
@@ -676,6 +731,7 @@ class PlaybackSession extends ChangeNotifier {
   void _notify() {
     if (_closed) return;
     _syncHealthTimer();
+    _syncDiagTimer();
     notifyListeners();
     _syncMedia();
   }
@@ -1960,6 +2016,17 @@ class PlaybackSession extends ChangeNotifier {
           _notify();
         }
         final startPlaying = _foreground && _playIntent;
+        unawaited(
+          _recordVideoDiagnostic(
+            'open 集=${index + 1}/${detail.episodes.length} '
+            '线路=${plan.routeIndex + 1}/${plan.routeCount} '
+            '本地=${plan.local} 解密=${plan.decryptedUrl.isNotEmpty} '
+            '起播=${startPlaying} '
+            '位置=${(position * 1000).round()}ms '
+            '地址=${_diagnosticPlaybackTarget(plan.url)} '
+            '引擎=${_engineFellBack ? "队列" : "mpv"}',
+          ),
+        );
         await player.open(
           Media(
             _mediaUrl(player, plan),
