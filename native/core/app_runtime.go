@@ -612,6 +612,19 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.sourceDevices(ctx, nativeActionSource(input), input.Command == "register")
 	case "soraniAccount", "sourceAccount":
 		return engine.sourceAccount(ctx, nativeActionSource(input), input.Command, input.Account)
+	case "moduleCookies":
+		if input.Clear {
+			sharedModuleCookies.replace(nil)
+			return sharedModuleCookies.snapshot(), nil
+		}
+		if len(input.Account) > 0 {
+			var entries map[string]string
+			if err := json.Unmarshal(input.Account, &entries); err != nil {
+				return nil, err
+			}
+			sharedModuleCookies.replace(entries)
+		}
+		return sharedModuleCookies.snapshot(), nil
 	case "rankingBoards":
 		boards := []RankingBoard{}
 		for _, board := range allRankingBoards() {
