@@ -370,6 +370,12 @@ Map<TelevisionDecoder, String> get _exoDecoders => {
   TelevisionDecoder.optimized: tr('默认（硬解优先）'),
   TelevisionDecoder.software: tr('软解（兼容）'),
 };
+Map<BufferMode, String> get _bufferModes => {
+  BufferMode.large: tr('大缓冲（最稳）'),
+  BufferMode.balanced: tr('自动'),
+  BufferMode.lowLatency: tr('低延迟'),
+};
+
 Map<TelevisionDecoder, String> get _decoders => {
   TelevisionDecoder.optimized: tr('默认'),
   TelevisionDecoder.hardware: tr('硬解（兼容）'),
@@ -590,6 +596,17 @@ class SettingsSection extends StatelessWidget {
             onChanged: (decoder) => savePreferences(
               preferences.copyWith(televisionDecoder: decoder),
             ),
+          ),
+          ValueTile<BufferMode>(
+            title: tr('缓冲策略'),
+            subtitle: tr(
+              '大缓冲预读两分钟、内存上限 512MiB，源站抖动也能顶过去；'
+              '低延迟拖动和换集响应快但抗抖动差；直播流始终走低延迟。下次打开视频时生效',
+            ),
+            options: _bufferModes,
+            value: preferences.bufferMode,
+            onChanged: (mode) =>
+                savePreferences(preferences.copyWith(bufferMode: mode)),
           ),
           if (Platform.isAndroid) const _RenderingTile(),
           SwitchTile(
