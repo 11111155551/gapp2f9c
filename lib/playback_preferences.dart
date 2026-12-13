@@ -52,6 +52,19 @@ enum PlaybackFailureMode {
 
 enum TelevisionDecoder { optimized, hardware, software, hardwareDirect }
 
+/// 点播缓冲策略。网络差、源头抖的站用大缓冲最稳；切台看直播、
+/// 或想拖动后立刻响应就用低延迟。直播流不受这里影响，始终小缓冲。
+enum BufferMode {
+  large('大缓冲'),
+  balanced('自动'),
+  lowLatency('低延迟');
+
+  const BufferMode(this._label);
+
+  final String _label;
+  String get label => tr(_label);
+}
+
 enum DanmakuCoverage {
   quarter(.25, '顶部四分之一'),
   half(.5, '顶部一半'),
@@ -158,6 +171,7 @@ class PlaybackPreferences {
     this.preload = true,
     this.androidEngine = AndroidPlayerEngine.exoplayer,
     this.televisionDecoder = TelevisionDecoder.optimized,
+    this.bufferMode = BufferMode.large,
     this.preopen,
     this.doubleTapSeek = true,
     this.swipeLevels = true,
@@ -207,6 +221,7 @@ class PlaybackPreferences {
   final bool preload;
   final AndroidPlayerEngine androidEngine;
   final TelevisionDecoder televisionDecoder;
+  final BufferMode bufferMode;
   final bool? preopen;
   final bool doubleTapSeek;
   final bool swipeLevels;
@@ -255,6 +270,7 @@ class PlaybackPreferences {
     bool? preload,
     AndroidPlayerEngine? androidEngine,
     TelevisionDecoder? televisionDecoder,
+    BufferMode? bufferMode,
     bool? preopen,
     bool? doubleTapSeek,
     bool? swipeLevels,
@@ -296,6 +312,7 @@ class PlaybackPreferences {
     preload: preload ?? this.preload,
     androidEngine: androidEngine ?? this.androidEngine,
     televisionDecoder: televisionDecoder ?? this.televisionDecoder,
+    bufferMode: bufferMode ?? this.bufferMode,
     preopen: preopen ?? this.preopen,
     doubleTapSeek: doubleTapSeek ?? this.doubleTapSeek,
     swipeLevels: swipeLevels ?? this.swipeLevels,
@@ -341,6 +358,7 @@ class PlaybackPreferences {
     if (androidEngine != AndroidPlayerEngine.exoplayer)
       'androidEngine': androidEngine.name,
     'televisionDecoder': televisionDecoder.name,
+    'bufferMode': bufferMode.name,
     if (preopen != null) 'preopen': preopen,
     'doubleTapSeek': doubleTapSeek,
     'swipeLevels': swipeLevels,
@@ -431,6 +449,8 @@ class PlaybackPreferences {
       androidEngine:
           AndroidPlayerEngine.values.asNameMap()[value['androidEngine']] ??
           AndroidPlayerEngine.exoplayer,
+      bufferMode:
+          BufferMode.values.asNameMap()[value['bufferMode']] ?? BufferMode.large,
       televisionDecoder:
           TelevisionDecoder.values.asNameMap()[value['televisionDecoder']] ??
           TelevisionDecoder.optimized,
