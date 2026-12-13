@@ -413,33 +413,51 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 	}()
 
 	client := &http.Client{Timeout: 30 * time.Second}
-	request, err := http.NewRequest(http.MethodGet, address, nil)
-	if err != nil {
-		return agent.status(), errors.New("订阅地址无效")
+	// 机场常按 UA 或拉取频次判重：先按小火箭 UA 拉，被 4xx 挡掉再换默认 UA 重试一次。
+	// 两次都失败时把实际请求地址和响应开头一起写进提示，便于判断是链接写错还是服务端拒绝。
+	fetch := func(ua string) (int, []byte, error) {
+		request, err := http.NewRequest(http.MethodGet, address, nil)
+		if err != nil {
+			return 0, nil, err
+		}
+		if ua != "" {
+			request.Header.Set("User-Agent", ua)
+		}
+		request.Header.Set("Accept", "*/*")
+		response, err := client.Do(request)
+		if err != nil {
+			return 0, nil, err
+		}
+		defer response.Body.Close()
+		body, readErr := io.ReadAll(io.LimitReader(response.Body, proxyAgentMaxBody))
+		if readErr != nil {
+			return response.StatusCode, nil, readErr
+		}
+		return response.StatusCode, body, nil
 	}
-	request.Header.Set("User-Agent", "Shadowrocket/2.2.30")
-	response, err := client.Do(request)
+	statusCode, body, err := fetch("Shadowrocket/2.2.30")
 	if err != nil {
 		agent.mu.Lock()
 		agent.lastError = "订阅拉取失败：" + err.Error()
 		agent.mu.Unlock()
 		return agent.status(), errors.New(agent.status().Error)
 	}
-	defer response.Body.Close()
-	if response.StatusCode >= 400 {
-		agent.mu.Lock()
-		agent.lastError = fmt.Sprintf("订阅返回 HTTP %d", response.StatusCode)
-		agent.mu.Unlock()
-		return agent.status(), errors.New(agent.status().Error)
+	if statusCode >= 400 {
+		retryCode, retryBody, retryErr := fetch("")
+		if retryErr == nil && retryCode < 400 {
+			statusCode, body = retryCode, retryBody
+		} else {
+			detail := proxyAgentSnippet(body)
+			if retryErr != nil {
+				detail = retryErr.Error()
+			}
+			agent.mu.Lock()
+			agent.lastError = fmt.Sprintf("订阅返回 HTTP %d（GET %s，响应开头：%s）", statusCode, address, detail)
+			agent.mu.Unlock()
+			return agent.status(), errors.New(agent.status().Error)
+		}
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, proxyAgentMaxBody))
-	if err != nil {
-		return agent.status(), errors.New("订阅读取失败")
-	}
-	header := response.Header.Get("Subscription-Name")
-	if header == "" {
-		header = response.Header.Get("Profile-Title")
-	}
+	subscriptionName := parsed.Host
 	nodes, err := parseProxySubscription(string(body))
 	if err != nil {
 		agent.mu.Lock()
@@ -449,7 +467,7 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 	}
 	agent.mu.Lock()
 	agent.settings.SubscriptionURL = address
-	agent.settings.SubscriptionName = decodeURIComponent(strings.TrimSpace(header))
+	agent.settings.SubscriptionName = subscriptionName
 	agent.settings.Nodes = nodes
 	if len(nodes) > proxyAgentMaxNodes {
 		agent.settings.Nodes = nodes[:proxyAgentMaxNodes]
@@ -476,6 +494,29 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 }
 
 // importManual 把手贴的分享链接解析成节点列表（覆盖当前列表）。
+// proxyAgentSnippet 把响应体前一小段压成单行，写进提示里方便定位问题。
+func proxyAgentSnippet(body []byte) string {
+	text := strings.TrimSpace(string(body))
+	text = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' {
+			return ' '
+		}
+		if r < 32 {
+			return -1
+		}
+		return r
+	}, text)
+	text = strings.Join(strings.Fields(text), " ")
+	runes := []rune(text)
+	if len(runes) > 120 {
+		return string(runes[:120]) + "…"
+	}
+	if text == "" {
+		return "（空）"
+	}
+	return text
+}
+
 func (agent *proxyAgent) importManual(raw string) (proxyAgentStatus, error) {
 	agent.mu.Lock()
 	if agent.importing {
