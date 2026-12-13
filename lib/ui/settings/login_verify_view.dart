@@ -1,0 +1,509 @@
+import 'package:flutter/material.dart';
+
+import '../../app_language.dart';
+import '../../core_bridge.dart';
+import '../../module_auth.dart';
+import '../../source_account.dart';
+import '../../source_modules.dart';
+import '../app_scope.dart';
+import 'browser_verify_view.dart';
+
+/// 登录与验证：一页看完所有「需要登录」和「需要过人机验证」的模块。
+///
+/// 登录走内嵌浏览器：用户在真实站点里登，登完把 Cookie 交回模块
+/// （模块的 account 协议就是 setCookies，存 Cookie 不存密码）。
+/// 验证同理，把 cf_clearance 之类交给内核，按域名随请求带上。
+class LoginVerifyView extends StatefulWidget {
+  const LoginVerifyView({super.key});
+
+  @override
+  State<LoginVerifyView> createState() => _LoginVerifyViewState();
+}
+
+class _LoginVerifyViewState extends State<LoginVerifyView> {
+  final _auth = <String, SourceAccount>{};
+  ModuleAuthStore? _store;
+  List<SourceModule> _modules = const [];
+  bool _loading = true;
+  bool _busy = false;
+  String _error = '';
+
+  AppRepository get _repository => AppScope.of(context).repository;
+
+  @override
+  void initState() {
+    super.initState();
+    // 用到 AppScope 的仓库，等第一帧之后再取。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _load();
+    });
+  }
+
+  Future<void> _load() async {
+    try {
+      final store = await ModuleAuthStore.open();
+      final modules = await _repository.modules();
+      final installed = modules
+          .where((module) => module.installed)
+          .toList(growable: false);
+      if (!mounted) return;
+      setState(() {
+        _store = store;
+        _modules = installed;
+        _loading = false;
+      });
+      await _refreshAccounts();
+      await _pushCookies(store);
+    } catch (failure) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = '$failure';
+      });
+    }
+  }
+
+  /// 把本机存着的验证 Cookie 交给内核，供模块请求自动带上。
+  Future<void> _pushCookies(ModuleAuthStore store) async {
+    if (store.cookies.isEmpty) return;
+    try {
+      await _repository.setModuleCookies(store.cookies);
+    } catch (_) {
+      // 内核未就绪时忽略，下次进入会再推一次。
+    }
+  }
+
+  /// 问每个模块「登录了没有」，以模块自己的答案为准。
+  Future<void> _refreshAccounts() async {
+    for (final module in _loginModules) {
+      try {
+        final account = await _repository.sourceAccount(module.id);
+        if (!mounted) return;
+        setState(() => _auth[module.id] = account);
+      } catch (_) {
+        // 单模块失败不影响其它模块显示。
+      }
+    }
+  }
+
+  List<SourceModule> get _loginModules => [
+    for (final module in _modules)
+      if (module.capabilities.contains('account')) module,
+  ];
+
+  List<SourceModule> get _verifyModules => [
+    for (final module in _modules)
+      if (cloudflareVerifySources.contains(module.id)) module,
+  ];
+
+  String _urlOf(SourceModule module) {
+    final host = module.hosts.isEmpty ? '' : module.hosts.first.trim();
+    if (host.isEmpty) return '';
+    if (host.contains('://')) return host;
+    return 'https://$host';
+  }
+
+  bool _verified(SourceModule module) {
+    final store = _store;
+    if (store == null) return false;
+    for (final host in module.hosts) {
+      final normalized = ModuleAuthStore.normalizeHost(host);
+      if (normalized.isEmpty) continue;
+      final cookie = store.cookieFor(normalized);
+      if (cookie.isNotEmpty) return true;
+    }
+    return store.latest(module.id, ModuleAuthKind.verify) != null;
+  }
+
+  String _statusText(SourceModule module, ModuleAuthKind kind) {
+    final store = _store;
+    if (kind == ModuleAuthKind.login) {
+      final account = _auth[module.id];
+      if (account != null && account.loggedIn) {
+        final at = store?.latest(module.id, ModuleAuthKind.login);
+        return at == null
+            ? tr('浏览器登录 · 已登录')
+            : tr('浏览器登录 · 已保存登录状态 · {0}', [
+                relativeTimeText(at),
+              ]);
+      }
+      final at = store?.latest(module.id, ModuleAuthKind.login);
+      if (at != null) {
+        return tr('浏览器登录 · 待确认 · {0}', [relativeTimeText(at)]);
+      }
+      return tr('浏览器登录 · 未登录');
+    }
+    final at = store?.latest(module.id, ModuleAuthKind.verify);
+    if (_verified(module)) {
+      return at == null ? tr('已验证') : tr('已验证 · {0}', [relativeTimeText(at)]);
+    }
+    if (at != null) {
+      return tr('待验证 · {0}', [relativeTimeText(at)]);
+    }
+    return tr('未验证');
+  }
+
+  Future<void> _open(SourceModule module, ModuleAuthKind kind) async {
+    final store = _store;
+    if (store == null || _busy) return;
+    final url = _urlOf(module);
+    if (url.isEmpty) {
+      setState(() => _error = tr('该模块没有可访问的站点地址'));
+      return;
+    }
+    final result = await Navigator.of(context).push<BrowserAuthResult>(
+      MaterialPageRoute(
+        builder: (_) => BrowserVerifyView(
+          title: kind == ModuleAuthKind.login
+              ? tr('{0} 登录', [module.name])
+              : tr('{0} 验证', [module.name]),
+          url: url,
+        ),
+      ),
+    );
+    if (result == null || !mounted) return;
+    if (!result.hasCookie) {
+      setState(() => _error = tr('没有收到 Cookie：请确认页面已完全打开并登录/通过验证'));
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = '';
+    });
+    try {
+      if (kind == ModuleAuthKind.login) {
+        final account = await _repository.sourceAccountLogin(module.id, {
+          'cookie': result.cookie,
+          'ua': result.userAgent,
+        });
+        await store.mark(module.id, ModuleAuthKind.login);
+        if (mounted) setState(() => _auth[module.id] = account);
+      } else {
+        // 验证 Cookie 存本机并按域名交给内核，模块请求时自动带上。
+        // 父域也存一份：内核按 www.x.com → x.com 逐级回退查找。
+        final host = result.host.isNotEmpty
+            ? result.host
+            : ModuleAuthStore.normalizeHost(
+                module.hosts.isEmpty ? '' : module.hosts.first,
+              );
+        if (host.isNotEmpty) {
+          final bare = host.startsWith('www.') ? host.substring(4) : host;
+          await store.saveCookies({
+            host: result.cookie,
+            bare: result.cookie,
+          });
+        }
+        await store.mark(module.id, ModuleAuthKind.verify);
+        await _pushCookies(store);
+      }
+    } on AppFailure catch (failure) {
+      if (mounted) setState(() => _error = failure.message);
+    } catch (failure) {
+      if (mounted) setState(() => _error = '$failure');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _verifyAll() async {
+    final pending = [
+      for (final module in _verifyModules)
+        if (!_verified(module)) module,
+    ];
+    if (pending.isEmpty) {
+      setState(() => _error = '');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(tr('全部都验证过了'))),
+        );
+      }
+      return;
+    }
+    for (final module in pending) {
+      if (!mounted) return;
+      await _open(module, ModuleAuthKind.verify);
+    }
+  }
+
+  Future<void> _toggleAuto(bool value) async {
+    final store = _store;
+    if (store == null) return;
+    await store.setBackgroundAutoVerify(value);
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final store = _store;
+    if (store == null) {
+      return Center(child: Text(_error.isEmpty ? tr('读取失败') : _error));
+    }
+    final loginModules = _loginModules;
+    final verifyModules = _verifyModules;
+    final pendingVerify = verifyModules.where((m) => !_verified(m)).length;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+      children: [
+        _SectionTitle(
+          title: tr('模块登录'),
+          trailing: tr('{0} 个支持登录的模块', [loginModules.length]),
+        ),
+        if (loginModules.isEmpty)
+          _EmptyCard(text: tr('还没装支持登录的模块'))
+        else
+          for (final module in loginModules)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: _AuthRow(
+                icon: Icons.login_rounded,
+                title: tr('{0} 登录', [module.name]),
+                subtitle: _statusText(module, ModuleAuthKind.login),
+                actionLabel: _auth[module.id]?.loggedIn == true
+                    ? tr('重新登录')
+                    : tr('登录'),
+                onTap: _busy ? null : () => _open(module, ModuleAuthKind.login),
+              ),
+            ),
+        const SizedBox(height: 18),
+        _SectionTitle(
+          title: tr('浏览器验证'),
+          trailing: tr('{0} 个需要验证的模块', [verifyModules.length]),
+          action: verifyModules.isEmpty
+              ? null
+              : _SectionAction(
+                  label: pendingVerify == 0
+                      ? tr('一键验证')
+                      : tr('一键验证（{0}）', [pendingVerify]),
+                  enabled: !_busy,
+                  onTap: _verifyAll,
+                ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  store.backgroundAutoVerify
+                      ? tr('背景自动验证已打开，开模块时自动验证')
+                      : tr('背景自动验证已关闭'),
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              Switch(value: store.backgroundAutoVerify, onChanged: _toggleAuto),
+            ],
+          ),
+        ),
+        if (verifyModules.isEmpty)
+          _EmptyCard(text: tr('当前模块都不需要人机验证'))
+        else
+          for (final module in verifyModules)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: _AuthRow(
+                icon: Icons.public_rounded,
+                title: tr('{0} 验证', [module.name]),
+                subtitle: _statusText(module, ModuleAuthKind.verify),
+                actionLabel: _verified(module) ? tr('重新验证') : tr('去验证'),
+                onTap: _busy ? null : () => _open(module, ModuleAuthKind.verify),
+              ),
+            ),
+        if (_error.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
+            child: Text(
+              _error,
+              style: TextStyle(
+                fontSize: 13,
+                color: Theme.of(context).colorScheme.error,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _SectionTitle extends StatelessWidget {
+  const _SectionTitle({required this.title, this.trailing = '', this.action});
+
+  final String title;
+  final String trailing;
+  final Widget? action;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 6, 4, 10),
+      child: Row(
+        children: [
+          Text(
+            title,
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              trailing,
+              style: TextStyle(fontSize: 12.5, color: colors.onSurfaceVariant),
+            ),
+          ),
+          if (action != null) action!,
+        ],
+      ),
+    );
+  }
+}
+
+class _SectionAction extends StatelessWidget {
+  const _SectionAction({
+    required this.label,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return InkWell(
+      borderRadius: BorderRadius.circular(20),
+      onTap: enabled ? onTap : null,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: colors.primaryContainer,
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.playlist_add_check_rounded,
+              size: 16,
+              color: colors.onPrimaryContainer,
+            ),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: TextStyle(fontSize: 12.5, color: colors.onPrimaryContainer),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AuthRow extends StatelessWidget {
+  const _AuthRow({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.actionLabel,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final String actionLabel;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(18),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: colors.primaryContainer,
+              shape: BoxShape.circle,
+            ),
+            child: Icon(icon, size: 19, color: colors.onPrimaryContainer),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  subtitle,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          FilledButton.tonal(
+            onPressed: onTap,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.public_rounded, size: 15),
+                const SizedBox(width: 5),
+                Text(actionLabel, style: const TextStyle(fontSize: 12.5)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _EmptyCard extends StatelessWidget {
+  const _EmptyCard({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(18),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
+      ),
+    );
+  }
+}
