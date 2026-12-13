@@ -112,6 +112,9 @@ type nativeInput struct {
 	URL             string                  `json:"url"`
 	Token           string                  `json:"token"`
 	Incognito       string                  `json:"incognito"`
+	ProxyDirect     []string                `json:"proxyDirect"`
+	ProxyProxy      []string                `json:"proxyProxy"`
+	ProxyScene      string                  `json:"proxyScene"`
 	Clear           bool                    `json:"clear"`
 	Mihomo          mihomoSettings          `json:"mihomo"`
 }
@@ -203,6 +206,8 @@ type nativeEngine struct {
 	sourceCatalogs        map[string]chan struct{}
 	mihomoOnce            sync.Once
 	mihomoManager         *mihomoManager
+	proxyAgentOnce        sync.Once
+	proxyAgentManager     *proxyAgent
 }
 
 var nativeState struct {
@@ -324,6 +329,7 @@ func newNativeEngine(directory, cache, downloads string) (*nativeEngine, error) 
 	d.loadModules()
 	engine.loadResourceSettings()
 	engine.mihomoAutoStart()
+	go engine.resumeProxyAgent()
 	engine.covers = newNativeCoverCache(cache, d)
 	var initGroup sync.WaitGroup
 	initGroup.Add(3)
@@ -505,6 +511,8 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.resourceSettings(), nil
 	case "saveResourceSettings":
 		return engine.saveResourceSettings(input.Settings)
+	case "proxyAgent":
+		return engine.proxyAgentAction(input)
 	case "mihomoStatus":
 		return engine.mihomo().status(ctx), nil
 	case "mihomoDownload":
