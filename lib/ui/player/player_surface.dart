@@ -468,7 +468,12 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
       final locked = _session.locked;
       final visible = _controlsVisible;
       final popup = visible ? _popup : null;
-      return MouseRegion(
+      return _EmbeddedSwipeSeek(
+        session: _session,
+        enabled: !locked &&
+            (defaultTargetPlatform == TargetPlatform.iOS ||
+                defaultTargetPlatform == TargetPlatform.android),
+        child: MouseRegion(
         onHover: (_) => _movePointer(),
         cursor: visible || _pointer
             ? MouseCursor.defer
@@ -627,15 +632,9 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
               onUnlock: _unlock,
               onBlocked: () => widget.onSay(tr('已锁定，点击锁图标解锁')),
             ),
-            // 非全屏（详情页里那块内嵌播放器）也要能左右滑快进快退。
-            // 全屏有自己的手势层，这里只补内嵌这一档。
-            if (!widget.fullscreen &&
-                !locked &&
-                (defaultTargetPlatform == TargetPlatform.iOS ||
-                    defaultTargetPlatform == TargetPlatform.android))
-              Positioned.fill(child: _EmbeddedSwipeSeek(session: _session)),
           ],
         ),
+      ),
       );
     },
   );
@@ -1845,57 +1844,69 @@ class _PopupEnter extends StatelessWidget {
   }
 }
 
-/// 内嵌播放器（非全屏）的左右滑动快进：横向拖动才触发，
-/// 点击照常穿透给下层控制条，不会吃掉按钮。
+/// 内嵌播放器（非全屏）的左右滑动快进。
+/// 用 Listener 旁听原始指针，包在视频外面，所以「按住画面再左右拖」一定收得到，
+/// 也不参与手势竞争 —— 点击照常穿透去唤控制条。
 class _EmbeddedSwipeSeek extends StatefulWidget {
-  const _EmbeddedSwipeSeek({required this.session});
+  const _EmbeddedSwipeSeek({
+    required this.session,
+    required this.enabled,
+    required this.child,
+  });
 
   final PlaybackSession session;
+  final bool enabled;
+  final Widget child;
 
   @override
   State<_EmbeddedSwipeSeek> createState() => _EmbeddedSwipeSeekState();
 }
 
 class _EmbeddedSwipeSeekState extends State<_EmbeddedSwipeSeek> {
-  int? _from;
-  int _target = 0;
+  final ValueNotifier<int?> _hint = ValueNotifier<int?>(null);
+  Offset? _origin;
+  bool _seeking = false;
+  int _base = 0;
 
   PlaybackSession get _session => widget.session;
 
   int get _duration => _session.player.state.duration.inMilliseconds;
 
-  void _start(DragStartDetails _) {
-    if (_session.locked || _duration <= 0) return;
-    final position = _session.player.state.position.inMilliseconds;
-    setState(() {
-      _from = position;
-      _target = position;
-    });
+  void _down(PointerDownEvent event) {
+    if (!widget.enabled) return;
+    _origin = event.position;
+    _seeking = false;
   }
 
-  void _update(DragUpdateDetails details) {
-    final from = _from;
-    if (from == null) return;
+  void _move(PointerMoveEvent event) {
+    final origin = _origin;
+    if (origin == null || !widget.enabled || _session.locked) return;
+    final delta = event.position - origin;
+    if (!_seeking) {
+      if (delta.dx.abs() < 12 || delta.dx.abs() < delta.dy.abs()) return;
+      if (_duration <= 0) return;
+      _seeking = true;
+      _base = _session.player.state.position.inMilliseconds;
+    }
     final total = _duration;
     if (total <= 0) return;
     final width = context.size?.width ?? MediaQuery.sizeOf(context).width;
     if (width <= 0) return;
     final span = math.min(total, 120000);
-    setState(() {
-      _target = (_target + details.delta.dx / width * span)
-          .round()
-          .clamp(0, total)
-          .toInt();
-    });
+    final target = (_base + delta.dx / width * span)
+        .round()
+        .clamp(0, total)
+        .toInt();
+    if (_hint.value != target) _hint.value = target;
   }
 
-  void _end(DragEndDetails _) {
-    final from = _from;
-    final target = _target;
-    setState(() => _from = null);
-    if (from == null) return;
-    // 小抖动不算，否则手一抖就跳几秒。
-    if ((target - from).abs() < 600) return;
+  void _up(PointerEvent _) {
+    final seeking = _seeking;
+    final target = _hint.value;
+    _origin = null;
+    _seeking = false;
+    _hint.value = null;
+    if (!seeking || target == null) return;
     unawaited(_session.seekTo(Duration(milliseconds: target)));
   }
 
@@ -1906,52 +1917,63 @@ class _EmbeddedSwipeSeekState extends State<_EmbeddedSwipeSeek> {
   }
 
   @override
+  void dispose() {
+    _hint.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final from = _from;
-    return GestureDetector(
+    return Listener(
       behavior: HitTestBehavior.translucent,
-      onHorizontalDragStart: _start,
-      onHorizontalDragUpdate: _update,
-      onHorizontalDragEnd: _end,
-      onHorizontalDragCancel: () => setState(() => _from = null),
-      child: IgnorePointer(
-        child: from == null
-            ? const SizedBox.expand()
-            : Center(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: .62),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 8,
+      onPointerDown: _down,
+      onPointerMove: _move,
+      onPointerUp: _up,
+      onPointerCancel: _up,
+      child: ValueListenableBuilder<int?>(
+        valueListenable: _hint,
+        builder: (context, target, _) => Stack(
+          fit: StackFit.expand,
+          children: [
+            widget.child,
+            if (target != null)
+              Center(
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: .62),
+                      borderRadius: BorderRadius.circular(14),
                     ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      spacing: 8,
-                      children: [
-                        Icon(
-                          _target >= from
-                              ? Icons.fast_forward_rounded
-                              : Icons.fast_rewind_rounded,
-                          color: Colors.white,
-                          size: 18,
-                        ),
-                        Text(
-                          _clock(_target),
-                          style: const TextStyle(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 8,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        spacing: 8,
+                        children: [
+                          const Icon(
+                            Icons.fast_forward_rounded,
                             color: Colors.white,
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
+                            size: 18,
                           ),
-                        ),
-                      ],
+                          Text(
+                            _clock(target),
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
               ),
+          ],
+        ),
       ),
     );
   }
