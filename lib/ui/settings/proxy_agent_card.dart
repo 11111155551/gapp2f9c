@@ -161,11 +161,45 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
     }
   }
 
+  /// 分批测速：一次只测 8 个，每批回来立刻刷新列表，
+  /// 不用等 60 多个节点全测完才看到数字。
   Future<void> _speedTest() async {
-    await _run(
-      (repository) => repository.proxyAgentSpeedTest(const []),
-      label: tr('正在测速…'),
-    );
+    if (_busy) return;
+    final ids = [
+      for (final node in _state.nodes)
+        if (node.supported) node.id,
+    ];
+    if (ids.isEmpty) return;
+    setState(() {
+      _busy = true;
+      _busyLabel = tr('正在测速…');
+      _error = '';
+      _expanded = true;
+    });
+    const batch = 8;
+    var done = 0;
+    try {
+      for (var start = 0; start < ids.length; start += batch) {
+        final end = start + batch > ids.length ? ids.length : start + batch;
+        final slice = ids.sublist(start, end);
+        final state = await _repository.proxyAgentSpeedTest(slice);
+        if (!mounted) return;
+        done = end;
+        setState(() {
+          _state = state;
+          _busyLabel = tr('测速中 {0}/{1}', [done, ids.length]);
+        });
+      }
+    } catch (failure) {
+      if (mounted) setState(() => _error = '$failure');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _busyLabel = '';
+        });
+      }
+    }
   }
 
   Future<void> _select(ProxyAgentNode node) async {
