@@ -1057,30 +1057,18 @@ type proxyMeasureResult struct {
 // 「代理 → 目标站」的那次往返抬高；再用一次真实请求确认真的能出网。
 // 每个节点测两遍取小值，抹掉首连的 TLS 冷启动开销。
 func proxyMeasureDelay(node proxyNode) (int, string) {
-	best := 0
-	reason := ""
-	for attempt := 0; attempt < 2; attempt++ {
-		delay, ok, why := proxyMeasureOnce(node)
-		if ok {
-			if best == 0 || delay < best {
-				best = delay
-			}
-			if attempt == 0 {
-				continue
-			}
-			break
-		}
-		if reason == "" {
-			reason = why
-		}
-		// 明确被拒（认证失败）就不用再试，省时间。
-		if strings.Contains(why, "拒绝") || strings.Contains(why, "失效") ||
-			strings.Contains(why, "指纹") || strings.Contains(why, "公钥") {
-			break
-		}
+	delay, ok, reason := proxyMeasureOnce(node)
+	if ok {
+		return delay, ""
 	}
-	if best > 0 {
-		return best, ""
+	// 只有「握手通了但没数据」值得补测一次（多半是刚建连的抖动）；
+	// 被认证拒绝、超时、解析失败直接给结论，不再拖时间。
+	if strings.Contains(reason, "握手成功") {
+		if second, retryOK, retryReason := proxyMeasureOnce(node); retryOK {
+			return second, ""
+		} else if retryReason != "" {
+			reason = retryReason
+		}
 	}
 	if reason == "" {
 		reason = "无响应"
@@ -1091,9 +1079,11 @@ func proxyMeasureDelay(node proxyNode) (int, string) {
 // proxyMeasureOnce 返回握手毫秒数、是否真的能出网、失败原因。
 func proxyMeasureOnce(node proxyNode) (int, bool, string) {
 	start := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	// 不能拔出连接就 cancel：底层可能还挂在这个 ctx 上，
+	// 提前取消会让「握手成功」的节点立刻失效。
+	defer cancel()
 	conn, err := dialProxyNode(ctx, node, "cp.cloudflare.com:80")
-	cancel()
 	if err != nil {
 		return 0, false, proxyMeasureReason(err)
 	}
@@ -1102,7 +1092,7 @@ func proxyMeasureOnce(node proxyNode) (int, bool, string) {
 	if handshake <= 0 {
 		handshake = 1
 	}
-	_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(6 * time.Second))
 	if _, err := io.WriteString(conn, "GET /generate_204 HTTP/1.1\r\nHost: cp.cloudflare.com\r\n"+
 		"User-Agent: Mozilla/5.0 (iPhone)\r\nAccept: */*\r\nConnection: close\r\n\r\n"); err != nil {
 		return 0, false, "握手成功但发送失败"
