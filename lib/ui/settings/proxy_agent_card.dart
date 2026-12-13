@@ -177,7 +177,15 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
     if (_busy && _busyLabel.isNotEmpty) return _busyLabel;
     if (_state.running) {
       final name = _state.selectedName.isEmpty ? tr('未选择节点') : _state.selectedName;
-      return '${tr('已开启')} · 127.0.0.1:${_state.port} · $name';
+      var traffic = '';
+      for (final node in _state.nodes) {
+        if (node.selected && node.trafficTotal > 0) {
+          traffic =
+              ' · ↑${_trafficText(node.trafficUp)} ↓${_trafficText(node.trafficDown)}';
+          break;
+        }
+      }
+      return '${tr('已开启')} · 127.0.0.1:${_state.port} · $name$traffic';
     }
     if (_state.nodes.isEmpty) return tr('还没有导入订阅');
     return tr('已关闭，开启后 App 内请求走节点');
@@ -337,6 +345,15 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
               ),
             ),
             const SizedBox(width: 8),
+            if (node.trafficTotal > 0) ...[
+              Text(
+                _trafficText(node.trafficTotal),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant.withValues(alpha: 0.8),
+                ),
+              ),
+              const SizedBox(width: 8),
+            ],
             Text(
               _delayText(node),
               style: theme.textTheme.bodySmall?.copyWith(
@@ -349,6 +366,20 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
         ),
       ),
     );
+  }
+
+  String _trafficText(int bytes) {
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    var value = bytes.toDouble();
+    var index = 0;
+    while (value >= 1024 && index < units.length - 1) {
+      value /= 1024;
+      index++;
+    }
+    final text = value >= 100 || index == 0
+        ? value.toStringAsFixed(0)
+        : value.toStringAsFixed(1);
+    return '$text ${units[index]}';
   }
 
   String _delayText(ProxyAgentNode node) {
