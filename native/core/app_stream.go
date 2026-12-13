@@ -439,7 +439,7 @@ func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStr
 		}
 		session.mu.Unlock()
 	}
-	return strings.Join(output, "\n"), nil
+	return nativeNormalizeVOD(strings.Join(output, "\n")), nil
 }
 
 func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, request *http.Request) {
@@ -750,4 +750,36 @@ func (stream *nativeStreamServer) nativeServeEncrypted(ctx context.Context, writ
 	}
 	writer.Header().Set("Content-Type", "video/mp2t")
 	http.ServeContent(writer, request, "segment.ts", time.Time{}, bytes.NewReader(plain))
+}
+
+// nativeNormalizeVOD 给“看起来是点播但缺声明”的清单补上点播标记与结束标记，
+// 否则播放器会当成直播流，时长和进度条都不受控（拖不动、点了没反应）。
+func nativeNormalizeVOD(body string) string {
+	trimmed := strings.TrimSpace(strings.TrimPrefix(body, "\ufeff"))
+	if !strings.HasPrefix(trimmed, "#EXTM3U") {
+		return body
+	}
+	if strings.Contains(trimmed, "#EXT-X-STREAM-INF") {
+		return body
+	}
+	segs := strings.Count(trimmed, "#EXTINF")
+	if segs < 20 {
+		return body
+	}
+	lines := strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n")
+	out := make([]string, 0, len(lines)+2)
+	declared := strings.Contains(trimmed, "#EXT-X-PLAYLIST-TYPE")
+	for _, line := range lines {
+		value := strings.TrimSpace(line)
+		if value == "" || value == "#EXT-X-ENDLIST" {
+			continue
+		}
+		out = append(out, line)
+		if value == "#EXTM3U" && !declared {
+			out = append(out, "#EXT-X-PLAYLIST-TYPE:VOD")
+			declared = true
+		}
+	}
+	out = append(out, "#EXT-X-ENDLIST")
+	return strings.Join(out, "\n")
 }
