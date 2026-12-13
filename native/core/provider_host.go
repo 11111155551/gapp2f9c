@@ -143,8 +143,8 @@ func (d *Downloader) FetchText(ctx context.Context, request TextRequest) (TextRe
 	if request.UserAgent != "" {
 		ctx = context.WithValue(ctx, providerTextUserAgentKey{}, request.UserAgent)
 	}
-	if request.Cookie != "" {
-		ctx = context.WithValue(ctx, providerTextCookieKey{}, request.Cookie)
+	if cookie := moduleCookieHeader(request.URL, request.Cookie); cookie != "" {
+		ctx = context.WithValue(ctx, providerTextCookieKey{}, cookie)
 	}
 	if request.NoCache {
 		ctx = context.WithValue(ctx, providerTextNoCacheKey{}, true)
@@ -211,6 +211,11 @@ func (d *Downloader) Fetch(ctx context.Context, input HTTPRequest) (HTTPResponse
 	}
 	for name, value := range input.Header {
 		request.Header.Set(name, value)
+	}
+	// 内嵌浏览器过完登录/人机验证拿到的 Cookie 按域名补进来：
+	// 模块自带的 Cookie 优先，缺的键（如 cf_clearance）由这里的 jar 补。
+	if cookie := moduleCookieHeader(input.URL, request.Header.Get("Cookie")); cookie != "" {
+		request.Header.Set("Cookie", cookie)
 	}
 	if input.Ticket == 0 && d.limiter != nil {
 		release, err := d.limiter.acquire(ctx, request)
