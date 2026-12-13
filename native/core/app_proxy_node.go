@@ -248,6 +248,9 @@ func parseHysteria2(uri string) (proxyNode, error) {
 	if node.Obfs != "" && node.Obfs != "none" {
 		node.Unsupported = "Hysteria2 混淆暂不支持"
 	}
+	if strings.TrimSpace(node.Name) == "" {
+		node.Name = "HY2 " + net.JoinHostPort(node.Server, strconv.Itoa(node.Port))
+	}
 	node.ID = proxyNodeID(node)
 	return node, nil
 }
