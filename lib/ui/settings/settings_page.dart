@@ -177,6 +177,7 @@ class _SettingsPageState extends State<SettingsPage> {
       SettingsGroup.storage => tr('下载目录、清理缓存、删除全部数据'),
       SettingsGroup.backup => tr('导出与恢复备份'),
       SettingsGroup.proxy => tr('连接方式、代理地址'),
+      SettingsGroup.login => tr('模块登录与浏览器验证'),
       SettingsGroup.users => tr('当前：{0}', [store.profile.name]),
       SettingsGroup.advanced => tr('重置播放设置、重置全部设置'),
       SettingsGroup.about =>
