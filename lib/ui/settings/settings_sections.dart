@@ -53,6 +53,7 @@ enum SettingsGroup {
   backup('备份', Icons.backup_rounded, Color(0xFFBF5AF2)),
   storage('存储', Icons.folder_rounded, Color(0xFFFFD60A)),
   proxy('网络与代理', Icons.language_rounded, Color(0xFF64D2FF)),
+  login('登录与验证', Icons.verified_user_rounded, Color(0xFF34C759)),
   bindings('控制', Icons.keyboard_rounded, Color(0xFF5E5CE6)),
   users('用户', Icons.manage_accounts_rounded, Color(0xFFFF6482)),
   advanced('高级', Icons.tune_rounded, Color(0xFF8E8E93)),
@@ -146,6 +147,11 @@ List<SettingsSearchEntry> get settingsSearchIndex => [
     title: tr('代理内核 mihomo'),
     keywords: 'mihomo clash 内核 订阅 节点 测速 代理 proxy',
     group: SettingsGroup.proxy,
+  ),
+  (
+    title: tr('登录与验证'),
+    keywords: '登录 login 验证 captcha 人机验证 cloudflare cf_clearance cookie 浏览器',
+    group: SettingsGroup.login,
   ),
   (
     title: tr('老板键'),
@@ -424,6 +430,7 @@ class SettingsSection extends StatelessWidget {
               SettingsGroup.storage => _storage(),
               SettingsGroup.backup => _backup(),
               SettingsGroup.proxy => _proxy(context),
+              SettingsGroup.login => _loginVerify(),
               SettingsGroup.users => [UsersView(store: store, open: open)],
               SettingsGroup.advanced => _advanced(context),
               SettingsGroup.about => _about(context),
@@ -1088,6 +1095,32 @@ class SettingsSection extends StatelessWidget {
     ];
   }
 
+  List<Widget> _loginVerify() => [
+    SettingsCard(
+      children: [
+        SettingsTile(
+          title: tr('登录与验证'),
+          subtitle: tr('模块浏览器登录、人机验证与 Cookie 管理'),
+          onTap: () => open(tr('登录与验证'), (_) => const LoginVerifyView()),
+        ),
+      ],
+    ),
+    SettingsCard(
+      children: [
+        SettingsTile(
+          title: tr('模块登录'),
+          subtitle: tr('在真浏览器里登录站点，Cookie 交给模块自己带着取流，不存密码'),
+          onTap: () => open(tr('登录与验证'), (_) => const LoginVerifyView()),
+        ),
+        SettingsTile(
+          title: tr('浏览器验证'),
+          subtitle: tr('过人机验证后由内核按域名自动带上 Cookie，抓取不再被挡'),
+          onTap: () => open(tr('登录与验证'), (_) => const LoginVerifyView()),
+        ),
+      ],
+    ),
+  ];
+
   List<Widget> _sourceProxies(
     BuildContext context,
     ResourceSettings settings,
@@ -1367,19 +1400,6 @@ class SettingsSection extends StatelessWidget {
               await store.setCrashReports(value);
               CrashReporter.setEnabled(value);
             }),
-          ),
-        ],
-      ),
-      SectionHeader(
-        title: tr('登录与验证'),
-        padding: const EdgeInsets.fromLTRB(14, 7, 0, 2),
-      ),
-      SettingsCard(
-        children: [
-          SettingsTile(
-            title: tr('登录与验证'),
-            subtitle: tr('模块浏览器登录、人机验证与 Cookie 管理'),
-            onTap: () => open(tr('登录与验证'), (_) => const LoginVerifyView()),
           ),
         ],
       ),
