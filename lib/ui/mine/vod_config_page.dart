@@ -40,6 +40,9 @@ class VodConfigPage extends StatefulWidget {
 class _VodConfigPageState extends State<VodConfigPage> {
   final _controller = TextEditingController();
   List<SourceModule>? _sites;
+  // 模块测速结果：id -> 毫秒；-1 测速中，-2 连不上。
+  final Map<String, int> _speeds = <String, int>{};
+  bool _speeding = false;
   List<CatvodSite> _unsupported = const [];
   List<String> _history = const [];
   LocalResourceScan? _localScan;
@@ -670,6 +673,56 @@ class _VodConfigPageState extends State<VodConfigPage> {
     _ => tr('JS 爬虫 / 接口站'),
   };
 
+  Future<int> _pingHost(String host) async {
+    final raw = host.trim();
+    if (raw.isEmpty) return -2;
+    final uri = Uri.tryParse(raw.contains('://') ? raw : 'https://$raw');
+    if (uri == null || uri.host.isEmpty) return -2;
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 6)
+      ..userAgent = 'GuoApp';
+    final watch = Stopwatch()..start();
+    try {
+      final request = await client.getUrl(uri.replace(path: '/'));
+      request.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
+      final response = await request.close().timeout(const Duration(seconds: 8));
+      await response.drain<void>();
+      watch.stop();
+      return watch.elapsedMilliseconds;
+    } catch (_) {
+      return -2;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<void> _speedTestAll() async {
+    if (_speeding) return;
+    final targets = [
+      for (final site in _sites ?? const <SourceModule>[])
+        if (site.hosts.isNotEmpty) site,
+    ];
+    if (targets.isEmpty) {
+      _show(tr('没有可以测速的模块'));
+      return;
+    }
+    setState(() {
+      _speeding = true;
+      for (final site in targets) {
+        _speeds[site.id] = -1;
+      }
+    });
+    await Future.wait([
+      for (final site in targets)
+        () async {
+          final ms = await _pingHost(site.hosts.first);
+          if (!mounted) return;
+          setState(() => _speeds[site.id] = ms);
+        }(),
+    ]);
+    if (mounted) setState(() => _speeding = false);
+  }
+
   Widget _siteRow(SourceModule site) {
     final (icon, color) = _siteIcon(site);
     final enabled = _store.sourceEnabled(site.id);
@@ -679,9 +732,15 @@ class _VodConfigPageState extends State<VodConfigPage> {
       icon: icon,
       iconColor: color,
       title: site.name,
-      subtitle: site.error.isNotEmpty
-          ? tr('校验失败：{0}', [site.error])
-          : _siteKind(site),
+      subtitle: [
+        site.error.isNotEmpty ? tr('校验失败：{0}', [site.error]) : _siteKind(site),
+        switch (_speeds[site.id]) {
+          null => '',
+          -1 => tr('测速中…'),
+          -2 => tr('连不上'),
+          final ms => '$ms ms',
+        },
+      ].where((part) => part.isNotEmpty).join(' · '),
       value: enabled,
       onChanged: _canManage && SourceSite.isAvailable(site.id)
           ? (value) => _toggle(site.id, value)
@@ -968,11 +1027,30 @@ class _VodConfigPageState extends State<VodConfigPage> {
                   ],
                   if (showSitesSection) ...[
                     const SizedBox(height: 24),
-                    Text(
-                      visibleSites == null
-                          ? tr('站点')
-                          : tr('站点（{0} 个）', [visibleSites.length]),
-                      style: theme.textTheme.titleSmall,
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            visibleSites == null
+                                ? tr('站点')
+                                : tr('站点（{0} 个）', [visibleSites.length]),
+                            style: theme.textTheme.titleSmall,
+                          ),
+                        ),
+                        TextButton.icon(
+                          onPressed: _speeding ? null : _speedTestAll,
+                          icon: _speeding
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.speed_rounded, size: 18),
+                          label: Text(tr('测网速')),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 8),
                     if (visibleSites == null)
