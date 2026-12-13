@@ -100,6 +100,18 @@ func proxyDialNetwork(ctx context.Context, network, address string) (net.Conn, e
 	return dialer.DialContext(ctx, network, address)
 }
 
+// proxyTuneConn 放大 socket 收发缓冲：到日本/新加坡这种长肥管道
+// 默认几十 KB 的窗口撑不住，视频分片会明显掉速。
+func proxyTuneConn(conn net.Conn) {
+	tcp, ok := conn.(*net.TCPConn)
+	if !ok {
+		return
+	}
+	_ = tcp.SetNoDelay(true)
+	_ = tcp.SetReadBuffer(1 << 20)
+	_ = tcp.SetWriteBuffer(1 << 20)
+}
+
 // proxyDialTCP 先把域名解析成 IP 再拨号：延迟数字只算「TCP 建连往返」，
 // 不含 DNS 查询（DNS 每次几百毫秒，是小火箭测速数字偏高的主要原因）。
 // 解析结果缓存 5 分钟，一轮测速 60 个节点不会反复查同一个域名。
@@ -118,6 +130,7 @@ func proxyDialTCP(ctx context.Context, address string) (net.Conn, error) {
 		start := time.Now()
 		conn, dialErr := proxyDialNetwork(ctx, network, net.JoinHostPort(candidate, port))
 		if dialErr == nil {
+			proxyTuneConn(conn)
 			if timing := proxyProbeFrom(ctx); timing != nil {
 				rtt := time.Since(start).Milliseconds()
 				if rtt <= 0 {
@@ -248,9 +261,19 @@ func proxyDialTransport(ctx context.Context, node proxyNode) (net.Conn, error) {
 
 type proxyWSConn struct {
 	net.Conn
+	reader *bufio.Reader
 	mu     sync.Mutex
 	buffer []byte
 	closed bool
+}
+
+// source 有缓冲就读缓冲：websocket 帧头很小，逐字节直接读 conn
+// 会产生大量系统调用，视频分片吞吐会明显掉。
+func (conn *proxyWSConn) source() io.Reader {
+	if conn.reader != nil {
+		return conn.reader
+	}
+	return conn.Conn
 }
 
 func proxyWebSocketHandshake(conn net.Conn, host, path string) (*proxyWSConn, error) {
@@ -289,13 +312,9 @@ func proxyWebSocketHandshake(conn net.Conn, host, path string) (*proxyWSConn, er
 		}
 	}
 	conn.SetDeadline(time.Time{})
-	ws := &proxyWSConn{Conn: conn}
-	if buffered := reader.Buffered(); buffered > 0 {
-		peek, _ := reader.Peek(buffered)
-		ws.buffer = append(ws.buffer, peek...)
-		_, _ = reader.Discard(buffered)
-	}
-	return ws, nil
+	// 沿用握手用的 bufio.Reader：里面可能已经缓存了服务端发来的首帧，
+	// 同时让后续读帧走缓冲，避免每帧 2 字节一次系统调用。
+	return &proxyWSConn{Conn: conn, reader: reader}, nil
 }
 
 func (conn *proxyWSConn) Write(payload []byte) (int, error) {
@@ -359,8 +378,9 @@ func (conn *proxyWSConn) Read(payload []byte) (int, error) {
 }
 
 func (conn *proxyWSConn) readFrame() (byte, []byte, error) {
+	src := conn.source()
 	header := make([]byte, 2)
-	if _, err := io.ReadFull(conn.Conn, header); err != nil {
+	if _, err := io.ReadFull(src, header); err != nil {
 		return 0, nil, err
 	}
 	opcode := header[0] & 0x0F
@@ -369,13 +389,13 @@ func (conn *proxyWSConn) readFrame() (byte, []byte, error) {
 	switch length {
 	case 126:
 		extended := make([]byte, 2)
-		if _, err := io.ReadFull(conn.Conn, extended); err != nil {
+		if _, err := io.ReadFull(src, extended); err != nil {
 			return 0, nil, err
 		}
 		length = int64(binary.BigEndian.Uint16(extended))
 	case 127:
 		extended := make([]byte, 8)
-		if _, err := io.ReadFull(conn.Conn, extended); err != nil {
+		if _, err := io.ReadFull(src, extended); err != nil {
 			return 0, nil, err
 		}
 		length = int64(binary.BigEndian.Uint64(extended))
@@ -386,12 +406,12 @@ func (conn *proxyWSConn) readFrame() (byte, []byte, error) {
 	var mask []byte
 	if masked {
 		mask = make([]byte, 4)
-		if _, err := io.ReadFull(conn.Conn, mask); err != nil {
+		if _, err := io.ReadFull(src, mask); err != nil {
 			return 0, nil, err
 		}
 	}
 	data := make([]byte, length)
-	if _, err := io.ReadFull(conn.Conn, data); err != nil {
+	if _, err := io.ReadFull(src, data); err != nil {
 		return 0, nil, err
 	}
 	if masked {
