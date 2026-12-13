@@ -11,6 +11,7 @@ package core
 
 import (
 	"bufio"
+	"sort"
 	"context"
 	"encoding/json"
 	"errors"
@@ -43,7 +44,8 @@ type proxyAgentSettings struct {
 	SelectedID       string         `json:"selectedId,omitempty"`
 	Enabled          bool           `json:"enabled,omitempty"`
 	Port             int            `json:"port,omitempty"`
-	Delays           map[string]int `json:"delays,omitempty"`
+	Delays           map[string]int    `json:"delays,omitempty"`
+	Errors           map[string]string `json:"errors,omitempty"`
 	PreviousMode     string         `json:"previousMode,omitempty"`
 	PreviousURL      string         `json:"previousUrl,omitempty"`
 
@@ -61,6 +63,9 @@ type proxyTrafficStat struct {
 	Down int64 `json:"down,omitempty"`
 	At   int64 `json:"at,omitempty"`
 }
+
+// proxyDirectTrafficKey 直连（不走节点）的流量也单独累计，UI 里用来对比「节点 / 本机网络」。
+const proxyDirectTrafficKey = "__direct__"
 
 // proxyTrafficCounter 本次运行期间的实时计数，保存时并入 Traffic。
 type proxyTrafficCounter struct {
@@ -94,6 +99,7 @@ type proxyAgentNode struct {
 	Delay       int    `json:"delay"`
 	OK          bool   `json:"ok"`
 	Unsupported string `json:"unsupported,omitempty"`
+	Error       string `json:"error,omitempty"`
 	Selected    bool   `json:"selected,omitempty"`
 	TrafficUp   int64  `json:"trafficUp"`
 	TrafficDown int64  `json:"trafficDown"`
@@ -115,6 +121,10 @@ type proxyAgentStatus struct {
 	ProxyRules       []string         `json:"proxyRules"`
 	Scenes           []proxyScene     `json:"scenes"`
 	Nodes            []proxyAgentNode `json:"nodes"`
+	ProxyUp          int64            `json:"proxyUp"`
+	ProxyDown        int64            `json:"proxyDown"`
+	DirectUp         int64            `json:"directUp"`
+	DirectDown       int64            `json:"directDown"`
 	Error            string           `json:"error,omitempty"`
 	Logs             []string         `json:"logs,omitempty"`
 }
@@ -310,22 +320,71 @@ func (conn *proxyTrafficConn) CloseWrite() error {
 
 func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 	agent.mu.Lock()
-	node, err := agent.selectedNodeLocked()
+	candidates, err := agent.candidateNodesLocked()
 	agent.mu.Unlock()
 	if !agent.routeDestination(target) {
 		dialer := &net.Dialer{Timeout: proxyDialTimeout, KeepAlive: 30 * time.Second}
-		return dialer.Dial("tcp", target)
+		conn, dialErr := dialer.Dial("tcp", target)
+		if dialErr != nil {
+			return nil, dialErr
+		}
+		return &proxyTrafficConn{Conn: conn, counter: agent.trafficCounter(proxyDirectTrafficKey)}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), proxyDialTimeout)
-	defer cancel()
-	conn, err := dialProxyNode(ctx, node, target)
+	var lastErr error
+	for index, node := range candidates {
+		ctx, cancel := context.WithTimeout(context.Background(), proxyDialTimeout)
+		conn, dialErr := dialProxyNode(ctx, node, target)
+		cancel()
+		if dialErr == nil {
+			if index > 0 {
+				agent.mu.Lock()
+				agent.note("节点不通，自动切到 " + node.displayName())
+				agent.settings.SelectedID = node.ID
+				agent.saveLocked()
+				agent.mu.Unlock()
+			}
+			return &proxyTrafficConn{Conn: conn, counter: agent.trafficCounter(node.ID)}, nil
+		}
+		lastErr = dialErr
+	}
+	return nil, lastErr
+}
+
+// candidateNodesLocked 返回按优先级排好的候选节点：当前选中的排第一，
+// 其余已测可用（delay>0）的按延迟从低到高，最多 3 个。
+// 排第一的连不上时依次再试，避免一个节点挂了整个 App 没网。
+func (agent *proxyAgent) candidateNodesLocked() ([]proxyNode, error) {
+	if len(agent.settings.Nodes) == 0 {
+		return nil, errors.New("还没有导入节点，请先添加订阅")
+	}
+	selected, err := agent.selectedNodeLocked()
 	if err != nil {
 		return nil, err
 	}
-	return &proxyTrafficConn{Conn: conn, counter: agent.trafficCounter(node.ID)}, nil
+	candidates := []proxyNode{selected}
+	rest := make([]proxyNode, 0, len(agent.settings.Nodes))
+	for _, node := range agent.settings.Nodes {
+		if node.ID == selected.ID || !node.supported() {
+			continue
+		}
+		if agent.settings.Delays[node.ID] <= 0 {
+			continue
+		}
+		rest = append(rest, node)
+	}
+	sort.SliceStable(rest, func(i, j int) bool {
+		return agent.settings.Delays[rest[i].ID] < agent.settings.Delays[rest[j].ID]
+	})
+	for _, node := range rest {
+		if len(candidates) >= 3 {
+			break
+		}
+		candidates = append(candidates, node)
+	}
+	return candidates, nil
 }
 
 func (agent *proxyAgent) status() proxyAgentStatus {
@@ -356,10 +415,13 @@ func (agent *proxyAgent) statusLocked() proxyAgentStatus {
 			ID: node.ID, Name: node.displayName(), Type: node.Type,
 			Server: node.Server, Port: node.Port,
 			Delay: agent.settings.Delays[node.ID], Unsupported: node.Unsupported,
+			Error: agent.settings.Errors[node.ID],
 			Selected: node.ID == agent.settings.SelectedID,
 		}
 		view.TrafficUp, view.TrafficDown = agent.trafficOfLocked(node.ID)
 		view.TrafficAll = view.TrafficUp + view.TrafficDown
+		status.ProxyUp += view.TrafficUp
+		status.ProxyDown += view.TrafficDown
 		view.OK = node.supported() && view.Delay > 0
 		if view.Selected {
 			status.SelectedName = node.Name
@@ -369,6 +431,7 @@ func (agent *proxyAgent) statusLocked() proxyAgentStatus {
 		}
 		status.Nodes = append(status.Nodes, view)
 	}
+	status.DirectUp, status.DirectDown = agent.trafficOfLocked(proxyDirectTrafficKey)
 	if status.Nodes == nil {
 		status.Nodes = []proxyAgentNode{}
 	}
@@ -424,6 +487,7 @@ func (agent *proxyAgent) startLocked() error {
 	agent.settings.Enabled = true
 	if agent.settings.Delays == nil {
 		agent.settings.Delays = map[string]int{}
+	agent.settings.Errors = map[string]string{}
 	}
 	node, _ := agent.selectedNodeLocked()
 	agent.note(fmt.Sprintf("代理已开启，端口 %d，节点 %s", port, node.displayName()))
@@ -612,6 +676,7 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 	}
 	agent.settings.UpdatedAt = time.Now().Unix()
 	agent.settings.Delays = map[string]int{}
+	agent.settings.Errors = map[string]string{}
 	keep := ""
 	for _, node := range agent.settings.Nodes {
 		if node.supported() {
@@ -684,6 +749,7 @@ func (agent *proxyAgent) importManual(raw string) (proxyAgentStatus, error) {
 	agent.settings.SubscriptionName = "手动导入"
 	agent.settings.UpdatedAt = time.Now().Unix()
 	agent.settings.Delays = map[string]int{}
+	agent.settings.Errors = map[string]string{}
 	keep := ""
 	for _, node := range nodes {
 		if node.supported() {
@@ -729,6 +795,23 @@ func (agent *proxyAgent) selectNode(id string) (proxyAgentStatus, error) {
 	return status, nil
 }
 
+// resetTraffic 清零全部流量统计（节点 + 直连）。
+func (agent *proxyAgent) resetTraffic() proxyAgentStatus {
+	agent.mu.Lock()
+	agent.settings.Traffic = map[string]proxyTrafficStat{}
+	agent.trafficMu.Lock()
+	for _, counter := range agent.traffic {
+		counter.up.Store(0)
+		counter.down.Store(0)
+	}
+	agent.trafficMu.Unlock()
+	agent.note("流量统计已清零")
+	agent.saveLocked()
+	status := agent.statusLocked()
+	agent.mu.Unlock()
+	return status
+}
+
 func (agent *proxyAgent) speedTest(ids []string) proxyAgentStatus {
 	agent.mu.Lock()
 	nodes := make([]proxyNode, 0, len(agent.settings.Nodes))
@@ -743,9 +826,14 @@ func (agent *proxyAgent) speedTest(ids []string) proxyAgentStatus {
 	}
 	if agent.settings.Delays == nil {
 		agent.settings.Delays = map[string]int{}
+	agent.settings.Errors = map[string]string{}
+	}
+	if agent.settings.Errors == nil {
+		agent.settings.Errors = map[string]string{}
 	}
 	for _, node := range nodes {
 		delete(agent.settings.Delays, node.ID)
+		delete(agent.settings.Errors, node.ID)
 	}
 	agent.mu.Unlock()
 	if len(nodes) == 0 {
@@ -760,21 +848,44 @@ func (agent *proxyAgent) speedTest(ids []string) proxyAgentStatus {
 			defer wait.Done()
 			semaphore <- struct{}{}
 			defer func() { <-semaphore }()
-			results.Store(node.ID, proxyMeasureDelay(node))
+			delay, reason := proxyMeasureDelay(node)
+			results.Store(node.ID, proxyMeasureResult{Delay: delay, Reason: reason})
 		}(node)
 	}
 	wait.Wait()
 	agent.mu.Lock()
 	reachable := 0
 	results.Range(func(key, value any) bool {
-		delay := value.(int)
-		agent.settings.Delays[key.(string)] = delay
-		if delay > 0 {
+		result := value.(proxyMeasureResult)
+		agent.settings.Delays[key.(string)] = result.Delay
+		if result.Delay > 0 {
 			reachable++
+			delete(agent.settings.Errors, key.(string))
+		} else if result.Reason != "" {
+			agent.settings.Errors[key.(string)] = result.Reason
 		}
 		return true
 	})
 	agent.note(fmt.Sprintf("测速完成：%d/%d 可用", reachable, len(nodes)))
+	if reachable < len(nodes) {
+		names := make([]string, 0, 3)
+		for _, node := range nodes {
+			if agent.settings.Delays[node.ID] > 0 {
+				continue
+			}
+			reason := agent.settings.Errors[node.ID]
+			if reason == "" {
+				reason = "无响应"
+			}
+			names = append(names, node.displayName()+"："+reason)
+			if len(names) >= 3 {
+				break
+			}
+		}
+		if len(names) > 0 {
+			agent.note("不可用原因 " + strings.Join(names, "；"))
+		}
+	}
 	agent.saveLocked()
 	status := agent.statusLocked()
 	agent.mu.Unlock()
@@ -916,6 +1027,7 @@ func (agent *proxyAgent) clear() proxyAgentStatus {
 	agent.settings.SubscriptionName = ""
 	agent.settings.SelectedID = ""
 	agent.settings.Delays = map[string]int{}
+	agent.settings.Errors = map[string]string{}
 	agent.settings.UpdatedAt = 0
 	agent.lastError = ""
 	agent.note("已清空节点")
@@ -934,34 +1046,109 @@ func proxyContains(values []string, target string) bool {
 	return false
 }
 
-// proxyMeasureDelay 真连一次节点，走完整隧道取 204，返回毫秒；0 表示不通。
-func proxyMeasureDelay(node proxyNode) int {
+// proxyMeasureResult 一次测速的结果：Delay>0 表示可用。
+type proxyMeasureResult struct {
+	Delay  int
+	Reason string
+}
+
+// proxyMeasureDelay 与「小火箭」同口径：只计到代理服务器的握手完成时间
+// （TCP + TLS/QUIC + 代理协议头），不发完整请求，数值不会被
+// 「代理 → 目标站」的那次往返抬高；再用一次真实请求确认真的能出网。
+// 每个节点测两遍取小值，抹掉首连的 TLS 冷启动开销。
+func proxyMeasureDelay(node proxyNode) (int, string) {
+	best := 0
+	reason := ""
+	for attempt := 0; attempt < 2; attempt++ {
+		delay, ok, why := proxyMeasureOnce(node)
+		if ok {
+			if best == 0 || delay < best {
+				best = delay
+			}
+			if attempt == 0 {
+				continue
+			}
+			break
+		}
+		if reason == "" {
+			reason = why
+		}
+		// 明确被拒（认证失败）就不用再试，省时间。
+		if strings.Contains(why, "拒绝") || strings.Contains(why, "失效") ||
+			strings.Contains(why, "指纹") || strings.Contains(why, "公钥") {
+			break
+		}
+	}
+	if best > 0 {
+		return best, ""
+	}
+	if reason == "" {
+		reason = "无响应"
+	}
+	return 0, reason
+}
+
+// proxyMeasureOnce 返回握手毫秒数、是否真的能出网、失败原因。
+func proxyMeasureOnce(node proxyNode) (int, bool, string) {
 	start := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
-	defer cancel()
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	conn, err := dialProxyNode(ctx, node, "cp.cloudflare.com:80")
+	cancel()
 	if err != nil {
-		return 0
+		return 0, false, proxyMeasureReason(err)
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(6 * time.Second))
+	handshake := int(time.Since(start).Milliseconds())
+	if handshake <= 0 {
+		handshake = 1
+	}
+	_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
 	if _, err := io.WriteString(conn, "GET /generate_204 HTTP/1.1\r\nHost: cp.cloudflare.com\r\n"+
 		"User-Agent: Mozilla/5.0 (iPhone)\r\nAccept: */*\r\nConnection: close\r\n\r\n"); err != nil {
-		return 0
+		return 0, false, "握手成功但发送失败"
 	}
 	reader := bufio.NewReader(conn)
 	line, err := reader.ReadString('\n')
 	if err != nil {
-		return 0
+		return 0, false, "握手成功但无响应"
 	}
 	if !strings.Contains(line, " 204") && !strings.Contains(line, " 200") {
-		return 0
+		trimmed := strings.TrimSpace(line)
+		if len(trimmed) > 40 {
+			trimmed = trimmed[:40]
+		}
+		return 0, false, "响应异常：" + trimmed
 	}
-	delay := int(time.Since(start).Milliseconds())
-	if delay <= 0 {
-		delay = 1
+	return handshake, true, ""
+}
+
+// proxyMeasureReason 把底层错误压成一句人话。
+func proxyMeasureReason(err error) string {
+	text := err.Error()
+	switch {
+	case strings.Contains(text, "REALITY 认证被节点拒绝"):
+		return "节点拒绝 REALITY 认证"
+	case strings.Contains(text, "REALITY 认证签名不匹配"):
+		return "REALITY 参数已失效"
+	case strings.Contains(text, "REALITY 公钥无效"):
+		return "REALITY 公钥无效"
+	case strings.Contains(text, "Hysteria2 证书指纹不匹配"):
+		return "证书指纹不匹配"
+	case strings.Contains(text, "Hysteria2"):
+		return "Hysteria2 连接失败"
+	case strings.Contains(text, "i/o timeout"), strings.Contains(text, "context deadline exceeded"):
+		return "连接超时"
+	case strings.Contains(text, "connection refused"):
+		return "端口拒绝连接"
+	case strings.Contains(text, "no such host"), strings.Contains(text, "server misbehaving"):
+		return "域名解析失败"
+	case strings.Contains(text, "reset by peer"), strings.Contains(text, "EOF"):
+		return "连接被中断"
 	}
-	return delay
+	if len(text) > 60 {
+		text = text[:60]
+	}
+	return text
 }
 
 // setProxyRoute 改「连接方式」并落盘；调用方不要持有 settingsMu。
@@ -1238,6 +1425,8 @@ func (engine *nativeEngine) proxyAgentAction(input nativeInput) (any, error) {
 		return agent.speedTest(input.JobIDs), nil
 	case "clear":
 		return agent.clear(), nil
+	case "trafficReset", "trafficreset":
+		return agent.resetTraffic(), nil
 	case "mode":
 		return agent.setMode(input.Source)
 	case "rules":
