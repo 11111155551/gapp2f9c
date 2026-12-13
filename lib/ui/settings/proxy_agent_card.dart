@@ -163,11 +163,13 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
 
   /// 分批测速：一次只测 8 个，每批回来立刻刷新列表，
   /// 不用等 60 多个节点全测完才看到数字。
-  Future<void> _speedTest() async {
+  /// [onlyFailed] 为真时只重测上一轮失败的节点（机场偶发限流时很有用）。
+  Future<void> _speedTest({bool onlyFailed = false}) async {
     if (_busy) return;
     final ids = [
       for (final node in _state.nodes)
-        if (node.supported) node.id,
+        if (node.supported && (!onlyFailed || (node.delay <= 0 && node.nodeError.isNotEmpty)))
+          node.id,
     ];
     if (ids.isEmpty) return;
     setState(() {
@@ -189,6 +191,8 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
           _state = state;
           _busyLabel = tr('测速中 {0}/{1}', [done, ids.length]);
         });
+        // 批与批之间喘一口气，别把机场打出 503。
+        await Future.delayed(const Duration(milliseconds: 250));
       }
     } catch (failure) {
       if (mounted) setState(() => _error = '$failure');
@@ -332,7 +336,14 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
             subtitle: tr('逐个真实连通一次，显示毫秒数'),
             value: _busy ? _busyLabel : null,
             enabled: widget.editable && !_busy,
-            onTap: widget.editable && !_busy ? _speedTest : null,
+            onTap: widget.editable && !_busy ? () => _speedTest() : null,
+          ),
+        if (!_busy && _failedCount > 0)
+          SettingsTile(
+            title: tr('重测失败节点'),
+            subtitle: tr('{0} 个没连上，单独再来一遍', [_failedCount]),
+            enabled: widget.editable,
+            onTap: widget.editable ? () => _speedTest(onlyFailed: true) : null,
           ),
         if (nodes.isNotEmpty)
           SettingsTile(
@@ -396,12 +407,18 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
               ),
               const SizedBox(width: 8),
             ],
-            Text(
-              _delayText(node),
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: node.ok
-                    ? colors.primary
-                    : colors.onSurfaceVariant.withValues(alpha: 0.7),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 132),
+              child: Text(
+                _delayText(node),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.right,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: node.ok
+                      ? colors.primary
+                      : colors.onSurfaceVariant.withValues(alpha: 0.7),
+                ),
               ),
             ),
           ],
@@ -423,6 +440,11 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
         : value.toStringAsFixed(1);
     return '$text ${units[index]}';
   }
+
+  /// 上一轮测速里连不上的节点数，用于「重测失败节点」。
+  int get _failedCount => _state.nodes
+      .where((node) => node.supported && node.delay <= 0 && node.nodeError.isNotEmpty)
+      .length;
 
   String _delayText(ProxyAgentNode node) {
     if (!node.supported) return node.unsupported;
