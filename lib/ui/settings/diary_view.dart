@@ -20,6 +20,7 @@ class DiaryView extends StatefulWidget {
 class _DiaryViewState extends State<DiaryView> {
   final _scroll = ScrollController();
   var _focused = false;
+  var _filter = 0;
 
   @override
   void initState() {
@@ -53,6 +54,26 @@ class _DiaryViewState extends State<DiaryView> {
     );
     return KeyEventResult.handled;
   }
+
+  static const _filterLabels = ['全部', '播放', '网络', '错误'];
+
+  bool _match(String line) => switch (_filter) {
+    1 =>
+      line.contains('[Play]') ||
+          line.contains('[Video]') ||
+          line.contains('[PiP]') ||
+          line.contains('[Stream]') ||
+          line.contains('stream.'),
+    2 =>
+      line.contains('[Stream]') ||
+          line.contains('[Core]') ||
+          line.contains('[Download]') ||
+          line.contains('[Proxy]') ||
+          line.contains('HTTP ') ||
+          line.contains('proxy'),
+    3 => _failure.hasMatch(line),
+    _ => true,
+  };
 
   Future<void> _copy() async {
     await Clipboard.setData(ClipboardData(text: DiaryService.fullText));
@@ -92,11 +113,27 @@ class _DiaryViewState extends State<DiaryView> {
             ],
           ),
         ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+          child: Row(
+            spacing: 8,
+            children: [
+              for (var index = 0; index < _filterLabels.length; index++)
+                FilterChip(
+                  label: Text(tr(_filterLabels[index])),
+                  selected: _filter == index,
+                  onSelected: (_) => setState(() => _filter = index),
+                ),
+            ],
+          ),
+        ),
         Expanded(
           child: ValueListenableBuilder(
             valueListenable: DiaryService.revision,
             builder: (context, _, _) {
-              final entries = DiaryService.entries.reversed.toList();
+              final entries = DiaryService.entries.reversed
+                  .where(_match)
+                  .toList();
               if (entries.isEmpty) {
                 return StatusView(
                   title: tr('暂无日记记录'),
