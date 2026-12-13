@@ -18,6 +18,10 @@ class DiaryService {
   static final List<String> _pending = <String>[];
   static Timer? _flushTimer;
 
+  /// 上一轮落盘的日记只读一次。以前用「_entries 非空」判断，
+  /// 结果启动日志先写进来，历史永远读不回，重启后只剩生命周期。
+  static bool _restored = false;
+
   static String? get diaryLogPath {
     final native = nativeLogPath;
     if (native == null) return null;
@@ -120,6 +124,7 @@ class DiaryService {
   }
 
   static Future<void> clear() async {
+    _restored = true;
     _entries.clear();
     _pending.clear();
     _throttledAt.clear();
@@ -149,7 +154,8 @@ class DiaryService {
 
   /// 启动后第一次打开日记页时，把上一轮落盘的日记读回内存。
   static Future<void> _restoreDiary() async {
-    if (_entries.isNotEmpty) return;
+    if (_restored) return;
+    _restored = true;
     final target = diaryLogPath;
     if (target == null) return;
     RandomAccessFile? handle;
