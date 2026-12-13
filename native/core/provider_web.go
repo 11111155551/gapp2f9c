@@ -106,7 +106,7 @@ func (d *Downloader) prepareWebProviderMedia(ctx context.Context, media Provider
 	if err != nil || !IsProviderHTTPMediaURL(media.URL) || address.User != nil {
 		return ProviderMedia{}, fmt.Errorf("%s未返回有效播放地址，请刷新详情后重试", sourceName)
 	}
-	if media.Playlist == "" && strings.HasSuffix(strings.ToLower(address.Path), ".m3u8") {
+	if strings.HasSuffix(strings.ToLower(address.Path), ".m3u8") {
 		if media.Credentials != nil {
 			ctx = providerMediaContext(ctx, media.Credentials)
 		}
@@ -117,6 +117,11 @@ func (d *Downloader) prepareWebProviderMedia(ctx context.Context, media Provider
 		if !strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(media.Playlist, "\ufeff")), "#EXTM3U") {
 			return ProviderMedia{}, fmt.Errorf("%s播放列表无效，请重新解析播放", sourceName)
 		}
+		if duration := M3u8Duration(media.Playlist); duration > 0 {
+			media.Duration = duration
+		}
+	}
+	if media.Duration <= 0 && strings.TrimSpace(media.Playlist) != "" {
 		if duration := M3u8Duration(media.Playlist); duration > 0 {
 			media.Duration = duration
 		}
