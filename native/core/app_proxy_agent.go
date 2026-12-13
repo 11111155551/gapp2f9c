@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -50,6 +51,21 @@ type proxyAgentSettings struct {
 	DirectRules []string     `json:"directRules,omitempty"`
 	ProxyRules  []string     `json:"proxyRules,omitempty"`
 	Scenes      []proxyScene `json:"scenes,omitempty"`
+
+	Traffic map[string]proxyTrafficStat `json:"traffic,omitempty"`
+}
+
+// proxyTrafficStat 单个节点的累计流量（字节），落在 proxy-agent.json 里。
+type proxyTrafficStat struct {
+	Up   int64 `json:"up,omitempty"`
+	Down int64 `json:"down,omitempty"`
+	At   int64 `json:"at,omitempty"`
+}
+
+// proxyTrafficCounter 本次运行期间的实时计数，保存时并入 Traffic。
+type proxyTrafficCounter struct {
+	up   atomic.Int64
+	down atomic.Int64
 }
 
 // proxyScene 一套可一键切换的组合：模式 + 节点（小火箭的「场景」）。
@@ -79,6 +95,9 @@ type proxyAgentNode struct {
 	OK          bool   `json:"ok"`
 	Unsupported string `json:"unsupported,omitempty"`
 	Selected    bool   `json:"selected,omitempty"`
+	TrafficUp   int64  `json:"trafficUp"`
+	TrafficDown int64  `json:"trafficDown"`
+	TrafficAll  int64  `json:"trafficTotal"`
 }
 
 type proxyAgentStatus struct {
@@ -111,6 +130,10 @@ type proxyAgent struct {
 	lastError string
 	logs      []string
 	importing bool
+
+	trafficMu   sync.Mutex
+	traffic     map[string]*proxyTrafficCounter
+	trafficStop chan struct{}
 }
 
 func (engine *nativeEngine) proxyAgent() *proxyAgent {
@@ -155,7 +178,28 @@ func (agent *proxyAgent) load() {
 }
 
 func (agent *proxyAgent) saveLocked() {
-	data, err := json.Marshal(agent.settings)
+	settings := agent.settings
+	if len(agent.traffic) > 0 {
+		merged := map[string]proxyTrafficStat{}
+		for id, stat := range settings.Traffic {
+			merged[id] = stat
+		}
+		now := time.Now().Unix()
+		for id, counter := range agent.traffic {
+			up := counter.up.Swap(0)
+			down := counter.down.Swap(0)
+			if up == 0 && down == 0 {
+				continue
+			}
+			stat := merged[id]
+			stat.Up += up
+			stat.Down += down
+			stat.At = now
+			merged[id] = stat
+		}
+		settings.Traffic = merged
+	}
+	data, err := json.Marshal(settings)
 	if err != nil {
 		return
 	}
@@ -208,6 +252,62 @@ func (agent *proxyAgent) selectedNodeLocked() (proxyNode, error) {
 	return proxyNode{}, errors.New("没有可用节点")
 }
 
+func (agent *proxyAgent) trafficCounter(nodeID string) *proxyTrafficCounter {
+	agent.trafficMu.Lock()
+	defer agent.trafficMu.Unlock()
+	if agent.traffic == nil {
+		agent.traffic = map[string]*proxyTrafficCounter{}
+	}
+	counter := agent.traffic[nodeID]
+	if counter == nil {
+		counter = &proxyTrafficCounter{}
+		agent.traffic[nodeID] = counter
+	}
+	return counter
+}
+
+// trafficOf 返回 base（已落盘）+ live（本次运行）的合计。
+func (agent *proxyAgent) trafficOfLocked(nodeID string) (int64, int64) {
+	var up, down int64
+	if stat, ok := agent.settings.Traffic[nodeID]; ok {
+		up, down = stat.Up, stat.Down
+	}
+	if counter := agent.traffic[nodeID]; counter != nil {
+		up += counter.up.Load()
+		down += counter.down.Load()
+	}
+	return up, down
+}
+
+// proxyTrafficConn 统计单条连接的上下行字节，读=下行，写=上行。
+type proxyTrafficConn struct {
+	net.Conn
+	counter *proxyTrafficCounter
+}
+
+func (conn *proxyTrafficConn) Write(buffer []byte) (int, error) {
+	n, err := conn.Conn.Write(buffer)
+	if n > 0 {
+		conn.counter.up.Add(int64(n))
+	}
+	return n, err
+}
+
+func (conn *proxyTrafficConn) Read(buffer []byte) (int, error) {
+	n, err := conn.Conn.Read(buffer)
+	if n > 0 {
+		conn.counter.down.Add(int64(n))
+	}
+	return n, err
+}
+
+func (conn *proxyTrafficConn) CloseWrite() error {
+	if closer, ok := conn.Conn.(interface{ CloseWrite() error }); ok {
+		return closer.CloseWrite()
+	}
+	return nil
+}
+
 func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 	agent.mu.Lock()
 	node, err := agent.selectedNodeLocked()
@@ -221,7 +321,11 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), proxyDialTimeout)
 	defer cancel()
-	return dialProxyNode(ctx, node, target)
+	conn, err := dialProxyNode(ctx, node, target)
+	if err != nil {
+		return nil, err
+	}
+	return &proxyTrafficConn{Conn: conn, counter: agent.trafficCounter(node.ID)}, nil
 }
 
 func (agent *proxyAgent) status() proxyAgentStatus {
@@ -254,6 +358,8 @@ func (agent *proxyAgent) statusLocked() proxyAgentStatus {
 			Delay: agent.settings.Delays[node.ID], Unsupported: node.Unsupported,
 			Selected: node.ID == agent.settings.SelectedID,
 		}
+		view.TrafficUp, view.TrafficDown = agent.trafficOfLocked(node.ID)
+		view.TrafficAll = view.TrafficUp + view.TrafficDown
 		view.OK = node.supported() && view.Delay > 0
 		if view.Selected {
 			status.SelectedName = node.Name
@@ -283,6 +389,7 @@ func (agent *proxyAgent) startLocked() error {
 		return err
 	}
 	agent.settingsMuPrepareLocked()
+	agent.startTrafficFlusherLocked()
 	port := agent.settings.Port
 	if port < 1024 || port > 65535 {
 		port = proxyAgentDefaultPort
@@ -339,6 +446,35 @@ func (agent *proxyAgent) stop() {
 	agent.stopLocked()
 }
 
+func (agent *proxyAgent) startTrafficFlusherLocked() {
+	if agent.trafficStop != nil {
+		return
+	}
+	stop := make(chan struct{})
+	agent.trafficStop = stop
+	go func() {
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				agent.mu.Lock()
+				agent.saveLocked()
+				agent.mu.Unlock()
+			case <-stop:
+				return
+			}
+		}
+	}()
+}
+
+func (agent *proxyAgent) stopTrafficFlusherLocked() {
+	if agent.trafficStop != nil {
+		close(agent.trafficStop)
+		agent.trafficStop = nil
+	}
+}
+
 func (agent *proxyAgent) stopLocked() {
 	if agent.listener != nil {
 		_ = agent.listener.Close()
@@ -346,7 +482,9 @@ func (agent *proxyAgent) stopLocked() {
 	}
 	agent.running = false
 	agent.settings.Enabled = false
+	agent.stopTrafficFlusherLocked()
 	agent.saveLocked()
+	proxyHysteriaReset()
 	mode := agent.settings.PreviousMode
 	address := agent.settings.PreviousURL
 	if mode == "" || mode == "manual" && strings.Contains(address, "127.0.0.1") {
@@ -1038,18 +1176,30 @@ func proxyHasHeader(headers []string, name string) bool {
 	return false
 }
 
+// proxyCopyBuffer 用 64KB 复用缓冲区转发，比 io.Copy 的 32KB 少一半系统调用。
+var proxyCopyPool = sync.Pool{New: func() any {
+	buffer := make([]byte, 64*1024)
+	return &buffer
+}}
+
+func proxyCopyBuffer(dst io.Writer, src io.Reader) (int64, error) {
+	buffer := proxyCopyPool.Get().(*[]byte)
+	defer proxyCopyPool.Put(buffer)
+	return io.CopyBuffer(dst, src, *buffer)
+}
+
 // proxyPipe 双向转发，任一方向结束就收工。
 func proxyPipe(client net.Conn, clientReader io.Reader, upstream net.Conn) {
 	done := make(chan struct{}, 2)
 	go func() {
-		_, _ = io.Copy(upstream, clientReader)
+		_, _ = proxyCopyBuffer(upstream, clientReader)
 		if closer, ok := upstream.(interface{ CloseWrite() error }); ok {
 			_ = closer.CloseWrite()
 		}
 		done <- struct{}{}
 	}()
 	go func() {
-		_, _ = io.Copy(client, upstream)
+		_, _ = proxyCopyBuffer(client, upstream)
 		if closer, ok := client.(interface{ CloseWrite() error }); ok {
 			_ = closer.CloseWrite()
 		}
