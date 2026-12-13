@@ -194,7 +194,7 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final nodes = _state.nodes;
+    final nodes = _sortedNodes(_state.nodes);
     return SettingsCard(
       children: [
         SwitchTile(
@@ -257,6 +257,14 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
           value: '${_state.scenes.length}',
           enabled: widget.editable && !_busy,
           onTap: widget.editable && !_busy ? _openScenes : null,
+        ),
+        SettingsTile(
+          title: tr('流量统计'),
+          subtitle:
+              '${tr('节点')} ↑${_trafficText(_state.proxyUp)} ↓${_trafficText(_state.proxyDown)}'
+              ' · ${tr('直连')} ↑${_trafficText(_state.directUp)} ↓${_trafficText(_state.directDown)}',
+          value: _trafficText(_state.proxyTotal + _state.directTotal),
+          onTap: _showTraffic,
         ),
         if (nodes.isNotEmpty)
           SettingsTile(
@@ -384,8 +392,80 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
 
   String _delayText(ProxyAgentNode node) {
     if (!node.supported) return node.unsupported;
-    if (node.delay <= 0) return tr('未测');
-    return '${node.delay} ms';
+    if (node.delay > 0) return '${node.delay} ms';
+    if (node.nodeError.isNotEmpty) return node.nodeError;
+    return tr('未测');
+  }
+
+  /// 测速过的可用节点排前面，失败的沉底，未测的居中。
+  List<ProxyAgentNode> _sortedNodes(List<ProxyAgentNode> nodes) {
+    final list = [...nodes];
+    int rank(ProxyAgentNode node) {
+      if (!node.supported) return 3;
+      if (node.delay > 0) return 0;
+      if (node.nodeError.isNotEmpty) return 2;
+      return 1;
+    }
+
+    list.sort((a, b) {
+      final byRank = rank(a).compareTo(rank(b));
+      if (byRank != 0) return byRank;
+      return a.delay.compareTo(b.delay);
+    });
+    return list;
+  }
+
+  // 流量明细：节点合计 / 直连合计 / 各节点排行，可一键清零。
+  Future<void> _showTraffic() async {
+    final state = _state;
+    final nodes = [...state.nodes]
+      ..sort((a, b) => b.trafficTotal.compareTo(a.trafficTotal));
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(tr('流量统计')),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${tr('走节点')}：↑${_trafficText(state.proxyUp)} ↓${_trafficText(state.proxyDown)}'
+                '（${_trafficText(state.proxyTotal)}）',
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '${tr('直连（本机网络）')}：↑${_trafficText(state.directUp)} ↓${_trafficText(state.directDown)}'
+                '（${_trafficText(state.directTotal)}）',
+              ),
+              const SizedBox(height: 12),
+              for (final node in nodes)
+                if (node.trafficTotal > 0)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      '${node.name} · ${_trafficText(node.trafficTotal)}',
+                      style: Theme.of(dialogContext).textTheme.bodySmall,
+                    ),
+                  ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.of(dialogContext).pop();
+              _run((repository) => repository.proxyAgentTrafficReset());
+            },
+            child: Text(tr('清零')),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(tr('关闭')),
+          ),
+        ],
+      ),
+    );
   }
 
   String _formatTime(int seconds) {
