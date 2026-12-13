@@ -11,6 +11,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'app_device.dart';
 import 'app_language.dart';
+import 'app_proxy_http.dart';
 import 'app_permissions.dart';
 import 'boss_key.dart';
 import 'crash_reporter.dart';
@@ -36,6 +37,8 @@ import 'windows_data_migration.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // 界面层的 HttpClient 也要走内置代理，否则开了节点站源还是直连。
+  installAppProxyOverrides();
   MediaProxy.start();
   CrashReporter.install();
   PaintingBinding.instance.imageCache.maximumSizeBytes = 128 << 20;
@@ -171,6 +174,7 @@ class _AppBootstrapState extends State<AppBootstrap>
       }
       if (Platform.isAndroid || Platform.isIOS) {
         unawaited(repository.resetNetwork().catchError((Object _) {}));
+        unawaited(bootstrapAppProxy(repository.proxyAgentStatus));
       }
     }
     if (!Platform.isIOS) return;
@@ -250,6 +254,7 @@ class _AppBootstrapState extends State<AppBootstrap>
         store = local;
         repository.access = local;
       });
+      unawaited(bootstrapAppProxy(repository.proxyAgentStatus));
       // 首次启动把通知/存储权限一次申请齐；没给的之后去系统设置开。
       WidgetsBinding.instance.addPostFrameCallback((_) {
         unawaited(
