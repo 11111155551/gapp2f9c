@@ -350,6 +350,27 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 		}
 		lastErr = dialErr
 	}
+	if lastErr != nil {
+		agent.mu.Lock()
+		agent.note("节点连接失败：" + PublicError(lastErr).Error())
+		agent.mu.Unlock()
+		if engine := agent.engine; engine != nil && engine.downloader != nil {
+			engine.downloader.recordDiagnostic(diagnosticEvent{
+				Level:   "error",
+				Event:   "proxy.dial",
+				Message: target + "：" + PublicError(lastErr).Error(),
+			})
+		}
+		// 节点全不通时退回直连：国内能直连的站照常可用，
+		// 不至于开了代理整个 App 都转圈。
+		dialer := &net.Dialer{Timeout: 6 * time.Second, KeepAlive: 30 * time.Second}
+		if conn, directErr := dialer.Dial("tcp", target); directErr == nil {
+			return &proxyTrafficConn{
+				Conn:    conn,
+				counter: agent.trafficCounter(proxyDirectTrafficKey),
+			}, nil
+		}
+	}
 	return nil, lastErr
 }
 
