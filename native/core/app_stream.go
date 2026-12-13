@@ -384,7 +384,7 @@ func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStr
 			return prefix + id
 		}
 		if strings.HasPrefix(text, "#EXT-X-KEY:") {
-			if data, iv := stream.nativeKeyMaterial(session, line); len(data) == 16 {
+			if data, iv := stream.nativeKeyMaterial(session, base, line); len(data) == 16 {
 				activeKey = data
 				activeIV = iv
 				continue
@@ -645,16 +645,27 @@ func nativeKeyIV(line string) []byte {
 	return data
 }
 
-func (stream *nativeStreamServer) nativeKeyMaterial(session *nativeStreamSession, line string) ([]byte, []byte) {
+func (stream *nativeStreamServer) nativeKeyMaterial(session *nativeStreamSession, base, line string) ([]byte, []byte) {
 	match := nativePlaylistURI.FindStringSubmatch(line)
 	if len(match) < 2 {
 		return nil, nil
 	}
 	address := strings.TrimSpace(match[1])
 	if !IsProviderHTTPMediaURL(address) {
+		reference, refErr := url.Parse(address)
+		parsedBase, baseErr := url.Parse(base)
+		if refErr != nil || baseErr != nil {
+			return nil, nil
+		}
+		address = parsedBase.ResolveReference(reference).String()
+	}
+	if !IsProviderHTTPMediaURL(address) {
 		return nil, nil
 	}
 	iv := nativeKeyIV(line)
+	if stream.downloader == nil || stream.downloader.client == nil {
+		return nil, nil
+	}
 	session.mu.Lock()
 	cached := session.keyCache[address]
 	session.mu.Unlock()
