@@ -4,8 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -51,6 +54,8 @@ type nativeStreamAsset struct {
 	rewritten     string
 	rewrittenAds  bool
 	rewrittenDone bool
+	keyData       []byte
+	ivData        []byte
 }
 
 type nativeStreamSession struct {
@@ -71,6 +76,7 @@ type nativeStreamSession struct {
 	cenc            *cencLayout
 	cencPrefix      []byte
 	cencPrefixTotal int64
+	keyCache        map[string][]byte
 }
 
 type nativeStreamServer struct {
@@ -218,7 +224,7 @@ func recordStreamListener(d *Downloader, event string, port int, err error) {
 }
 
 func (stream *nativeStreamServer) nativeOpen(source string, media ProviderMedia) (string, string) {
-	tokenBytes := make([]byte, 24)
+	tokenBytes := make([]byte, 8)
 	if _, err := rand.Read(tokenBytes); err != nil {
 		panic(err)
 	}
@@ -299,7 +305,7 @@ func nativeAssetID(address, parsedPath, contentType string) string {
 	case "video/mp4":
 		extension = ".mp4"
 	}
-	return hex.EncodeToString(digest[:12]) + extension
+	return hex.EncodeToString(digest[:6]) + extension
 }
 
 func (stream *nativeStreamServer) nativeAsset(token string, session *nativeStreamSession, asset nativeStreamAsset) string {
@@ -324,6 +330,8 @@ func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStr
 		asset nativeStreamAsset
 	}
 	staged := make([]stagedAsset, 0, len(lines)/2)
+	var activeKey, activeIV []byte
+	sequence := 0
 	prefix := session.origin + "/" + token + "/"
 	nextPlaylist := false
 	for _, line := range lines {
@@ -354,6 +362,19 @@ func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStr
 				kind = "map"
 			}
 			asset := nativeStreamAsset{kind: kind, address: address, contentType: contentType}
+			if kind == "segment" && len(activeKey) == 16 {
+				asset.keyData = activeKey
+				iv := make([]byte, 16)
+				if len(activeIV) == 16 {
+					copy(iv, activeIV)
+				} else {
+					binary.BigEndian.PutUint32(iv[12:], uint32(sequence))
+				}
+				asset.ivData = iv
+			}
+			if kind == "segment" {
+				sequence++
+			}
 			if key && len(session.key) == 16 {
 				asset.data = append([]byte{}, session.key...)
 				asset.contentType = "application/octet-stream"
@@ -361,6 +382,14 @@ func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStr
 			id := nativeAssetID(asset.address, resolved.Path, asset.contentType)
 			staged = append(staged, stagedAsset{id: id, asset: asset})
 			return prefix + id
+		}
+		if strings.HasPrefix(text, "#EXT-X-KEY:") {
+			if data, iv := stream.nativeKeyMaterial(session, line); len(data) == 16 {
+				activeKey = data
+				activeIV = iv
+				continue
+			}
+			// 密钥取不到就保留原行，交回播放器自行处理
 		}
 		if text != "" && !strings.HasPrefix(text, "#") {
 			contentType := ""
@@ -505,6 +534,10 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 		}
 		return
 	}
+	if asset.kind == "segment" && len(asset.keyData) == 16 {
+		stream.nativeServeEncrypted(ctx, writer, request, session, asset)
+		return
+	}
 	upstream, err := http.NewRequestWithContext(ctx, request.Method, asset.address, nil)
 	if err != nil {
 		http.Error(writer, "媒体地址无效", http.StatusBadGateway)
@@ -600,4 +633,114 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 		defer putStreamCopyBuffer(buf)
 		_, _ = io.CopyBuffer(streamWriterOnly{writer}, streamReaderOnly{reader}, buf[:])
 	}
+}
+
+var nativeKeyIVPattern = regexp.MustCompile(`(?i)IV=0x([0-9a-f]{32})`)
+
+func nativeKeyIV(line string) []byte {
+	match := nativeKeyIVPattern.FindStringSubmatch(line)
+	if len(match) < 2 {
+		return nil
+	}
+	data, err := hex.DecodeString(match[1])
+	if err != nil || len(data) != 16 {
+		return nil
+	}
+	return data
+}
+
+func (stream *nativeStreamServer) nativeKeyMaterial(session *nativeStreamSession, line string) ([]byte, []byte) {
+	match := nativePlaylistURI.FindStringSubmatch(line)
+	if len(match) < 2 {
+		return nil, nil
+	}
+	address := strings.TrimSpace(match[1])
+	if !IsProviderHTTPMediaURL(address) {
+		return nil, nil
+	}
+	iv := nativeKeyIV(line)
+	session.mu.Lock()
+	cached := session.keyCache[address]
+	session.mu.Unlock()
+	if len(cached) == 16 {
+		return cached, iv
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return nil, nil
+	}
+	request.Header.Set("User-Agent", UserAgent)
+	if session.referer != "" {
+		request.Header.Set("Referer", session.referer)
+	}
+	response, err := stream.nativeRequest(request)
+	if err != nil {
+		return nil, nil
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, nil
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, 4096))
+	if err != nil || len(data) != 16 {
+		return nil, nil
+	}
+	session.mu.Lock()
+	if session.keyCache == nil {
+		session.keyCache = map[string][]byte{}
+	}
+	session.keyCache[address] = data
+	session.mu.Unlock()
+	return data, iv
+}
+
+func nativeDecryptHLS(data, key, iv []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	plain := make([]byte, len(data))
+	vector := make([]byte, aes.BlockSize)
+	if len(iv) == aes.BlockSize {
+		copy(vector, iv)
+	}
+	cipher.NewCBCDecrypter(block, vector).CryptBlocks(plain, data)
+	if size := int(plain[len(plain)-1]); size > 0 && size <= aes.BlockSize && size <= len(plain) {
+		plain = plain[:len(plain)-size]
+	}
+	return plain, nil
+}
+
+func (stream *nativeStreamServer) nativeServeEncrypted(ctx context.Context, writer http.ResponseWriter, request *http.Request, session *nativeStreamSession, asset nativeStreamAsset) {
+	upstream, err := http.NewRequestWithContext(ctx, http.MethodGet, asset.address, nil)
+	if err != nil {
+		http.Error(writer, "媒体地址无效", http.StatusBadGateway)
+		return
+	}
+	upstream.Header.Set("User-Agent", UserAgent)
+	upstream.Header.Set("Referer", session.referer)
+	response, err := stream.nativeRequest(upstream)
+	if err != nil {
+		http.Error(writer, "读取媒体失败，请重试", http.StatusBadGateway)
+		return
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		http.Error(writer, "读取媒体失败，请重试", http.StatusBadGateway)
+		return
+	}
+	ciphertext, err := io.ReadAll(io.LimitReader(response.Body, 64<<20))
+	if err != nil || len(ciphertext) == 0 || len(ciphertext)%aes.BlockSize != 0 {
+		http.Error(writer, "分片数据不完整", http.StatusBadGateway)
+		return
+	}
+	plain, err := nativeDecryptHLS(ciphertext, asset.keyData, asset.ivData)
+	if err != nil {
+		http.Error(writer, "分片解密失败", http.StatusBadGateway)
+		return
+	}
+	writer.Header().Set("Content-Type", "video/mp2t")
+	http.ServeContent(writer, request, "segment.ts", time.Time{}, bytes.NewReader(plain))
 }
