@@ -7,7 +7,7 @@ import 'package:path/path.dart' as path;
 
 class DiaryService {
   static final List<String> _entries = <String>[];
-  static const int maxEntries = 500;
+  static const int maxEntries = 2000;
   static String? nativeLogPath;
   static String _nativeText = '';
   static int _clears = 0;
@@ -73,10 +73,51 @@ class DiaryService {
     add(message);
   }
 
-  static List<String> get entries => List<String>.unmodifiable([
-    ..._entries,
-    if (_nativeText.isNotEmpty) ..._nativeText.split('\n'),
-  ]);
+  /// Dart 记录与原生事件按时间合成一条流（原来是两段直接拼，
+  /// 前后顺序是乱的），时间戳只到时分秒，跨午夜按「更晚即前天」修正。
+  static List<String> get entries {
+    final merged = <({DateTime at, int order, String line})>[];
+    var order = 0;
+    void push(String line) {
+      if (line.trim().isEmpty) return;
+      merged.add((at: _stamp(line) ?? DateTime.now(), order: order++, line: line));
+    }
+
+    for (final line in _entries) {
+      push(line);
+    }
+    if (_nativeText.isNotEmpty) {
+      for (final line in _nativeText.split('\n')) {
+        push(line);
+      }
+    }
+    merged.sort((a, b) {
+      final byTime = a.at.compareTo(b.at);
+      return byTime != 0 ? byTime : a.order.compareTo(b.order);
+    });
+    return List<String>.unmodifiable(merged.map((item) => item.line));
+  }
+
+  static final RegExp _stampPattern = RegExp(r'^\[(\d{1,2}):(\d{2}):(\d{2})\.(\d)\d*\]');
+
+  static DateTime? _stamp(String line) {
+    final match = _stampPattern.firstMatch(line);
+    if (match == null) return null;
+    final now = DateTime.now();
+    final at = DateTime(
+      now.year,
+      now.month,
+      now.day,
+      int.parse(match.group(1)!),
+      int.parse(match.group(2)!),
+      int.parse(match.group(3)!),
+      int.parse(match.group(4)!) * 100,
+    );
+    // 日记里没有日期，只认时分秒：比现在晚的就是昨天写的。
+    return at.isAfter(now.add(const Duration(minutes: 1)))
+        ? at.subtract(const Duration(days: 1))
+        : at;
+  }
 
   static Future<void> clear() async {
     _entries.clear();
@@ -162,13 +203,28 @@ class DiaryService {
         for (final line in text.split('\n').skip(start > 0 ? 1 : 0)) {
           try {
             final event = jsonDecode(line) as Map<String, dynamic>;
-            final name = event['event'] as String? ?? '';
-            if (name.startsWith('stream.')) {
-              lines.add(_nativeLine(event, name.substring('stream.'.length)));
-            } else if (name == 'video.decoder') {
-              final time = DateTime.parse(event['time'] as String).toLocal();
-              lines.add('[${_clock(time)}] [Video] ${event['message']}');
+            final eventName = event['event'] as String? ?? '';
+            if (eventName.isEmpty) continue;
+            if (eventName.startsWith('stream.')) {
+              lines.add(_nativeLine(event, eventName.substring('stream.'.length)));
+              continue;
             }
+            // 除播放流之外的事件也全部带上：以前只挑两类，
+            // 播放器/下载/代理的报错全被丢掉了。
+            final time = DateTime.tryParse(event['time'] as String? ?? '');
+            final parts = <String>[
+              '[${time == null ? "--:--:--.0" : _clock(time.toLocal())}]',
+              '[$eventName]',
+              if ((event['level'] as String? ?? '').isNotEmpty)
+                '${event['level']}',
+              if ((event['source'] as String? ?? '').isNotEmpty)
+                '@${event['source']}',
+              if ((event['host'] as String? ?? '').isNotEmpty)
+                '${event['host']}',
+              if (event['httpStatus'] != null) 'HTTP ${event['httpStatus']}',
+              '${event['message'] ?? ''}',
+            ].where((part) => part.isNotEmpty).toList();
+            lines.add(parts.join(' '));
           } catch (_) {}
         }
       } on FileSystemException {
@@ -179,7 +235,7 @@ class DiaryService {
     }
     if (clears != _clears) return;
     _nativeText = lines
-        .skip(lines.length > 500 ? lines.length - 500 : 0)
+        .skip(lines.length > 1200 ? lines.length - 1200 : 0)
         .join('\n');
   }
 
