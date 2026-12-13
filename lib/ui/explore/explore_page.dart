@@ -16,6 +16,7 @@ import '../ranking/ranking_page.dart';
 import '../swipe/swipe_feed_page.dart';
 import '../theme/motion.dart';
 import '../detail/detail_page.dart';
+import '../settings/login_verify_view.dart';
 import '../mine/vod_config_page.dart';
 import '../widgets/bar_button.dart';
 import '../widgets/category_tabs.dart';
@@ -714,6 +715,7 @@ class ExplorePageState extends State<ExplorePage> {
       );
     }
     if (feed.error.isNotEmpty) {
+      final blocked = _needsBrowserVerify(feed.error);
       return StatusView(
         key: const ValueKey('error'),
         title: tr('暂时无法加载'),
@@ -721,6 +723,13 @@ class ExplorePageState extends State<ExplorePage> {
         icon: Icons.cloud_off_rounded,
         action: tr('重试'),
         onAction: () => feed.reload(force: true),
+        secondaryAction: blocked ? tr('去验证') : null,
+        onSecondaryAction: blocked
+            ? () => openPage<void>(
+                context,
+                (_) => const LoginVerifyView(),
+              )
+            : null,
       );
     }
     return StatusView(
@@ -731,6 +740,15 @@ class ExplorePageState extends State<ExplorePage> {
       action: tr('刷新'),
       onAction: () => feed.reload(force: true),
     );
+  }
+
+  /// 撞 Cloudflare 挑战时给一个直达浏览器验证的入口，光有「重试」等于死路。
+  static bool _needsBrowserVerify(String error) {
+    final text = error.toLowerCase();
+    return text.contains('cloudflare') ||
+        text.contains('人机验证') ||
+        text.contains('cf_challenge') ||
+        text.contains('cf_clearance');
   }
 
   Widget _grid(
