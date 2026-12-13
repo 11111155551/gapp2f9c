@@ -42,6 +42,8 @@ func dialProxyNode(ctx context.Context, node proxyNode, target string) (net.Conn
 		return dialTrojan(ctx, node, target)
 	case "ss":
 		return dialShadowsocks(ctx, node, target)
+	case "hysteria2":
+		return dialHysteria2(ctx, node, target)
 	}
 	return nil, errors.New("不支持的节点类型")
 }
@@ -84,6 +86,8 @@ func proxyDialTCP(ctx context.Context, address string) (net.Conn, error) {
 	return dialer.DialContext(ctx, "tcp", address)
 }
 
+var proxyTLSSessionCache = tls.NewLRUClientSessionCache(64)
+
 func proxyDialTLS(ctx context.Context, node proxyNode) (net.Conn, error) {
 	raw, err := proxyDialTCP(ctx, node.address())
 	if err != nil {
@@ -100,6 +104,9 @@ func proxyDialTLS(ctx context.Context, node proxyNode) (net.Conn, error) {
 		InsecureSkipVerify: true,
 		MinVersion:         tls.VersionTLS12,
 		NextProtos:         []string{"http/1.1"},
+		// 复用 TLS 会话票据：同一节点反复建连能省掉一次往返，
+		// 视频分片这种高频短连接差别很明显。
+		ClientSessionCache: proxyTLSSessionCache,
 	}
 	conn := tls.Client(raw, config)
 	if err := conn.HandshakeContext(ctx); err != nil {
@@ -113,9 +120,12 @@ func proxyDialTLS(ctx context.Context, node proxyNode) (net.Conn, error) {
 func proxyDialTransport(ctx context.Context, node proxyNode) (net.Conn, error) {
 	var base net.Conn
 	var err error
-	if node.Security == "tls" {
+	switch node.Security {
+	case "reality":
+		base, err = proxyDialReality(ctx, node)
+	case "tls":
 		base, err = proxyDialTLS(ctx, node)
-	} else {
+	default:
 		base, err = proxyDialTCP(ctx, node.address())
 	}
 	if err != nil {
