@@ -434,6 +434,9 @@ abstract class AppRepository {
   Future<SourceAccount> sourceAccountLogout(String source) async =>
       const SourceAccount();
 
+  /// 把浏览器里过验证拿到的 Cookie 交给原生内核，模块请求时按域名自动带上。
+  Future<void> setModuleCookies(Map<String, String> cookies) async {}
+
   Future<String> installId() async => '';
   Future<SourceAccount> ensureGuestSourceAccount(String source) async =>
       sourceAccount(source);
@@ -1066,6 +1069,11 @@ class NativeRepository extends AppRepository {
         'command': 'logout',
       }),
     );
+  }
+
+  @override
+  Future<void> setModuleCookies(Map<String, String> cookies) async {
+    await _call({'action': 'moduleCookies', 'account': cookies});
   }
 
   @override
