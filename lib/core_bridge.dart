@@ -226,6 +226,18 @@ abstract class AppRepository {
       throw AppFailure(tr('当前环境不支持 App 内代理'));
   Future<ProxyAgentState> proxyAgentClear() async =>
       throw AppFailure(tr('当前环境不支持 App 内代理'));
+  Future<ProxyAgentState> proxyAgentMode(String mode) async =>
+      throw AppFailure(tr('当前环境不支持 App 内代理'));
+  Future<ProxyAgentState> proxyAgentRules({
+    required List<String> direct,
+    required List<String> proxy,
+  }) async => throw AppFailure(tr('当前环境不支持 App 内代理'));
+  Future<ProxyAgentState> proxyAgentSaveScene(String name) async =>
+      throw AppFailure(tr('当前环境不支持 App 内代理'));
+  Future<ProxyAgentState> proxyAgentApplyScene(String name) async =>
+      throw AppFailure(tr('当前环境不支持 App 内代理'));
+  Future<ProxyAgentState> proxyAgentDeleteScene(String name) async =>
+      throw AppFailure(tr('当前环境不支持 App 内代理'));
   Future<ResourceSettings> saveResourceSettings(
     ResourceSettings settings,
   ) async => throw AppFailure(tr('当前环境不支持资源设置'));
@@ -502,6 +514,32 @@ class NativeRepository extends AppRepository {
   @override
   Future<ProxyAgentState> proxyAgentClear() =>
       _proxyAgent({'command': 'clear'});
+
+  @override
+  Future<ProxyAgentState> proxyAgentMode(String mode) =>
+      _proxyAgent({'command': 'mode', 'source': mode});
+
+  @override
+  Future<ProxyAgentState> proxyAgentRules({
+    required List<String> direct,
+    required List<String> proxy,
+  }) => _proxyAgent({
+    'command': 'rules',
+    'proxyDirect': direct,
+    'proxyProxy': proxy,
+  });
+
+  @override
+  Future<ProxyAgentState> proxyAgentSaveScene(String name) =>
+      _proxyAgent({'command': 'sceneSave', 'proxyScene': name});
+
+  @override
+  Future<ProxyAgentState> proxyAgentApplyScene(String name) =>
+      _proxyAgent({'command': 'sceneApply', 'proxyScene': name});
+
+  @override
+  Future<ProxyAgentState> proxyAgentDeleteScene(String name) =>
+      _proxyAgent({'command': 'sceneDelete', 'proxyScene': name});
 
   @override
   Future<ResourceSettings> resourceSettings() async {
