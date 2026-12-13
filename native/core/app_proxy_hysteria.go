@@ -39,6 +39,20 @@ func proxyHysteriaClient(node proxyNode) (client.Client, error) {
 		entry.lastSeen = time.Now()
 		return entry.client, nil
 	}
+	config, err := proxyHysteriaConfig(node)
+	if err != nil {
+		return nil, err
+	}
+	instance, _, err := client.NewClient(config)
+	if err != nil {
+		return nil, err
+	}
+	proxyHysteriaCache[node.ID] = &proxyHysteriaEntry{client: instance, lastSeen: time.Now()}
+	return instance, nil
+}
+
+// proxyHysteriaConfig 由节点参数生成 Hysteria2 客户端配置。
+func proxyHysteriaConfig(node proxyNode) (*client.Config, error) {
 	serverAddr, err := net.ResolveUDPAddr("udp", node.address())
 	if err != nil {
 		return nil, errors.New("Hysteria2 服务器地址解析失败")
@@ -55,7 +69,7 @@ func proxyHysteriaClient(node proxyNode) (client.Client, error) {
 	if down == 0 {
 		down = 200 * 1000 * 1000 / 8
 	}
-	config := &client.Config{
+	return &client.Config{
 		ServerAddr: serverAddr,
 		Auth:       node.Password,
 		TLSConfig: client.TLSConfig{
@@ -72,13 +86,41 @@ func proxyHysteriaClient(node proxyNode) (client.Client, error) {
 			KeepAlivePeriod:                10 * time.Second,
 		},
 		BandwidthConfig: client.BandwidthConfig{MaxTx: up, MaxRx: down},
-	}
-	instance, _, err := client.NewClient(config)
+	}, nil
+}
+
+// proxyMeasureHysteria 只做 QUIC 握手 + 认证，成功就算可用并返回耗时。
+// QUIC 没有 TCP 建连，握手耗时约等于一个往返，和小火箭的 HY2 延迟同一个量级。
+func proxyMeasureHysteria(node proxyNode) (int, string) {
+	config, err := proxyHysteriaConfig(node)
 	if err != nil {
-		return nil, err
+		return 0, proxyMeasureReason(err)
 	}
-	proxyHysteriaCache[node.ID] = &proxyHysteriaEntry{client: instance, lastSeen: time.Now()}
-	return instance, nil
+	type probed struct {
+		ms  int
+		err error
+	}
+	result := make(chan probed, 1)
+	start := time.Now()
+	go func() {
+		instance, _, dialErr := client.NewClient(config)
+		if dialErr == nil {
+			_ = instance.Close()
+		}
+		result <- probed{ms: int(time.Since(start).Milliseconds()), err: dialErr}
+	}()
+	select {
+	case value := <-result:
+		if value.err != nil {
+			return 0, proxyMeasureReason(value.err)
+		}
+		if value.ms <= 0 {
+			value.ms = 1
+		}
+		return value.ms, ""
+	case <-time.After(proxyMeasureTimeout):
+		return 0, "UDP 无响应（HY2）"
+	}
 }
 
 // proxyHysteriaVerifier 按 pinSHA256 校验证书指纹；没配置就不校验。
