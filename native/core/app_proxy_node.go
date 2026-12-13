@@ -37,6 +37,15 @@ type proxyNode struct {
 	Path        string `json:"path,omitempty"`
 	SNI         string `json:"sni,omitempty"`
 	Flow        string `json:"flow,omitempty"`
+	PublicKey   string `json:"publicKey,omitempty"` // REALITY 服务端公钥（pbk）
+	ShortID     string `json:"shortId,omitempty"`   // REALITY shortId（sid）
+	Fingerprint string `json:"fingerprint,omitempty"`
+	Insecure    bool   `json:"insecure,omitempty"`
+	PinSHA256   string `json:"pinSha256,omitempty"` // Hysteria2 证书指纹
+	Obfs        string `json:"obfs,omitempty"`      // Hysteria2 混淆类型
+	ObfsParam   string `json:"obfsParam,omitempty"`
+	UpMbps      int    `json:"upMbps,omitempty"`
+	DownMbps    int    `json:"downMbps,omitempty"`
 	Unsupported string `json:"unsupported,omitempty"`
 }
 
@@ -139,7 +148,9 @@ func parseProxyURI(uri string) (proxyNode, error) {
 		return parseTrojan(uri)
 	case "ss":
 		return parseShadowsocks(uri)
-	case "vmess", "hysteria2", "hy2", "hysteria", "tuic", "ssr", "socks", "trojan-go", "anytls":
+	case "hysteria2", "hy2":
+		return parseHysteria2(uri)
+	case "vmess", "hysteria", "tuic", "ssr", "socks", "trojan-go", "anytls":
 		return parseRestrained(uri, scheme)
 	default:
 		return proxyNode{}, errors.New("不支持的协议")
@@ -191,6 +202,64 @@ func parseRestrained(uri, scheme string) (proxyNode, error) {
 	return node, nil
 }
 
+// parseHysteria2 解析 hysteria2:// 分享链接。
+// 形如 hysteria2://<auth>@host:port/?insecure=0&sni=...&pinSHA256=...#备注
+func parseHysteria2(uri string) (proxyNode, error) {
+	parsed, err := url.Parse(uri)
+	if err != nil || parsed.Hostname() == "" {
+		return proxyNode{}, errors.New("hysteria2 链接无效")
+	}
+	query := parsed.Query()
+	node := proxyNode{
+		Type:      "hysteria2",
+		Name:      decodeURIComponent(parsed.Fragment),
+		Server:    parsed.Hostname(),
+		Port:      proxyPortOf(parsed),
+		Security:  "tls",
+		SNI:       query.Get("sni"),
+		Insecure:  proxyBoolValue(query.Get("insecure")),
+		PinSHA256: strings.TrimSpace(query.Get("pinSHA256")),
+		Obfs:      strings.ToLower(strings.TrimSpace(query.Get("obfs"))),
+		ObfsParam: query.Get("obfs-password"),
+		UpMbps:    proxyIntString(query.Get("upmbps")),
+		DownMbps:  proxyIntString(query.Get("downmbps")),
+	}
+	if parsed.User != nil {
+		if password, ok := parsed.User.Password(); ok {
+			node.Password = password
+		} else {
+			node.Password = parsed.User.Username()
+		}
+	}
+	// 端口跳跃：mport=35000-39000，取区间里第一个端口。
+	if mport := strings.TrimSpace(query.Get("mport")); mport != "" {
+		if first := strings.Split(strings.Split(mport, ",")[0], "-")[0]; first != "" {
+			if port := proxyIntString(first); port > 0 {
+				node.Port = port
+			}
+		}
+	}
+	if node.Password == "" {
+		return proxyNode{}, errors.New("hysteria2 缺少密码")
+	}
+	if node.Port <= 0 {
+		return proxyNode{}, errors.New("hysteria2 端口无效")
+	}
+	if node.Obfs != "" && node.Obfs != "none" {
+		node.Unsupported = "Hysteria2 混淆暂不支持"
+	}
+	node.ID = proxyNodeID(node)
+	return node, nil
+}
+
+func proxyBoolValue(text string) bool {
+	switch strings.ToLower(strings.TrimSpace(text)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
 func parseVLESS(uri string) (proxyNode, error) {
 	parsed, err := url.Parse(uri)
 	if err != nil || parsed.Hostname() == "" {
@@ -229,13 +298,23 @@ func parseVLESS(uri string) (proxyNode, error) {
 	case node.UUID == "":
 		return proxyNode{}, errors.New("vless 缺少 uuid")
 	case node.Security == "reality":
-		node.Unsupported = "REALITY 暂不支持"
+		// REALITY：只支持 TCP / WS 传输。
+		node.PublicKey = query.Get("pbk")
+		node.ShortID = query.Get("sid")
+		node.Fingerprint = query.Get("fp")
+		node.Insecure = proxyBoolValue(query.Get("insecure"))
+		switch {
+		case node.PublicKey == "":
+			node.Unsupported = "REALITY 缺少公钥"
+		case node.Network != "tcp" && node.Network != "ws":
+			node.Unsupported = strings.ToUpper(node.Network) + " 传输暂不支持"
+		}
 	case node.Security != "none" && node.Security != "tls":
 		node.Unsupported = "加密方式 " + node.Security + " 暂不支持"
 	case node.Network != "tcp" && node.Network != "ws":
 		node.Unsupported = strings.ToUpper(node.Network) + " 传输暂不支持"
 	case node.Flow != "" && node.Network == "tcp":
-		node.Unsupported = "Vision 流控暂不支持"
+		// Vision 是可选项：请求头不声明 flow，服务端按普通 TCP 处理。
 	}
 	node.ID = proxyNodeID(node)
 	return node, nil
