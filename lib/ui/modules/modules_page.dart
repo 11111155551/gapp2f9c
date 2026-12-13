@@ -867,15 +867,21 @@ class _ModulesPageState extends State<ModulesPage>
   /// 一键测网络的结果，按模块 id 存下来，卡片上直接显示延迟。
   Map<String, ModuleProbeResult> _probeResults = const {};
 
+  /// 卡片上的徽标只给结论：健康 / 偏慢 / 需代理 / 连不上。
+  /// 细节（直连多少、代理多少、失败原因）在测速结果弹窗里看。
   String _probeLabel(ModuleProbeResult result) {
-    if (result.directOk && result.directMs > 0) {
-      return tr('直连 {0} ms', ['${result.directMs}']);
-    }
-    if (result.proxyOk && result.proxyMs > 0) {
-      return tr('需代理 {0} ms', ['${result.proxyMs}']);
-    }
-    if (result.directOk || result.proxyOk) return tr('能连上');
-    return tr('连不上');
+    final direct = result.directOk && result.directMs > 0;
+    final viaProxy = result.proxyOk && result.proxyMs > 0;
+    if (!result.directOk && !result.proxyOk) return tr('连不上');
+    if (!direct && viaProxy) return tr('需代理 · {0} ms', ['${result.proxyMs}']);
+    final best = direct && viaProxy
+        ? (result.directMs <= result.proxyMs
+              ? result.directMs
+              : result.proxyMs)
+        : result.directMs;
+    if (best <= 0) return tr('能连上');
+    if (best > 800) return tr('偏慢 · {0} ms', ['$best']);
+    return tr('健康 · {0} ms', ['$best']);
   }
 
   Future<void> _probeAll(List<SourceModule> installed) async {
@@ -891,13 +897,23 @@ class _ModulesPageState extends State<ModulesPage>
     setState(() => _busy = true);
     var proxyVia = 'system';
     String? proxy;
+    // 先看 App 内代理：它开着，测出来的就是「当前节点到这个站」的真实延迟。
     try {
-      final status = await _repository.mihomoStatus();
-      if (status.running) {
-        proxy = '127.0.0.1:${status.mixedPort}';
-        proxyVia = 'mihomo';
+      final agent = await _repository.proxyAgentStatus();
+      if (agent.running && agent.port > 0) {
+        proxy = '127.0.0.1:${agent.port}';
+        proxyVia = 'agent';
       }
     } catch (_) {}
+    if (proxy == null) {
+      try {
+        final status = await _repository.mihomoStatus();
+        if (status.running) {
+          proxy = '127.0.0.1:${status.mixedPort}';
+          proxyVia = 'mihomo';
+        }
+      } catch (_) {}
+    }
     final progress = ValueNotifier<(int, int)>((0, targets.length));
     if (mounted) {
       showDialog<void>(
@@ -973,8 +989,10 @@ class _ModulesPageState extends State<ModulesPage>
       tr('只能直连：{0}', ['${directOnly.length}']),
       tr('必须走代理：{0}', ['${proxyOnly.length}']),
       tr('两条路都不通：{0}', ['${none.length}']),
-      if (proxyVia != 'mihomo')
-        tr('代理列走的是系统当前网络（mihomo 内核没在跑），开着小火箭的结果就是走小火箭。'),
+      if (proxyVia == 'agent')
+        tr('代理列走的是 App 内节点（127.0.0.1 本地端口）。'),
+      if (proxyVia == 'system')
+        tr('代理列走的是系统当前网络（App 内代理没开），开着小火箭的结果就是走小火箭。'),
       '',
       for (final result in results)
         [
