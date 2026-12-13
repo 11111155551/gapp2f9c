@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -626,6 +627,13 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
               onUnlock: _unlock,
               onBlocked: () => widget.onSay(tr('已锁定，点击锁图标解锁')),
             ),
+            // 非全屏（详情页里那块内嵌播放器）也要能左右滑快进快退。
+            // 全屏有自己的手势层，这里只补内嵌这一档。
+            if (!widget.fullscreen &&
+                !locked &&
+                (defaultTargetPlatform == TargetPlatform.iOS ||
+                    defaultTargetPlatform == TargetPlatform.android))
+              Positioned.fill(child: _EmbeddedSwipeSeek(session: _session)),
           ],
         ),
       );
@@ -1833,6 +1841,118 @@ class _PopupEnter extends StatelessWidget {
         ),
       ),
       child: child,
+    );
+  }
+}
+
+/// 内嵌播放器（非全屏）的左右滑动快进：横向拖动才触发，
+/// 点击照常穿透给下层控制条，不会吃掉按钮。
+class _EmbeddedSwipeSeek extends StatefulWidget {
+  const _EmbeddedSwipeSeek({required this.session});
+
+  final PlaybackSession session;
+
+  @override
+  State<_EmbeddedSwipeSeek> createState() => _EmbeddedSwipeSeekState();
+}
+
+class _EmbeddedSwipeSeekState extends State<_EmbeddedSwipeSeek> {
+  int? _from;
+  int _target = 0;
+
+  PlaybackSession get _session => widget.session;
+
+  int get _duration => _session.player.state.duration.inMilliseconds;
+
+  void _start(DragStartDetails _) {
+    if (_session.locked || _duration <= 0) return;
+    final position = _session.player.state.position.inMilliseconds;
+    setState(() {
+      _from = position;
+      _target = position;
+    });
+  }
+
+  void _update(DragUpdateDetails details) {
+    final from = _from;
+    if (from == null) return;
+    final total = _duration;
+    if (total <= 0) return;
+    final width = context.size?.width ?? MediaQuery.sizeOf(context).width;
+    if (width <= 0) return;
+    final span = math.min(total, 120000);
+    setState(() {
+      _target = (_target + details.delta.dx / width * span)
+          .round()
+          .clamp(0, total)
+          .toInt();
+    });
+  }
+
+  void _end(DragEndDetails _) {
+    final from = _from;
+    final target = _target;
+    setState(() => _from = null);
+    if (from == null) return;
+    // 小抖动不算，否则手一抖就跳几秒。
+    if ((target - from).abs() < 600) return;
+    unawaited(_session.seekTo(Duration(milliseconds: target)));
+  }
+
+  String _clock(int milliseconds) {
+    final total = (milliseconds / 1000).round();
+    return '${(total ~/ 60).toString().padLeft(2, '0')}:'
+        '${(total % 60).toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final from = _from;
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onHorizontalDragStart: _start,
+      onHorizontalDragUpdate: _update,
+      onHorizontalDragEnd: _end,
+      onHorizontalDragCancel: () => setState(() => _from = null),
+      child: IgnorePointer(
+        child: from == null
+            ? const SizedBox.expand()
+            : Center(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: .62),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 8,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      spacing: 8,
+                      children: [
+                        Icon(
+                          _target >= from
+                              ? Icons.fast_forward_rounded
+                              : Icons.fast_rewind_rounded,
+                          color: Colors.white,
+                          size: 18,
+                        ),
+                        Text(
+                          _clock(_target),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+      ),
     );
   }
 }

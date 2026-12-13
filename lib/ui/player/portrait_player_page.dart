@@ -96,12 +96,6 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
   double _pinchBase = 1;
   double _zoom = 1;
   bool _snapping = false;
-  // 左右滑动快进快退：只旁听指针，不参与手势竞争，
-  // 所以控制条盖在画面上时也能滑，也不会把按钮点击吃掉。
-  final ValueNotifier<int?> _swipeHint = ValueNotifier<int?>(null);
-  Offset? _swipeOrigin;
-  bool _swipeSeeking = false;
-  int _swipeBase = 0;
 
   PlaybackSession get _session => widget.handle.session;
 
@@ -114,99 +108,12 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     _wake();
   }
 
-  // 单指左右滑动 = 快进快退。走的是页面已有的指针通路（双指缩放用的那条），
-  // 所以不管控制条、弹幕盖不盖着，事件都能收到。
-  void _swipeDrag(Offset position) {
-    final origin = _swipeOrigin;
-    if (origin == null || _holding) return;
-    final delta = position - origin;
-    if (!_swipeSeeking) {
-      if (delta.dx.abs() < 14 || delta.dx.abs() < delta.dy.abs() * 1.1) return;
-      final total = _session.player.state.duration.inMilliseconds;
-      if (total <= 0) return;
-      _swipeSeeking = true;
-      _swipeBase = _session.player.state.position.inMilliseconds;
-    }
-    final total = _session.player.state.duration.inMilliseconds;
-    final width = MediaQuery.sizeOf(context).width;
-    final span = math.min(total, 180000);
-    final target = (_swipeBase + delta.dx / width * span)
-        .round()
-        .clamp(0, total)
-        .toInt();
-    if (_swipeHint.value != target) _swipeHint.value = target;
-  }
-
-  void _swipeCommit() {
-    final seeking = _swipeSeeking;
-    final target = _swipeHint.value;
-    _swipeOrigin = null;
-    _swipeSeeking = false;
-    _swipeHint.value = null;
-    if (seeking && target != null) {
-      unawaited(_session.seekTo(Duration(milliseconds: target)));
-    }
-  }
-
-  String _swipeClock(int milliseconds) {
-    final total = (milliseconds / 1000).round();
-    final minutes = total ~/ 60;
-    final seconds = total % 60;
-    return '${minutes.toString().padLeft(2, '0')}:'
-        '${seconds.toString().padLeft(2, '0')}';
-  }
-
-  Widget _swipeHintLayer() {
-    return IgnorePointer(
-      child: ValueListenableBuilder<int?>(
-        valueListenable: _swipeHint,
-        builder: (context, target, _) {
-          if (target == null) return const SizedBox.shrink();
-          return Center(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: .62),
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 18,
-                  vertical: 10,
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  spacing: 8,
-                  children: [
-                    const Icon(
-                      Icons.fast_forward_rounded,
-                      color: Colors.white,
-                      size: 18,
-                    ),
-                    Text(
-                      _swipeClock(target),
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _session.removeListener(_changed);
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
-    _swipeHint.dispose();
     _hintTimer?.cancel();
     _tapTimer?.cancel();
     _seekTimer?.cancel();
@@ -424,10 +331,6 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
   void _pointerDown(PointerDownEvent event) {
     if (_session.locked) return;
     _pointers[event.pointer] = event.position;
-    if (_pointers.length == 1) {
-      _swipeOrigin = event.position;
-      _swipeSeeking = false;
-    }
     if (_pointers.length != 2) return;
     if (_holding) _pressEnd();
     setState(() {
@@ -440,7 +343,6 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     if (_session.locked) return;
     if (!_pointers.containsKey(event.pointer)) return;
     _pointers[event.pointer] = event.position;
-    if (_pointers.length == 1) _swipeDrag(event.position);
     final from = _pinchFrom;
     if (from == null || _pointers.length != 2) return;
     final (low, high) = _zoomRange;
@@ -452,7 +354,6 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     if (from != null && _pointers.length == 2) _settleZoom();
     _pointers.remove(event.pointer);
     if (_pointers.isEmpty && from != null) setState(() => _pinchFrom = null);
-    if (_pointers.isEmpty) _swipeCommit();
   }
 
   void _settleZoom() {
@@ -634,7 +535,6 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
                     onUnlock: _unlock,
                     onBlocked: () => _say(tr('已锁定，点击锁图标解锁')),
                   ),
-                  _swipeHintLayer(),
                   IgnorePointer(
                     child: AnimatedOpacity(
                       opacity: _sheets > 0 ? 1 : 0,
