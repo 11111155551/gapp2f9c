@@ -78,12 +78,103 @@ func proxyTargetAddr(target string) ([]byte, error) {
 	return buffer, nil
 }
 
-func proxyDialTCP(ctx context.Context, address string) (net.Conn, error) {
+// proxyProbeTiming 测速时由调用方塞进 ctx，拨号成功后把「TCP 建连往返」
+// 单独记下来：延迟数字用这个值（和小火箭的 TCP 测速同口径），
+// 后面 TLS/ws/协议头握手只用来判断节点到底能不能用。
+type proxyProbeTiming struct {
+	tcpRTT int64
+}
+
+type proxyProbeKey struct{}
+
+func proxyProbeFrom(ctx context.Context) *proxyProbeTiming {
+	timing, _ := ctx.Value(proxyProbeKey{}).(*proxyProbeTiming)
+	return timing
+}
+
+func proxyDialNetwork(ctx context.Context, network, address string) (net.Conn, error) {
 	dialer := &net.Dialer{Timeout: proxyDialTimeout, KeepAlive: 30 * time.Second}
 	if deadline, ok := ctx.Deadline(); ok {
 		dialer.Deadline = deadline
 	}
-	return dialer.DialContext(ctx, "tcp", address)
+	return dialer.DialContext(ctx, network, address)
+}
+
+// proxyDialTCP 先把域名解析成 IP 再拨号：延迟数字只算「TCP 建连往返」，
+// 不含 DNS 查询（DNS 每次几百毫秒，是小火箭测速数字偏高的主要原因）。
+// 解析结果缓存 5 分钟，一轮测速 60 个节点不会反复查同一个域名。
+func proxyDialTCP(ctx context.Context, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return proxyDialNetwork(ctx, "tcp4", address)
+	}
+	hosts := proxyResolveHostList(ctx, host)
+	var lastErr error
+	for _, candidate := range hosts {
+		network := "tcp4"
+		if strings.Contains(candidate, ":") {
+			network = "tcp6"
+		}
+		start := time.Now()
+		conn, dialErr := proxyDialNetwork(ctx, network, net.JoinHostPort(candidate, port))
+		if dialErr == nil {
+			if timing := proxyProbeFrom(ctx); timing != nil {
+				rtt := time.Since(start).Milliseconds()
+				if rtt <= 0 {
+					rtt = 1
+				}
+				timing.tcpRTT = rtt
+			}
+			return conn, nil
+		}
+		lastErr = dialErr
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	if lastErr == nil {
+		lastErr = errors.New("no such host")
+	}
+	return nil, lastErr
+}
+
+type proxyResolvedIPs struct {
+	list    []string
+	expires time.Time
+}
+
+var proxyDNSCache sync.Map
+
+// proxyResolveHostList 返回 IPv4 优先的地址列表；解析失败时退回原始域名，
+// 交给系统拨号器再试一次。
+func proxyResolveHostList(ctx context.Context, host string) []string {
+	if ip := net.ParseIP(host); ip != nil {
+		return []string{host}
+	}
+	if cached, ok := proxyDNSCache.Load(host); ok {
+		entry := cached.(proxyResolvedIPs)
+		if time.Now().Before(entry.expires) && len(entry.list) > 0 {
+			return entry.list
+		}
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	addresses, err := net.DefaultResolver.LookupIPAddr(lookupCtx, host)
+	if err != nil || len(addresses) == 0 {
+		return []string{host}
+	}
+	v4 := make([]string, 0, len(addresses))
+	v6 := make([]string, 0, len(addresses))
+	for _, address := range addresses {
+		if address.IP.To4() != nil {
+			v4 = append(v4, address.IP.String())
+		} else {
+			v6 = append(v6, address.IP.String())
+		}
+	}
+	list := append(v4, v6...)
+	proxyDNSCache.Store(host, proxyResolvedIPs{list: list, expires: time.Now().Add(5 * time.Minute)})
+	return list
 }
 
 var proxyTLSSessionCache = tls.NewLRUClientSessionCache(64)
