@@ -29,6 +29,17 @@ var proxyDirectSuffixes = []string{
 	"xiaomi.com", "mi.com", "huawei.com", "honor.com", "oppo.com", "vivo.com",
 	"meituan.com", "dianping.com", "ctrip.com", "12306.cn", "amap.com", "autonavi.com",
 	"kuaishou.com", "xiaohongshu.com", "xhscdn.com", "zhimg.com",
+	// 模块常用的一批国内 CDN / 图床 / 站点：这些首访就直连，
+	// 不用先绕一次隧道再学回来。表里任何一条失效也只是回退节点，
+	// 不会把站点弄挂。
+	"doubanio.com", "toutiao.com", "bytedance.com", "bytecdn.cn",
+	"douyinstatic.com", "douyinpic.com", "douyinvod.com",
+	"ixigua.com", "ixiguavideo.com", "acfun.cn", "aixifan.com",
+	"mgtvimg.com", "hitv.com", "qqvideo.com",
+	"myqcloud.com", "qcloudimg.com", "aliyuncs.com",
+	"qiniucdn.com", "qiniudn.com", "qbox.me", "upyun.com", "sudoimg.com",
+	"jianshu.com", "csdn.net", "cnblogs.com", "gitee.com", "oschina.net",
+	"segmentfault.com", "v2ex.com", "hifini.com",
 }
 
 // proxyForceProxySuffixes 内置「必定走节点」的常见海外站点：这些在国内直连
