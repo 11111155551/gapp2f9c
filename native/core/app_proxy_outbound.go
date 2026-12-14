@@ -12,7 +12,7 @@ import (
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/sha256"
-	"crypto/tls"
+	utls "github.com/bogdanfinn/utls"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -190,7 +190,7 @@ func proxyResolveHostList(ctx context.Context, host string) []string {
 	return list
 }
 
-var proxyTLSSessionCache = tls.NewLRUClientSessionCache(64)
+var proxyTLSSessionCache = utls.NewLRUClientSessionCache(64)
 
 func proxyDialTLS(ctx context.Context, node proxyNode) (net.Conn, error) {
 	raw, err := proxyDialTCP(ctx, node.address())
@@ -201,18 +201,16 @@ func proxyDialTLS(ctx context.Context, node proxyNode) (net.Conn, error) {
 	if serverName == "" {
 		serverName = node.Server
 	}
-	// 机场节点普遍使用自签或与域名不匹配的证书，这里不做校验，
-	// 与主流分享链接客户端（小火箭/Clash）的默认行为一致。
-	config := &tls.Config{
+	// 用 uTLS 按 Chrome 的 ClientHello 发握手：服务端（尤其 Cloudflare）
+	// 认这个指纹，Go 原生的 TLS 指纹会被直接 403 或直接掐断。
+	utlsConfig := &utls.Config{
 		ServerName:         serverName,
 		InsecureSkipVerify: true,
-		MinVersion:         tls.VersionTLS12,
+		MinVersion:         utls.VersionTLS12,
 		NextProtos:         []string{"http/1.1"},
-		// 复用 TLS 会话票据：同一节点反复建连能省掉一次往返，
-		// 视频分片这种高频短连接差别很明显。
 		ClientSessionCache: proxyTLSSessionCache,
 	}
-	conn := tls.Client(raw, config)
+	conn := utls.UClient(raw, utlsConfig, utls.HelloChrome_Auto, false, false, false)
 	if err := conn.HandshakeContext(ctx); err != nil {
 		raw.Close()
 		return nil, err
