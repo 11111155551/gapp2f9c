@@ -32,10 +32,10 @@ import (
 // proxyMaxConcurrentTunnels 同时向节点开多少条隧道。
 // 每个目标请求都要新建一条 TLS/QUIC 隧道，播放拖动、封面并发一多，
 // 机场那边按并发数踢人，表现就是「节点老是掉」；这里排队限流。
-const proxyMaxConcurrentTunnels = 12
+const proxyMaxConcurrentTunnels = 48
 
 // 一次最多几个节点同时拨，先通先用。
-const proxyDialRaceWidth = 3
+const proxyDialRaceWidth = 2
 
 const (
 	proxyAgentDefaultPort = 31600
