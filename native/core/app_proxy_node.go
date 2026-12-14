@@ -115,6 +115,23 @@ func decodeSubscriptionBase64(text string) (string, error) {
 	return "", errors.New("不是 base64")
 }
 
+// proxyInfoOnlyNode 判断这条「节点」其实只是机场的公告/流量信息行。
+func proxyInfoOnlyNode(node proxyNode) bool {
+	if node.Port <= 0 {
+		return true
+	}
+	name := node.Name
+	if name == "" {
+		return false
+	}
+	for _, keyword := range []string{"剩余流量", "到期", "过期", "官网", "套餐", "重置", "恢复", "客服", "公告", "流量"} {
+		if strings.Contains(name, keyword) {
+			return true
+		}
+	}
+	return false
+}
+
 func parseProxyLines(text string) ([]proxyNode, error) {
 	nodes := make([]proxyNode, 0, 64)
 	seen := map[string]bool{}
@@ -125,6 +142,11 @@ func parseProxyLines(text string) ([]proxyNode, error) {
 		}
 		node, err := parseProxyURI(line)
 		if err != nil {
+			continue
+		}
+		// 机场习惯把「剩余流量 / 到期时间 / 官网」做成一条假节点塞在订阅里，
+		// 它指向的地址根本不是可用出入口，混进列表只会让人以为节点坏了。
+		if proxyInfoOnlyNode(node) {
 			continue
 		}
 		if node.ID == "" {
