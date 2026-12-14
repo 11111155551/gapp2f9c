@@ -52,10 +52,12 @@ class _LoginVerifyViewState extends State<LoginVerifyView> {
           .where((module) => module.installed)
           .toList(growable: false);
       final listed = installed.isNotEmpty ? installed : modules;
+      final runtimeVerify = await ModuleAuthStore.verifyNeededSources();
       if (!mounted) return;
       setState(() {
         _store = store;
         _modules = listed;
+        _runtimeVerify = runtimeVerify;
         _loading = false;
       });
       await _refreshAccounts();
@@ -150,6 +152,9 @@ class _LoginVerifyViewState extends State<LoginVerifyView> {
         lower.contains('challenge');
   }
 
+  /// 运行时判定过「需要验证」的模块 id，播放页点了「去验证」都记在这里。
+  List<String> _runtimeVerify = const [];
+
   List<SourceModule> get _verifyModules {
     if (_showAllModules) {
       // 兜底：有些模块的 manifest 什么也没声明，但站点确实要过验证，
@@ -159,12 +164,22 @@ class _LoginVerifyViewState extends State<LoginVerifyView> {
           if (!module.isCatvod && module.hosts.isNotEmpty) module,
       ];
     }
-    return [
+    final matched = [
       for (final module in _modules)
         if (cloudflareVerifySources.contains(module.id) ||
             module.capabilities.any(_needsBrowserVerify))
           module,
     ];
+    // 播放页/详情页亲口说要验证的模块，不管 manifest 有没有声明，都得出现，
+    // 而且排在最前面——否则用户只能自己去「显示全部已装模块」里翻。
+    final known = {for (final module in matched) module.id};
+    final runtime = [
+      for (final id in _runtimeVerify)
+        if (!known.contains(id))
+          for (final module in _modules)
+            if (module.id == id && module.hosts.isNotEmpty) module,
+    ];
+    return [...runtime, ...matched];
   }
 
   String _urlOf(SourceModule module) {
