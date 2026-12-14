@@ -113,6 +113,11 @@ import MediaPlayer
           self.originalBrightness = nil
           result(true)
           return
+        case "systemProxy":
+          // 内核（Go）自己发 TCP，iOS 上不会自动吃系统代理，得把设置喂给它；
+          // 喂不到就全走直连，墙外站点一律 read reset。这个分支是那条投喂线。
+          result(currentSystemProxyInfo())
+          return
         case "volume":
           result(Double(AVAudioSession.sharedInstance().outputVolume))
           return
