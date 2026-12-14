@@ -7,6 +7,15 @@ name: iOS only
 # 这里只留一个 macOS job，抢到机器的概率高得多。
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'runner 机型（arm64 池满时可试 macos-13 的 Intel 池）'
+        type: choice
+        default: macos-latest
+        options:
+          - macos-latest
+          - macos-14
+          - macos-13
 
 permissions:
   contents: read
@@ -30,7 +39,7 @@ env:
 
 jobs:
   ios:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
