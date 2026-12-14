@@ -37,7 +37,7 @@ class BrowserVerifyView extends StatefulWidget {
     super.key,
     required this.title,
     required this.url,
-    this.userAgent = browserVerifyUserAgent,
+    this.userAgent = browserVerifyMobileUserAgent,
   });
 
   final String title;
