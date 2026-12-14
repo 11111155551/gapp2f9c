@@ -391,7 +391,9 @@ jobs:
   ios:
     needs: prepare
     if: needs.prepare.outputs.should_build == 'true' && needs.prepare.outputs.platforms == 'all'
-    runs-on: macos-latest
+    # macos-latest（=macos-15）这个池子经常排满 15 分钟被收回，
+    # 换成 Intel 的 macos-13 池子，通常能立刻拿到机器。
+    runs-on: macos-13
     timeout-minutes: 60
     env:
       PACKAGE_VERSION_SUFFIX: ${{ needs.prepare.outputs.suffix }}
