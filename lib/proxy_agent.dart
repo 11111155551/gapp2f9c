@@ -82,6 +82,7 @@ class ProxyAgentState {
     required this.nodes,
     required this.error,
     required this.logs,
+    this.webPort = 0,
     this.proxyUp = 0,
     this.proxyDown = 0,
     this.directUp = 0,
@@ -105,6 +106,7 @@ class ProxyAgentState {
       nodes = const [],
       error = '',
       logs = const [],
+      webPort = 0,
       proxyUp = 0,
       proxyDown = 0,
       directUp = 0,
@@ -113,6 +115,9 @@ class ProxyAgentState {
   final bool running;
   final bool enabled;
   final int port;
+
+  /// 内嵌浏览器用的 HTTP CONNECT 端口（iOS 17+ 才用得上）。
+  final int webPort;
   final String subscriptionUrl;
   final String subscriptionName;
   final int updatedAt;
@@ -145,6 +150,7 @@ class ProxyAgentState {
         running: json['running'] as bool? ?? false,
         enabled: json['enabled'] as bool? ?? false,
         port: (json['port'] as num?)?.toInt() ?? 0,
+        webPort: (json['webPort'] as num?)?.toInt() ?? 0,
         subscriptionUrl: json['subscriptionUrl'] as String? ?? '',
         subscriptionName: json['subscriptionName'] as String? ?? '',
         updatedAt: (json['updatedAt'] as num?)?.toInt() ?? 0,
