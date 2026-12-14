@@ -67,6 +67,18 @@ const browserVerifyUserAgent =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
     '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
+/// 内嵌验证浏览器用的 UA：真实的 iPhone Safari。
+///
+/// 之前在 WKWebView 里塞的是上面那串 Windows Chrome，身份对不上——引擎、
+/// 字体、WebGL、TLS 全是 iOS Safari 的，UA 却说自己是桌面 Chrome。带
+/// Cloudflare 的站点（MissAV、SupJAV 这类）一眼认出来就不给页面，表现就是
+/// 一直白屏；不带挑战的站点（Jable）才碰巧能进。这里换成和实际引擎一致的
+/// 移动 Safari，挑战页才会正常弹出。
+const browserVerifyMobileUserAgent =
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) '
+    'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 '
+    'Mobile/15E148 Safari/604.1';
+
 /// 单条认证记录：什么时候登录过、什么时候验证过。
 class ModuleAuthRecord {
   const ModuleAuthRecord({this.loginAt, this.verifyAt});
