@@ -21,7 +21,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-only-${{ github.ref }}
+  # group 里带 runner：不同机型的池子互不阻塞，可以同时各排一个
+  group: ios-only-${{ inputs.runner || 'default' }}-${{ github.ref }}
   cancel-in-progress: false
 
 env:
