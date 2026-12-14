@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../app_language.dart';
@@ -285,6 +286,16 @@ class _BrowserVerifyViewState extends State<BrowserVerifyView> {
                       _controller.loadRequest(Uri.parse(_address));
                     },
                     child: Text(tr('重试')),
+                  ),
+                  OutlinedButton(
+                    onPressed: () {
+                      // 内嵌浏览器不走 App 内节点代理，打不开时甩到系统浏览器：
+                      // 用户开着系统级代理的话，那边能过验证，验证完 Cookie 仍是
+                      // 同一个网站域，回来点重试就能读到。
+                      launchUrl(Uri.parse(_address),
+                          mode: LaunchMode.externalApplication);
+                    },
+                    child: Text(tr('用浏览器打开')),
                   ),
                   OutlinedButton(
                     onPressed: () {
