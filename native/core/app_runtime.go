@@ -625,6 +625,19 @@ func nativeDispatch(input nativeInput) (any, error) {
 			sharedModuleCookies.replace(entries)
 		}
 		return sharedModuleCookies.snapshot(), nil
+	case "moduleUserAgents":
+		if input.Clear {
+			sharedModuleUserAgents.replace(nil)
+			return sharedModuleUserAgents.snapshot(), nil
+		}
+		if len(input.Account) > 0 {
+			var entries map[string]string
+			if err := json.Unmarshal(input.Account, &entries); err != nil {
+				return nil, err
+			}
+			sharedModuleUserAgents.replace(entries)
+		}
+		return sharedModuleUserAgents.snapshot(), nil
 	case "rankingBoards":
 		boards := []RankingBoard{}
 		for _, board := range allRankingBoards() {

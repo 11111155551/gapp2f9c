@@ -221,6 +221,11 @@ func (d *Downloader) Fetch(ctx context.Context, input HTTPRequest) (HTTPResponse
 	// 模块自带的 Cookie 优先，缺的键（如 cf_clearance）由这里的 jar 补。
 	if cookie := moduleCookieHeader(input.URL, request.Header.Get("Cookie")); cookie != "" {
 		request.Header.Set("Cookie", cookie)
+		// 这个 Cookie 里很可能有 cf_clearance：它跟 UA 绑死，
+		// 必须用回验证时那套 UA，否则等于没验证。
+		if ua := sharedModuleUserAgents.userAgentFor(input.URL); ua != "" {
+			request.Header.Set("User-Agent", ua)
+		}
 	}
 	if input.Ticket == 0 && d.limiter != nil {
 		release, err := d.limiter.acquire(ctx, request)
