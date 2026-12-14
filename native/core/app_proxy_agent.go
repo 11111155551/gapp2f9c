@@ -816,15 +816,32 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 	agent.settings.Delays = map[string]int{}
 	agent.settings.Errors = map[string]string{}
 	keep := ""
+	fallback := ""
+	visionCount := 0
 	for _, node := range agent.settings.Nodes {
-		if node.supported() {
+		if !node.supported() {
+			continue
+		}
+		if node.Vision {
+			visionCount++
+		}
+		if fallback == "" {
+			fallback = node.ID
+		}
+		if !node.Vision {
 			keep = node.ID
 			break
 		}
 	}
+	if keep == "" {
+		keep = fallback
+	}
 	agent.settings.SelectedID = keep
 	agent.lastError = ""
 	agent.note(fmt.Sprintf("订阅导入成功：%d 个节点（%s）", len(agent.settings.Nodes), proxyNodeSummary(agent.settings.Nodes)))
+	if visionCount > 0 {
+		agent.note(fmt.Sprintf("其中 %d 个是 Vision 节点，本机不支持其流控，连上会断；已优先选用普通节点", visionCount))
+	}
 	agent.saveLocked()
 	if agent.running && keep == "" {
 		agent.stopLocked()
