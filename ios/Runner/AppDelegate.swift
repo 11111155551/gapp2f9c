@@ -3,6 +3,7 @@ import UIKit
 import WebKit
 import DuanjuCore
 import CFNetwork
+import ObjectiveC
 import AVFoundation
 import MediaPlayer
 
@@ -57,6 +58,21 @@ import MediaPlayer
           }
           DispatchQueue.main.async { result(items) }
         }
+      }
+    }
+    // 「登录与验证」用：让内嵌浏览器也走 App 内节点代理。
+    // 内嵌浏览器是系统网络栈，Dart 侧的 HttpOverrides 管不到；iOS 17 起
+    // WKWebsiteDataStore 能挂 HTTP CONNECT 代理，内核在旁边另开了 CONNECT 端口。
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "WebViewProxy") {
+      let channel = FlutterMethodChannel(name: "guoapp/webview_proxy", binaryMessenger: registrar.messenger())
+      channel.setMethodCallHandler { call, result in
+        guard call.method == "setProxy" else {
+          result(FlutterMethodNotImplemented)
+          return
+        }
+        let address = (call.arguments as? [String: Any])?["address"] as? String ?? ""
+        applyWebViewProxy(address)
+        result(nil)
       }
     }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DeviceSettings") {
@@ -243,4 +259,47 @@ final class MediaControls {
     let center = MPNowPlayingInfoCenter.default()
     center.nowPlayingInfo = nil
   }
+}
+
+/// 给 WKWebView 挂 HTTP CONNECT 代理。
+///
+/// 全程走运行时动态调用：不同 SDK 里这几个 proxyConfigurations 相关的符号
+/// 名字不完全一致，写死会在编译期就失败。拿不到方法时直接跳过，页面退回
+/// 系统网络，不会崩。
+func applyWebViewProxy(_ address: String) {
+  let store = WKWebsiteDataStore.default()
+  let setter = NSSelectorFromString("setProxyConfigurations:")
+  guard store.responds(to: setter) else { return }
+  var configurations: [Any] = []
+  if !address.isEmpty {
+    let parts = address.split(separator: ":")
+    let host = parts.isEmpty ? "127.0.0.1" : String(parts[0])
+    let port = parts.count > 1 ? (Int(parts[1]) ?? 31600) : 31600
+    guard let configuration = makeConnectProxyConfiguration(host: host, port: port) else { return }
+    configurations = [configuration]
+  }
+  _ = store.perform(setter, with: configurations)
+}
+
+func makeConnectProxyConfiguration(host: String, port: Int) -> AnyObject? {
+  let endpointNames = ["WKProxyConfigurationEndpoint", "WKProxyConfigurationEndPoint", "WKProxyEndpoint"]
+  var endpoint: AnyObject?
+  for name in endpointNames where endpoint == nil {
+    guard let cls = NSClassFromString(name) else { continue }
+    let selector = NSSelectorFromString("endpointWithHost:port:")
+    guard let method = class_getClassMethod(cls, selector) else { continue }
+    typealias EndpointFn = @convention(c) (AnyClass, Selector, NSString, Int) -> AnyObject?
+    let call = unsafeBitCast(method_getImplementation(method), to: EndpointFn.self)
+    endpoint = call(cls, selector, host as NSString, port)
+  }
+  guard endpoint != nil else { return nil }
+  for name in ["WKProxyConfiguration", "ProxyConfiguration"] {
+    guard let cls = NSClassFromString(name) else { continue }
+    let selector = NSSelectorFromString("proxyConfigurationWithHTTPCONNECTProxy:")
+    guard let method = class_getClassMethod(cls, selector) else { continue }
+    typealias ConfigFn = @convention(c) (AnyClass, Selector, AnyObject) -> AnyObject?
+    let call = unsafeBitCast(method_getImplementation(method), to: ConfigFn.self)
+    if let value = call(cls, selector, endpoint!) { return value }
+  }
+  return nil
 }
