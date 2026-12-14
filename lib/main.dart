@@ -193,9 +193,13 @@ class _AppBootstrapState extends State<AppBootstrap>
   /// zip，不确认不自动安装执行；重装恢复时点一次即可。
   Future<bool> _confirmHotloadRestore(List<SourceModule> modules) async {
     if (!mounted) return false;
+    // 这个 State 在 MaterialApp 之上，自己的 context 里没有 Navigator；
+    // 必须用根导航器的 context，否则 showDialog 直接空指针。
+    final navContext = appNavigatorKey.currentContext;
+    if (navContext == null) return false;
     final names = modules.map((m) => '${m.name} ${m.version}').join('\n');
     final approved = await showDialog<bool>(
-      context: context,
+      context: navContext,
       builder: (context) => AlertDialog(
         title: Text(tr('恢复热加载模块？')),
         content: Text(
