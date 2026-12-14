@@ -1701,6 +1701,16 @@ func proxyMeasureDelay(node proxyNode) (int, string) {
 	if delay > 0 {
 		return delay, ""
 	}
+	// 被对方 RST 有时只是瞬时风控（机场限并发、防探测），
+	// 隔一下再量一次，能捞回一批被误判成红的节点。
+	if strings.Contains(reason, "重置") {
+		time.Sleep(300 * time.Millisecond)
+		if retryDelay, retryReason := proxyMeasureOnce(node); retryDelay > 0 {
+			return retryDelay, ""
+		} else if retryReason != "" {
+			reason = retryReason
+		}
+	}
 	if reason == "" {
 		reason = "无响应"
 	}
