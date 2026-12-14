@@ -152,6 +152,8 @@ type proxyAgent struct {
 
 	// tunnelSlots 限制同时开向节点的隧道数，见 proxyMaxConcurrentTunnels。
 	tunnelSlots chan struct{}
+	// nodeFails 记录各节点「只上行不下行」的连续次数。
+	nodeFails map[string]int
 }
 
 func (engine *nativeEngine) proxyAgent() *proxyAgent {
@@ -301,12 +303,19 @@ func (agent *proxyAgent) trafficOfLocked(nodeID string) (int64, int64) {
 type proxyTrafficConn struct {
 	net.Conn
 	counter *proxyTrafficCounter
+	// 这条连接自己的收发字节：关的时候用来自查「只上行、不下行」的节点。
+	agent  *proxyAgent
+	nodeID string
+	up     atomic.Int64
+	down   atomic.Int64
+	closed sync.Once
 }
 
 func (conn *proxyTrafficConn) Write(buffer []byte) (int, error) {
 	n, err := conn.Conn.Write(buffer)
 	if n > 0 {
 		conn.counter.up.Add(int64(n))
+		conn.up.Add(int64(n))
 	}
 	return n, err
 }
@@ -315,8 +324,25 @@ func (conn *proxyTrafficConn) Read(buffer []byte) (int, error) {
 	n, err := conn.Conn.Read(buffer)
 	if n > 0 {
 		conn.counter.down.Add(int64(n))
+		conn.down.Add(int64(n))
 	}
 	return n, err
+}
+
+// Close 顺带评估这条隧道到底通不通，交给 agent 记账。
+func (conn *proxyTrafficConn) Close() error {
+	conn.closed.Do(func() {
+		if conn.agent == nil || conn.nodeID == "" {
+			return
+		}
+		switch {
+		case conn.down.Load() > 0:
+			conn.agent.noteNodeAlive(conn.nodeID)
+		case conn.up.Load() > 0:
+			conn.agent.noteNodeDead(conn.nodeID)
+		}
+	})
+	return conn.Conn.Close()
 }
 
 func (conn *proxyTrafficConn) CloseWrite() error {
@@ -359,7 +385,12 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 				agent.mu.Unlock()
 			}
 			return &proxyReleaseConn{
-				Conn:    &proxyTrafficConn{Conn: conn, counter: agent.trafficCounter(node.ID)},
+				Conn: &proxyTrafficConn{
+					Conn:    conn,
+					counter: agent.trafficCounter(node.ID),
+					agent:   agent,
+					nodeID:  node.ID,
+				},
 				release: release,
 			}, nil
 		}
@@ -388,6 +419,46 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 		}
 	}
 	return nil, lastErr
+}
+
+// noteNodeDead 记一次「只上行、不下行」：连续三次就把这个节点的
+// 延迟清掉，让它退出候选队首，别一直卡在死节点上。
+func (agent *proxyAgent) noteNodeDead(id string) {
+	agent.mu.Lock()
+	defer agent.mu.Unlock()
+	if agent.nodeFails == nil {
+		agent.nodeFails = map[string]int{}
+	}
+	agent.nodeFails[id]++
+	if agent.nodeFails[id] < 3 {
+		return
+	}
+	agent.nodeFails[id] = 0
+	if agent.settings.Delays == nil {
+		agent.settings.Delays = map[string]int{}
+	}
+	if agent.settings.Delays[id] <= 0 {
+		return
+	}
+	agent.settings.Delays[id] = 0
+	name := ""
+	for _, node := range agent.settings.Nodes {
+		if node.ID == id {
+			name = node.displayName()
+			break
+		}
+	}
+	agent.note(name + " 连着三次不回数据，先跳过它")
+	agent.saveLocked()
+}
+
+// noteNodeAlive 这条隧道有下行，说明节点是通的，把失败计数清零。
+func (agent *proxyAgent) noteNodeAlive(id string) {
+	agent.mu.Lock()
+	if agent.nodeFails != nil && agent.nodeFails[id] != 0 {
+		agent.nodeFails[id] = 0
+	}
+	agent.mu.Unlock()
 }
 
 // acquireTunnel 占用一个隧道名额，最多等 8 秒；拿不到返回 nil。
