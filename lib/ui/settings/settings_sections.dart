@@ -10,6 +10,7 @@ import '../../app_language.dart';
 import '../../app_update.dart';
 import '../../core_bridge.dart';
 import '../../crash_reporter.dart';
+import '../../webview_proxy.dart';
 import '../../download_preferences.dart';
 import '../../follow_notifications.dart';
 import '../../boss_key.dart';
@@ -1213,9 +1214,17 @@ class SettingsSection extends StatelessWidget {
     BuildContext context,
     ResourceSettings settings,
   ) async {
+    // 地址框默认填系统代理：手机里装了代理工具的话，填这个就能让 App
+    // 所有请求跟它走系统代理，不用自己翻端口号。
+    var initial = settings.proxyUrl;
+    if (initial.isEmpty) {
+      final systemProxy = await readSystemProxy();
+      initial = systemProxyUpstream(systemProxy) ?? '';
+    }
+    if (!context.mounted) return;
     final address = await showDialog<String>(
       context: context,
-      builder: (_) => _ProxyDialog(initial: settings.proxyUrl),
+      builder: (_) => _ProxyDialog(initial: initial),
     );
     if (address == null || !context.mounted) return;
     await _saveResource(
