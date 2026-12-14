@@ -167,3 +167,62 @@ func headerCookie(header map[string]string) (string, string) {
 	}
 	return "", ""
 }
+
+// ---- 验证时用的 UA ----
+//
+// Cloudflare 的 cf_clearance 是跟「UA + IP」绑定的：内嵌浏览器过关时用的是
+// 一套 UA，模块的 host.fetch 再用另一套 UA 发请求，这个 cookie 直接作废，
+// 表现出来就是「验证页明明写着已验证，视频那里还是让我去验证」。
+// 这里按域名记住验证时的 UA，请求带 jar 的 Cookie 时一并把 UA 对齐。
+
+type moduleUserAgentJar struct {
+	mu      sync.RWMutex
+	entries map[string]string
+}
+
+var sharedModuleUserAgents = &moduleUserAgentJar{entries: map[string]string{}}
+
+func (jar *moduleUserAgentJar) replace(entries map[string]string) {
+	next := make(map[string]string, len(entries))
+	for host, ua := range entries {
+		key := cookieHost(host)
+		value := strings.TrimSpace(ua)
+		if key == "" || value == "" {
+			continue
+		}
+		next[key] = value
+	}
+	jar.mu.Lock()
+	jar.entries = next
+	jar.mu.Unlock()
+}
+
+func (jar *moduleUserAgentJar) snapshot() map[string]string {
+	jar.mu.RLock()
+	defer jar.mu.RUnlock()
+	out := make(map[string]string, len(jar.entries))
+	for key, value := range jar.entries {
+		out[key] = value
+	}
+	return out
+}
+
+// userAgentFor 与 cookiesFor 同规则：先精确，再逐级去掉前面的标签。
+func (jar *moduleUserAgentJar) userAgentFor(rawURL string) string {
+	host := cookieHost(rawURL)
+	if host == "" {
+		return ""
+	}
+	jar.mu.RLock()
+	defer jar.mu.RUnlock()
+	for {
+		if ua, found := jar.entries[host]; found && ua != "" {
+			return ua
+		}
+		index := strings.Index(host, ".")
+		if index < 0 {
+			return ""
+		}
+		host = host[index+1:]
+	}
+}
