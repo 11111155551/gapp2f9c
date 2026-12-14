@@ -61,6 +61,9 @@ class _BrowserVerifyViewState extends State<BrowserVerifyView> {
   String _errorText = '';
   // 系统代理（小火箭之类）的地址；内嵌浏览器走系统网络时，这就是它唯一的出口。
   String _systemProxy = '';
+  // 页面加载完成后的实况：标题、正文字数、最终地址。
+  // 白屏时只有它能说明到底是「页面空着」还是「被跳到了验证页」。
+  String _pageProbe = '';
 
   @override
   void initState() {
@@ -95,6 +98,7 @@ class _BrowserVerifyViewState extends State<BrowserVerifyView> {
                 _address = url;
               });
             }
+            _probePage(url);
           },
           onWebResourceError: (error) {
             if (!mounted) return;
@@ -118,6 +122,43 @@ class _BrowserVerifyViewState extends State<BrowserVerifyView> {
         ),
       )
       ..loadRequest(Uri.parse(widget.url));
+  }
+
+  /// 页面加载完后回读一次实际内容，白屏才有据可查。
+  Future<void> _probePage(String url) async {
+    try {
+      final raw = await _controller.runJavaScript(
+        'JSON.stringify({t: document.title || "",'
+        'n: (document.body ? document.body.innerText.length : 0),'
+        'x: (document.body ? document.body.innerText.replace(/\\s+/g, " ").slice(0, 50) : "")})',
+      );
+      final text = '$raw';
+      if (text.isEmpty || text == 'null') return;
+      // runJavaScript 在部分版本会把结果再套一层 JSON 字符串。
+      final decoded = jsonDecode(
+        text.startsWith('"') ? jsonDecode(text) as String : text,
+      );
+      if (decoded is! Map) return;
+      final title = '${decoded['t'] ?? ''}';
+      final count = int.tryParse('${decoded['n'] ?? 0}') ?? 0;
+      final sample = '${decoded['x'] ?? ''}';
+      if (!mounted) return;
+      setState(() {
+        _pageProbe = count <= 0
+            ? tr('页面：空白（一个字都没有）')
+            : tr('页面：{0} · {1} 字{2}', [
+                title.isEmpty ? '无标题' : title,
+                '$count',
+                sample.isEmpty ? '' : ' · $sample',
+              ]);
+      });
+      DiaryService.addThrottled(
+        'verify-probe-$url',
+        '[Verify] 页面实况 $url 标题=$title 字数=$count 片段=$sample',
+      );
+    } catch (_) {
+      // 读不到就当没有，不影响用户操作。
+    }
   }
 
   /// 读取整站 Cookie：先问原生（WKHTTPCookieStore，含 httpOnly），
@@ -255,6 +296,18 @@ class _BrowserVerifyViewState extends State<BrowserVerifyView> {
                         : colors.primary,
                   ),
                 ),
+                if (_pageProbe.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    _pageProbe,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
