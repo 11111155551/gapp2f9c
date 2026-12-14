@@ -7,6 +7,7 @@ import 'core_bridge.dart';
 import 'diary_service.dart';
 import 'local_store.dart';
 import 'source_modules.dart';
+import 'ui/modules/module_bundle.dart';
 import 'ui/modules/module_install.dart';
 
 /// 个人仓库里的模块整包清单（modules-latest.json）。
@@ -43,6 +44,7 @@ class ModuleBundleManifest {
       entries[id] = ModuleBundleEntry(
         name: '${value['name'] ?? id}',
         version: '${value['version'] ?? ''}',
+        file: '${value['file'] ?? ''}',
       );
     }
     if (entries.isEmpty) return null;
@@ -51,9 +53,23 @@ class ModuleBundleManifest {
 }
 
 class ModuleBundleEntry {
-  const ModuleBundleEntry({required this.name, required this.version});
+  const ModuleBundleEntry({
+    required this.name,
+    required this.version,
+    required this.file,
+  });
   final String name;
   final String version;
+
+  /// 整包里的文件名（modules/ 下面那个 zip 的名字）。
+  final String file;
+}
+
+/// 一次比对的结论：报给界面的数字 + 真正要装的文件名。
+class _ModuleBundlePlan {
+  const _ModuleBundlePlan(this.report, this.files);
+  final ModuleBundleReport report;
+  final Set<String> files;
 }
 
 /// 一次同步的结果，直接喂给界面提示。
@@ -142,10 +158,11 @@ abstract final class ModuleBundleUpdate {
     _running = true;
     try {
       final manifest = await _loadManifest();
-      final report = await _compare(repository, manifest);
+      final plan = await _plan(repository, manifest);
+      final report = plan.report;
       lastReport = report;
       if (report.pending == 0) return report;
-      final installed = await _install(repository, store, manifest);
+      final installed = await _install(repository, store, manifest, plan.files);
       final done = ModuleBundleReport(
         total: report.total,
         newModules: report.newModules,
@@ -198,7 +215,7 @@ abstract final class ModuleBundleUpdate {
     throw AppFailure(tr('模块仓库连不上：{0}', ['$last']));
   }
 
-  static Future<ModuleBundleReport> _compare(
+  static Future<_ModuleBundlePlan> _plan(
     AppRepository repository,
     ModuleBundleManifest manifest,
   ) async {
@@ -214,20 +231,27 @@ abstract final class ModuleBundleUpdate {
     };
     var fresh = 0;
     var stale = 0;
+    final files = <String>{};
     for (final entry in manifest.entries.entries) {
       final current = versions[entry.key];
+      final newer = current == null || _compareVersion(entry.value.version, current) > 0;
+      if (!newer) continue;
       if (current == null) {
         fresh += 1;
-        continue;
+      } else {
+        stale += 1;
       }
-      if (_compareVersion(entry.value.version, current) > 0) stale += 1;
+      if (entry.value.file.isNotEmpty) files.add(entry.value.file);
     }
-    return ModuleBundleReport(
-      total: manifest.entries.length,
-      newModules: fresh,
-      updated: stale,
-      installed: 0,
-      skipped: 0,
+    return _ModuleBundlePlan(
+      ModuleBundleReport(
+        total: manifest.entries.length,
+        newModules: fresh,
+        updated: stale,
+        installed: 0,
+        skipped: 0,
+      ),
+      files,
     );
   }
 
@@ -235,6 +259,7 @@ abstract final class ModuleBundleUpdate {
     AppRepository repository,
     LocalStore store,
     ModuleBundleManifest manifest,
+    Set<String> files,
   ) async {
     Object? last;
     for (final host in _hosts) {
@@ -244,6 +269,26 @@ abstract final class ModuleBundleUpdate {
       } catch (error) {
         last = error;
         continue;
+      }
+      // 只装清单里真正更新的那几个：整包全装会把别人更新到更高版本的
+      // 同名模块盖回旧版，等于偷偷降级。
+      final items = parseModuleBundle(bytes);
+      if (items != null && files.isNotEmpty) {
+        var done = 0;
+        for (final item in items) {
+          if (!files.contains(item.name)) continue;
+          try {
+            done += await installModuleArchiveBytes(
+              repository,
+              store,
+              item.bytes,
+              name: item.name,
+            );
+          } catch (error) {
+            last = error;
+          }
+        }
+        return done;
       }
       try {
         return await installModuleArchiveBytes(
