@@ -197,11 +197,14 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
         // 先跑整包更新：一次拉一个包，比逐个模块拉索引省一半往返。
         final repository = AppScope.of(context).repository;
         final store = widget.store;
+        // 两路都要跑：整包管自己那 156 个，在线索引管别人仓库里的模块。
+        // 整包这次真装过就顺便把索引那路强制跑一遍，别等 6 小时节流。
         unawaited(
           ModuleBundleUpdate.autoStart(repository, store).then((count) {
-            if (count > 0 && mounted) {
-              unawaited(ModuleAutoUpdate.start(context, store, force: true));
-            }
+            if (!mounted) return;
+            unawaited(
+              ModuleAutoUpdate.start(context, store, force: count > 0),
+            );
           }),
         );
       });
