@@ -15,6 +15,7 @@ import '../../core_bridge.dart';
 import '../../link_diagnostics.dart';
 import '../../local_store.dart';
 import '../../models.dart';
+import '../../module_bundle_update.dart';
 import '../../python_spider_host.dart';
 import '../../source_modules.dart';
 import '../app_scope.dart';
@@ -1191,6 +1192,23 @@ class _ModulesPageState extends State<ModulesPage>
       if (installed.isNotEmpty)
         SettingsCard(
           children: [
+            SettingsTile(
+              icon: Icons.cloud_download_rounded,
+              title: tr('云端一键更新'),
+              subtitle: tr(
+                '从个人仓库拉模块清单，比对版本后整包更新；启动后也会按 6 小时静默检查',
+              ),
+              enabled: canManage,
+              onTap: canManage
+                  ? () => _run(() async {
+                      final report = await ModuleBundleUpdate.sync(
+                        _repository,
+                        _store,
+                      );
+                      _show(report.describe(installedNow: true));
+                    })
+                  : null,
+            ),
             SettingsTile(
               icon: Icons.archive_rounded,
               title: tr('一键导出全部'),
