@@ -37,6 +37,9 @@ type proxyNode struct {
 	Path        string `json:"path,omitempty"`
 	SNI         string `json:"sni,omitempty"`
 	Flow        string `json:"flow,omitempty"`
+	// Vision 标记 flow=xtls-rprx-vision 的节点。这类节点要求客户端实现
+	// xtls 流控，本机只做普通 VLESS，连上后服务端会直接断开（日志里的 EOF）。
+	Vision bool `json:"vision,omitempty"`
 	PublicKey   string `json:"publicKey,omitempty"` // REALITY 服务端公钥（pbk）
 	ShortID     string `json:"shortId,omitempty"`   // REALITY shortId（sid）
 	Fingerprint string `json:"fingerprint,omitempty"`
@@ -316,8 +319,10 @@ func parseVLESS(uri string) (proxyNode, error) {
 		node.Unsupported = "加密方式 " + node.Security + " 暂不支持"
 	case node.Network != "tcp" && node.Network != "ws":
 		node.Unsupported = strings.ToUpper(node.Network) + " 传输暂不支持"
-	case node.Flow != "" && node.Network == "tcp":
-		// Vision 是可选项：请求头不声明 flow，服务端按普通 TCP 处理。
+	case strings.Contains(strings.ToLower(node.Flow), "vision"):
+		// 服务端强制 Vision 时，不声明 flow 的普通 VLESS 会被直接断开。
+		// 这里只做标记：导入订阅时优先挑非 Vision 的节点。
+		node.Vision = true
 	}
 	node.ID = proxyNodeID(node)
 	return node, nil
