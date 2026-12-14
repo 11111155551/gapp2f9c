@@ -2,7 +2,7 @@
  "format": "candy-module-pack",
  "version": 1,
  "updatedAt": "2026-12-14T15:45:00+08:00",
- "bundle": "guoapp-modules.zip",
+ "bundle": "guoapp-modules-optimized.zip",
  "count": 156,
  "modules": {
   "17rip": {
