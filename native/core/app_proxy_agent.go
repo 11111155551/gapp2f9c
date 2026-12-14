@@ -67,6 +67,9 @@ type proxyAgentSettings struct {
 	Delays           map[string]int    `json:"delays,omitempty"`
 	Errors           map[string]string `json:"errors,omitempty"`
 	PreviousMode     string         `json:"previousMode,omitempty"`
+	// AutoSwitch 打开才允许「竞速换更快的节点」。默认关：用户选好哪个
+	// 节点就一直是哪个，出口 IP 不跳，播放和下载不会被机场切换掐断。
+	AutoSwitch bool `json:"autoSwitch,omitempty"`
 	PreviousURL      string         `json:"previousUrl,omitempty"`
 
 	Mode        string       `json:"mode,omitempty"`
@@ -410,14 +413,24 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	// 选中节点刚拨通过就直接用它，不再并发第二条来竞速。
+	// 默认只拨选中节点：并发两条以上，谁先通就用谁，出口 IP 就会在几个
+	// 节点之间来回跳，表现出来就是「明明定好了，它自己换了」。
+	// 只有用户显式打开自动切换，才回到竞速；
+	// 选中节点真拨不通时也不是不管，失败后临时借用备用节点，但不改选择。
 	agent.mu.Lock()
-	width := proxyDialRaceWidth
-	if last, ok := agent.nodeAlive[candidates[0].ID]; ok && time.Since(last) < proxyDialAliveWindow {
-		width = 1
+	width := 1
+	if agent.settings.AutoSwitch {
+		width = proxyDialRaceWidth
+		if last, ok := agent.nodeAlive[candidates[0].ID]; ok && time.Since(last) < proxyDialAliveWindow {
+			width = 1
+		}
 	}
 	agent.mu.Unlock()
+	var fallback []proxyNode
 	if width < len(candidates) {
+		if width == 1 && len(candidates) > 1 {
+			fallback = candidates[1:]
+		}
 		candidates = candidates[:width]
 	}
 	// 几个候选并行拨号，谁先通就用谁：串行一个个试的话，一个请求要等
@@ -472,7 +485,7 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 			// 下载都更容易被机场限速。只有选中节点确实连续拨不通才换。
 			if result.index > 0 {
 				agent.mu.Lock()
-				if agent.dialFails[candidates[0].ID] >= 2 {
+				if agent.settings.AutoSwitch && agent.dialFails[candidates[0].ID] >= 2 {
 					agent.note("选中节点连续不通，已切到 " + result.node.displayName())
 					agent.settings.SelectedID = result.node.ID
 					agent.dialFails[candidates[0].ID] = 0
@@ -493,6 +506,39 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 		if result.err != nil {
 			lastErr = result.err
 			agent.noteDialResult(result.node.ID, false)
+		}
+	}
+	if lastErr != nil && len(fallback) > 0 {
+		// 选中的节点这次没通：临时借前两个备用节点各试一次，成功就用，
+		// 但不写回 SelectedID——下一轮还是先走用户定的那个节点。
+		for index, node := range fallback {
+			if index >= 2 {
+				break
+			}
+			release := agent.acquireTunnel()
+			if release == nil {
+				break
+			}
+			attemptCtx, attemptCancel := context.WithTimeout(context.Background(), proxyDialTimeout)
+			conn, dialErr := dialProxyNode(attemptCtx, node, target)
+			attemptCancel()
+			if dialErr != nil || conn == nil {
+				release()
+				continue
+			}
+			agent.noteDialResult(node.ID, true)
+			agent.mu.Lock()
+			agent.note("选中节点暂时不通，本次借用 " + node.displayName())
+			agent.mu.Unlock()
+			return &proxyReleaseConn{
+				Conn: &proxyTrafficConn{
+					Conn:    conn,
+					counter: agent.trafficCounter(node.ID),
+					agent:   agent,
+					nodeID:  node.ID,
+				},
+				release: release,
+			}, nil
 		}
 	}
 	if launched == 0 {
@@ -986,6 +1032,7 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 		return agent.status(), err
 	}
 	agent.mu.Lock()
+	previous := agent.settings.SelectedID
 	agent.settings.SubscriptionURL = address
 	agent.settings.SubscriptionName = subscriptionName
 	agent.settings.Nodes = nodes
@@ -1026,6 +1073,16 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 		keep = plain
 	default:
 		keep = fallback
+	}
+	// 订阅刷新不该动用户挑的节点：只要它还在新列表里就继续用它，
+	// 否则每次自动更新订阅都会把「定好的那个」换成系统觉得更好的。
+	if previous != "" {
+		for _, node := range agent.settings.Nodes {
+			if node.ID == previous && node.supported() {
+				keep = previous
+				break
+			}
+		}
 	}
 	agent.settings.SelectedID = keep
 	agent.lastError = ""
@@ -1096,10 +1153,17 @@ func (agent *proxyAgent) importManual(raw string) (proxyAgentStatus, error) {
 	agent.settings.UpdatedAt = time.Now().Unix()
 	agent.settings.Delays = map[string]int{}
 	agent.settings.Errors = map[string]string{}
+	previous := agent.settings.SelectedID
 	keep := ""
 	for _, node := range nodes {
 		if node.supported() {
 			keep = node.ID
+			break
+		}
+	}
+	for _, node := range nodes {
+		if node.ID == previous && node.supported() {
+			keep = previous
 			break
 		}
 	}
