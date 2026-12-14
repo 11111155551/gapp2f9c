@@ -126,7 +126,31 @@ func proxyDialTCP(ctx context.Context, address string) (net.Conn, error) {
 	if err != nil {
 		return proxyDialNetwork(ctx, "tcp4", address)
 	}
-	hosts := proxyResolveHostList(ctx, host)
+	// 上一次量出来的最快入口：直接用，省掉一轮并发试探。
+	if cached, ok := proxyBestIP.Load(host); ok {
+		if ip, _ := cached.(string); ip != "" {
+			start := time.Now()
+			conn, dialErr := proxyDialNetwork(ctx, "tcp4", net.JoinHostPort(ip, port))
+			if dialErr == nil {
+				proxyTuneConn(conn)
+				proxyNoteRTT(ctx, start)
+				return conn, nil
+			}
+			proxyBestIP.Delete(host)
+		}
+	}
+	hosts := proxyResolveNodeHosts(ctx, host)
+	// 解析出多台机器时并发拨、谁先通就用谁。
+	// 以前是串行从第一个往下试：机场域名经常解析出好几台落地，
+	// 第一个通的未必是离你最近的那台，表现出来就是
+	// 「同一个节点，小火箭 60ms，这里 180ms」——差的那 100 多毫秒
+	// 不是握手慢，是拨到了绕路的入口。
+	if len(hosts) > 1 {
+		if conn, ip := proxyDialFastest(ctx, hosts, port); conn != nil && ip != "" {
+			proxyBestIP.Store(host, ip)
+			return conn, nil
+		}
+	}
 	var lastErr error
 	for _, candidate := range hosts {
 		network := "tcp4"
@@ -137,13 +161,7 @@ func proxyDialTCP(ctx context.Context, address string) (net.Conn, error) {
 		conn, dialErr := proxyDialNetwork(ctx, network, net.JoinHostPort(candidate, port))
 		if dialErr == nil {
 			proxyTuneConn(conn)
-			if timing := proxyProbeFrom(ctx); timing != nil {
-				rtt := time.Since(start).Milliseconds()
-				if rtt <= 0 {
-					rtt = 1
-				}
-				timing.tcpRTT = rtt
-			}
+			proxyNoteRTT(ctx, start)
 			return conn, nil
 		}
 		lastErr = dialErr
@@ -154,41 +172,41 @@ func proxyDialTCP(ctx context.Context, address string) (net.Conn, error) {
 	// 系统解析出来的地址全军覆没：换 DoH 再要一份，只对失败的节点生效。
 	if ctx.Err() == nil && net.ParseIP(host) == nil {
 		tried := make(map[string]bool, len(hosts))
-		for _, candidate := range hosts {
-			tried[candidate] = true
+		for _, ip := range hosts {
+			tried[ip] = true
 		}
-		dohHosts := proxyDoHResolve(ctx, host)
-		for _, candidate := range dohHosts {
-			if tried[candidate] {
-				continue
-			}
-			tried[candidate] = true
-			conn, dialErr := proxyDialNetwork(ctx, "tcp4", net.JoinHostPort(candidate, port))
-			if dialErr == nil {
-				proxyTuneConn(conn)
-				// 系统 DNS 对这个域名给的是污染地址，DoH 给的那份才是对的：
-				// 写回缓存并排在最前，否则接下来 5 分钟里每个新连接都要先
-				// 等系统地址超时一次，再走 DoH——就是「能上但慢得离谱」。
-				if len(dohHosts) > 0 {
-					ordered := make([]string, 0, len(dohHosts)+len(hosts))
-					ordered = append(ordered, candidate)
-					for _, item := range dohHosts {
-						if item != candidate {
-							ordered = append(ordered, item)
-						}
-					}
-					proxyDNSCache.Store(host, proxyResolvedIPs{
-						list: ordered, expires: time.Now().Add(30 * time.Minute),
-					})
+		if resolved := proxyDoHResolve(ctx, host); len(resolved) > 0 {
+			fresh := make([]string, 0, len(resolved))
+			for _, ip := range resolved {
+				if !tried[ip] {
+					fresh = append(fresh, ip)
 				}
-				if timing := proxyProbeFrom(ctx); timing != nil {
-					timing.tcpRTT = 1
-				}
-				return conn, nil
 			}
-			lastErr = dialErr
-			if ctx.Err() != nil {
-				break
+			if len(fresh) > 1 {
+				if conn, ip := proxyDialFastest(ctx, fresh, port); conn != nil && ip != "" {
+					proxyBestIP.Store(host, ip)
+					return conn, nil
+				}
+			}
+			for _, candidate := range fresh {
+				network := "tcp4"
+				if strings.Contains(candidate, ":") {
+					network = "tcp6"
+				}
+				conn, dialErr := proxyDialNetwork(ctx, network, net.JoinHostPort(candidate, port))
+				if dialErr == nil {
+					proxyTuneConn(conn)
+					proxyNoteRTT(ctx, time.Now())
+					return conn, nil
+				}
+				lastErr = dialErr
+				if ctx.Err() != nil {
+					break
+				}
+			}
+			// DoH 拿到过地址就算解析成功，避免误报「域名解析失败」。
+			if lastErr != nil && len(fresh) > 0 {
+				lastErr = nil
 			}
 		}
 	}
@@ -196,6 +214,150 @@ func proxyDialTCP(ctx context.Context, address string) (net.Conn, error) {
 		lastErr = errors.New("no such host")
 	}
 	return nil, lastErr
+}
+
+// proxyNoteRTT 记录一次纯 TCP 建连耗时，供测速显示。
+func proxyNoteRTT(ctx context.Context, start time.Time) {
+	timing := proxyProbeFrom(ctx)
+	if timing == nil {
+		return
+	}
+	rtt := time.Since(start).Milliseconds()
+	if rtt <= 0 {
+		rtt = 1
+	}
+	timing.tcpRTT = rtt
+}
+
+// proxyBestIP 记住每个节点域名实测最快的那条入口。
+var proxyBestIP sync.Map
+
+// proxyDialFastest 把所有候选入口同时拨一遍，第一条连上的就是最快的。
+func proxyDialFastest(ctx context.Context, hosts []string, port string) (net.Conn, string) {
+	if len(hosts) == 0 {
+		return nil, ""
+	}
+	child, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type outcome struct {
+		conn net.Conn
+		ip   string
+		rtt  int64
+	}
+	results := make(chan outcome, len(hosts))
+	for _, candidate := range hosts {
+		go func(ip string) {
+			network := "tcp4"
+			if strings.Contains(ip, ":") {
+				network = "tcp6"
+			}
+			start := time.Now()
+			conn, dialErr := proxyDialNetwork(child, network, net.JoinHostPort(ip, port))
+			if dialErr != nil {
+				results <- outcome{ip: ip}
+				return
+			}
+			results <- outcome{conn: conn, ip: ip, rtt: time.Since(start).Milliseconds()}
+		}(candidate)
+	}
+	var winner *outcome
+	for i := 0; i < len(hosts); i++ {
+		got := <-results
+		if got.conn == nil {
+			continue
+		}
+		if winner == nil {
+			copied := got
+			winner = &copied
+			// 已经有更快的连上了，剩下的没必要再等。
+			cancel()
+			continue
+		}
+		_ = got.conn.Close()
+	}
+	if winner == nil {
+		return nil, ""
+	}
+	proxyTuneConn(winner.conn)
+	timing := proxyProbeFrom(ctx)
+	if timing != nil {
+		rtt := winner.rtt
+		if rtt <= 0 {
+			rtt = 1
+		}
+		timing.tcpRTT = rtt
+	}
+	return winner.conn, winner.ip
+}
+
+// proxyResolveNodeHosts 取节点域名的全部候选入口：
+// 系统 DNS 与中国大陆 DoH 同时问，合并去重。
+// 系统 DNS 对机场域名有时只给一台、甚至给一台绕路的机器，
+// 而 DoH 那边往往是另一批地址；两边合并后并发拨，才能落到最快入口。
+func proxyResolveNodeHosts(ctx context.Context, host string) []string {
+	if ip := net.ParseIP(host); ip != nil {
+		return []string{host}
+	}
+	if cached, ok := proxyDNSCache.Load(host); ok {
+		entry := cached.(proxyResolvedIPs)
+		if time.Now().Before(entry.expires) && len(entry.list) > 0 {
+			return entry.list
+		}
+	}
+	systemCh := make(chan []string, 1)
+	dohCh := make(chan []string, 1)
+	go func() {
+		lookupCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		addresses, err := net.DefaultResolver.LookupIPAddr(lookupCtx, host)
+		if err != nil || len(addresses) == 0 {
+			systemCh <- nil
+			return
+		}
+		list := make([]string, 0, len(addresses))
+		for _, address := range addresses {
+			if address.IP.To4() != nil {
+				list = append(list, address.IP.String())
+			}
+		}
+		systemCh <- list
+	}()
+	go func() {
+		dohCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+		defer cancel()
+		dohCh <- proxyDoHResolve(dohCtx, host)
+	}()
+	seen := make(map[string]bool, 8)
+	list := make([]string, 0, 8)
+	collect := func(ips []string) {
+		for _, ip := range ips {
+			if ip == "" || seen[ip] {
+				continue
+			}
+			seen[ip] = true
+			list = append(list, ip)
+		}
+	}
+	// 2.5 秒内能拿到多少算多少：拿不到就先用已有的，别让首连僵住。
+	deadline := time.After(2500 * time.Millisecond)
+	pending := 2
+	for pending > 0 {
+		select {
+		case ips := <-systemCh:
+			collect(ips)
+			pending--
+		case ips := <-dohCh:
+			collect(ips)
+			pending--
+		case <-deadline:
+			pending = 0
+		}
+	}
+	if len(list) == 0 {
+		return []string{host}
+	}
+	proxyDNSCache.Store(host, proxyResolvedIPs{list: list, expires: time.Now().Add(5 * time.Minute)})
+	return list
 }
 
 type proxyResolvedIPs struct {
