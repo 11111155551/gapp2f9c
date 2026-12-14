@@ -61,7 +61,7 @@ const proxyDirectGoodWindow = 30 * time.Minute
 const proxyNodeFailStreak = 2
 
 // proxyNodeDownCooldown 是判定废了之后多久内不再把请求送去撞节点。
-const proxyNodeDownCooldown = 15 * time.Second
+const proxyNodeDownCooldown = 5 * time.Second
 
 // proxyNodeDownDirectTimeout 是节点故障期间「临时改直连试试」的超时。
 // 必须短：这会儿已经是不正常状态，不能每个请求再拖八秒。
@@ -481,28 +481,11 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	// 默认只拨选中节点：并发两条以上，谁先通就用谁，出口 IP 就会在几个
-	// 节点之间来回跳，表现出来就是「明明定好了，它自己换了」。
-	// 只有用户显式打开自动切换，才回到竞速；
-	// 选中节点真拨不通时也不是不管，失败后临时借用备用节点，但不改选择。
-	agent.mu.Lock()
-	width := 1
-	if agent.settings.AutoSwitch {
-		width = proxyDialRaceWidth
-		if last, ok := agent.nodeAlive[candidates[0].ID]; ok && time.Since(last) < proxyDialAliveWindow {
-			width = 1
-		}
-	}
-	agent.mu.Unlock()
-	var fallback []proxyNode
-	if width < len(candidates) {
-		// 锁定模式（默认）连备用都不碰：选中节点不通就明确报错，
-		// 出口 IP 一直是同一个，用户想换自己换，程序不替他做主。
-		if agent.settings.AutoSwitch && width == 1 && len(candidates) > 1 {
-			fallback = candidates[1:]
-		}
-		candidates = candidates[:width]
-	}
+	// 只拨用户选中的那一个节点，永远不借备用、永远不改选择。
+	// 以前这里会在「选中节点不通」时临时借用备用节点，出口 IP 就在两个
+	// 节点之间来回跳，用户看到的是一下快一下卡、还查不出是谁换的。
+	// 现在规矩很简单：节点是用户选的，程序不替他做主——不通就报不通。
+	candidates = candidates[:1]
 	// 几个候选并行拨号，谁先通就用谁：串行一个个试的话，一个请求要等
 	// 好几个 8 秒超时，表现出来就是「一直转圈、连不上」。
 	type dialResult struct {
@@ -553,16 +536,6 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 			// 竞速里「另一个节点先通了」不构成换节点的理由：每个请求都这么
 			// 判一次，选中节点就会来回漂，连接散到不同出口 IP 上，播放和
 			// 下载都更容易被机场限速。只有选中节点确实连续拨不通才换。
-			if result.index > 0 {
-				agent.mu.Lock()
-				if agent.settings.AutoSwitch && agent.dialFails[candidates[0].ID] >= 2 {
-					agent.note("选中节点连续不通，已切到 " + result.node.displayName())
-					agent.settings.SelectedID = result.node.ID
-					agent.dialFails[candidates[0].ID] = 0
-					agent.saveLocked()
-				}
-				agent.mu.Unlock()
-			}
 			return &proxyReleaseConn{
 				Conn: &proxyTrafficConn{
 					Conn:    result.conn,
@@ -578,46 +551,21 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 			agent.noteDialResult(result.node.ID, false)
 		}
 	}
-	if lastErr != nil && len(fallback) > 0 {
-		// 选中的节点这次没通：临时借前两个备用节点各试一次，成功就用，
-		// 但不写回 SelectedID——下一轮还是先走用户定的那个节点。
-		for index, node := range fallback {
-			if index >= 2 {
-				break
-			}
-			release := agent.acquireTunnel()
-			if release == nil {
-				break
-			}
-			attemptCtx, attemptCancel := context.WithTimeout(context.Background(), proxyDialTimeout)
-			conn, dialErr := dialProxyNode(attemptCtx, node, target)
-			attemptCancel()
-			if dialErr != nil || conn == nil {
-				release()
-				continue
-			}
-			agent.noteDialResult(node.ID, true)
-			agent.mu.Lock()
-			agent.note("选中节点暂时不通，本次借用 " + node.displayName())
-			agent.mu.Unlock()
-			return &proxyReleaseConn{
-				Conn: &proxyTrafficConn{
-					Conn:    conn,
-					counter: agent.trafficCounter(node.ID),
-					agent:   agent,
-					nodeID:  node.ID,
-				},
-				release: release,
-			}, nil
-		}
-	}
 	if launched == 0 {
 		lastErr = errors.New("代理隧道已排满，稍后重试")
 	}
 	if lastErr == nil {
 		lastErr = errors.New("所有节点都连不上")
 	}
-	if lastErr != nil {
+	if lastErr != nil && proxyNodeRejected(lastErr) {
+		// 节点被 CDN 拒（503/429/WS 握手失败）是瞬时的、只影响这次请求，
+		// 不代表节点废了。以前这种也算进去，两次就把节点判废 15 秒，
+		// 期间所有境外站只剩 2 秒直连试探，表现出来就是「一下好一下卡」。
+		agent.mu.Lock()
+		agent.note("节点暂时被拒（" + Truncate(lastErr.Error(), 80) + "），不判废")
+		agent.mu.Unlock()
+	}
+	if lastErr != nil && !proxyNodeRejected(lastErr) {
 		agent.mu.Lock()
 		agent.nodeFailStreak++
 		if agent.nodeFailStreak >= proxyNodeFailStreak {
@@ -783,6 +731,24 @@ func (agent *proxyAgent) noteDialResult(id string, ok bool) {
 		agent.dialFails = map[string]int{}
 	}
 	agent.dialFails[id]++
+}
+
+// proxyNodeRejected 判断这次失败是不是「节点本身被 CDN 拒了」。
+//
+// 机场的 WS/CDN 层会间歇性回 503、429，或者直接断在握手阶段；
+// 这不代表节点挂了，换个域名往往就好。把它算进「节点废了」会误伤：
+// 两次就把整个节点熔断，接下来所有境外站都被改成直连，越用越卡。
+func proxyNodeRejected(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := err.Error()
+	for _, marker := range []string{"503", "429", "Service Unavailable", "握手失败"} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // noteNodeDead 记一次「只上行、不下行」：连续三次就把这个节点的
