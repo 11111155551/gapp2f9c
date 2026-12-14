@@ -16,11 +16,14 @@ import (
 	utls "github.com/bogdanfinn/utls"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -146,6 +149,31 @@ func proxyDialTCP(ctx context.Context, address string) (net.Conn, error) {
 			break
 		}
 	}
+	// 系统解析出来的地址全军覆没：换 DoH 再要一份，只对失败的节点生效。
+	if ctx.Err() == nil && net.ParseIP(host) == nil {
+		tried := make(map[string]bool, len(hosts))
+		for _, candidate := range hosts {
+			tried[candidate] = true
+		}
+		for _, candidate := range proxyDoHResolve(ctx, host) {
+			if tried[candidate] {
+				continue
+			}
+			tried[candidate] = true
+			conn, dialErr := proxyDialNetwork(ctx, "tcp4", net.JoinHostPort(candidate, port))
+			if dialErr == nil {
+				proxyTuneConn(conn)
+				if timing := proxyProbeFrom(ctx); timing != nil {
+					timing.tcpRTT = 1
+				}
+				return conn, nil
+			}
+			lastErr = dialErr
+			if ctx.Err() != nil {
+				break
+			}
+		}
+	}
 	if lastErr == nil {
 		lastErr = errors.New("no such host")
 	}
@@ -191,6 +219,83 @@ func proxyResolveHostList(ctx context.Context, host string) []string {
 	return list
 }
 
+// ---- DoH 兜底解析 ----
+
+// 系统 DNS 对机场域名经常给回黑洞地址（污染或运营商的「不存在」占位），
+// 表现就是「TCP 连不上 -> 连接超时」，而同一个节点在小火箭里因为走的是
+// 自己的 DoH 通道一切正常。这里只在系统解析出来的 IP 全部拨号失败时才
+// 用 DoH 再要一份地址，正常节点不为它付任何延迟代价。
+var proxyDoHEndpoints = []struct {
+	url  string
+	sni  string
+	host string
+}{
+	{"https://223.5.5.5/resolve", "dns.alidns.com", "223.5.5.5:443"},
+	{"https://1.12.12.12/dns-query", "doh.pub", "1.12.12.12:443"},
+	{"https://120.53.53.53/dns-query", "doh.pub", "120.53.53.53:443"},
+}
+
+func proxyDoHResolve(ctx context.Context, host string) []string {
+	for _, endpoint := range proxyDoHEndpoints {
+		if ips := proxyDoHQuery(ctx, endpoint.url, endpoint.sni, endpoint.host, host); len(ips) > 0 {
+			return ips
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+	}
+	return nil
+}
+
+func proxyDoHQuery(ctx context.Context, endpoint, sni, dialAddr, host string) []string {
+	queryCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	transport := &http.Transport{
+		ForceAttemptHTTP2:   false,
+		DisableKeepAlives:   true,
+		TLSClientConfig:     &tls.Config{ServerName: sni, MinVersion: tls.VersionTLS12},
+		TLSHandshakeTimeout: 4 * time.Second,
+		DialContext: func(dialCtx context.Context, network, _ string) (net.Conn, error) {
+			return proxyDialNetwork(dialCtx, "tcp4", dialAddr)
+		},
+	}
+	client := &http.Client{Transport: transport}
+	defer transport.CloseIdleConnections()
+	request, err := http.NewRequestWithContext(queryCtx, http.MethodGet,
+		endpoint+"?name="+url.QueryEscape(host)+"&type=A", nil)
+	if err != nil {
+		return nil
+	}
+	request.Header.Set("Accept", "application/dns-json")
+	response, err := client.Do(request)
+	if err != nil {
+		return nil
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil
+	}
+	var payload struct {
+		Answer []struct {
+			Type int    `json:"type"`
+			Data string `json:"data"`
+		} `json:"Answer"`
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<16)).Decode(&payload); err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(payload.Answer))
+	for _, answer := range payload.Answer {
+		if answer.Type != 1 {
+			continue
+		}
+		if ip := net.ParseIP(strings.TrimSpace(answer.Data)); ip != nil && ip.To4() != nil {
+			out = append(out, ip.String())
+		}
+	}
+	return out
+}
+
 var proxyTLSSessionCache = utls.NewLRUClientSessionCache(64)
 
 func proxyDialTLS(ctx context.Context, node proxyNode) (net.Conn, error) {
@@ -198,6 +303,7 @@ func proxyDialTLS(ctx context.Context, node proxyNode) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	raw = fragmentTLS(raw)
 	serverName := node.SNI
 	if serverName == "" {
 		serverName = node.Server
@@ -211,7 +317,7 @@ func proxyDialTLS(ctx context.Context, node proxyNode) (net.Conn, error) {
 		NextProtos:         []string{"http/1.1"},
 		ClientSessionCache: proxyTLSSessionCache,
 	}
-	conn := utls.UClient(raw, utlsConfig, utls.HelloChrome_Auto, false, false, false)
+	conn := utls.UClient(raw, utlsConfig, utls.HelloChrome_Auto, false, true, true)
 	utlsErr := conn.HandshakeContext(ctx)
 	if utlsErr == nil {
 		return conn, nil
@@ -220,8 +326,9 @@ func proxyDialTLS(ctx context.Context, node proxyNode) (net.Conn, error) {
 	// uTLS 挂了就退回 Go 原生 TLS 再试一次：指纹差，会被部分 CDN 挑出来，
 	// 但总比整条链路直接放弃好，也不会把一个能连的节点误判成死节点。
 	fallback, err := proxyDialTCP(ctx, node.address())
+	fallback = fragmentTLS(fallback)
 	if err != nil {
-		return nil, fmt.Errorf("uTLS 握手失败（%v），重连也失败：%w", utlsErr, err)
+		return nil, fmt.Errorf("TLS 握手被重置：uTLS（%v），重连也失败：%w", utlsErr, err)
 	}
 	std := tls.Client(fallback, &tls.Config{
 		ServerName:         serverName,
@@ -231,7 +338,7 @@ func proxyDialTLS(ctx context.Context, node proxyNode) (net.Conn, error) {
 	})
 	if err := std.HandshakeContext(ctx); err != nil {
 		fallback.Close()
-		return nil, fmt.Errorf("uTLS 握手失败（%v），原生 TLS 也失败（%v）", utlsErr, err)
+		return nil, fmt.Errorf("TLS 握手被重置：uTLS（%v），原生 TLS（%v）", utlsErr, err)
 	}
 	return std, nil
 }
