@@ -29,6 +29,11 @@ import (
 	"time"
 )
 
+// proxyMaxConcurrentTunnels 同时向节点开多少条隧道。
+// 每个目标请求都要新建一条 TLS/QUIC 隧道，播放拖动、封面并发一多，
+// 机场那边按并发数踢人，表现就是「节点老是掉」；这里排队限流。
+const proxyMaxConcurrentTunnels = 12
+
 const (
 	proxyAgentDefaultPort = 31600
 	proxyAgentMaxNodes    = 2000
@@ -144,6 +149,9 @@ type proxyAgent struct {
 	trafficMu   sync.Mutex
 	traffic     map[string]*proxyTrafficCounter
 	trafficStop chan struct{}
+
+	// tunnelSlots 限制同时开向节点的隧道数，见 proxyMaxConcurrentTunnels。
+	tunnelSlots chan struct{}
 }
 
 func (engine *nativeEngine) proxyAgent() *proxyAgent {
@@ -335,6 +343,10 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 	}
 	var lastErr error
 	for index, node := range candidates {
+		release := agent.acquireTunnel()
+		if release == nil {
+			return nil, errors.New("代理连接已满，稍后重试")
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), proxyDialTimeout)
 		conn, dialErr := dialProxyNode(ctx, node, target)
 		cancel()
@@ -346,8 +358,12 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 				agent.saveLocked()
 				agent.mu.Unlock()
 			}
-			return &proxyTrafficConn{Conn: conn, counter: agent.trafficCounter(node.ID)}, nil
+			return &proxyReleaseConn{
+				Conn:    &proxyTrafficConn{Conn: conn, counter: agent.trafficCounter(node.ID)},
+				release: release,
+			}, nil
 		}
+		release()
 		lastErr = dialErr
 	}
 	if lastErr != nil {
@@ -372,6 +388,36 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 		}
 	}
 	return nil, lastErr
+}
+
+// acquireTunnel 占用一个隧道名额，最多等 8 秒；拿不到返回 nil。
+func (agent *proxyAgent) acquireTunnel() func() {
+	agent.mu.Lock()
+	if agent.tunnelSlots == nil {
+		agent.tunnelSlots = make(chan struct{}, proxyMaxConcurrentTunnels)
+	}
+	slots := agent.tunnelSlots
+	agent.mu.Unlock()
+	timer := time.NewTimer(8 * time.Second)
+	defer timer.Stop()
+	select {
+	case slots <- struct{}{}:
+		return func() { <-slots }
+	case <-timer.C:
+		return nil
+	}
+}
+
+// proxyReleaseConn 在连接关闭时归还隧道名额。
+type proxyReleaseConn struct {
+	net.Conn
+	once    sync.Once
+	release func()
+}
+
+func (conn *proxyReleaseConn) Close() error {
+	conn.once.Do(conn.release)
+	return conn.Conn.Close()
 }
 
 // candidateNodesLocked 返回按优先级排好的候选节点：当前选中的排第一，
