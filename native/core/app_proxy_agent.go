@@ -33,7 +33,7 @@ import (
 // proxyMaxConcurrentTunnels 同时向节点开多少条隧道。
 // 每个目标请求都要新建一条 TLS/QUIC 隧道，播放拖动、封面并发一多，
 // 机场那边按并发数踢人，表现就是「节点老是掉」；这里排队限流。
-const proxyMaxConcurrentTunnels = 128
+const proxyMaxConcurrentTunnels = 192
 
 // proxyDialRaceWidth 是「选中节点最近没拨通过」时的并发拨号宽度。
 // 节点十秒内刚通过的话只用宽度 1：没必要每个请求都往两条隧道上各烧一次握手，
@@ -56,6 +56,22 @@ const proxyDirectBadWindow = 10 * time.Minute
 // proxyDirectGoodWindow 记住「这个域名直连真能用」多久。
 // 比坏结果长：学通一次能省十分钟起步的隧道开销。
 const proxyDirectGoodWindow = 30 * time.Minute
+
+// proxyNodeFailStreak 是「判定节点暂时废了」要连续失败几次。
+const proxyNodeFailStreak = 2
+
+// proxyNodeDownCooldown 是判定废了之后多久内不再把请求送去撞节点。
+const proxyNodeDownCooldown = 15 * time.Second
+
+// proxyNodeDownDirectTimeout 是节点故障期间「临时改直连试试」的超时。
+// 必须短：这会儿已经是不正常状态，不能每个请求再拖八秒。
+const proxyNodeDownDirectTimeout = 2 * time.Second
+
+// proxyNodeProbeTarget 是节点自愈探测用的固定目标。
+const proxyNodeProbeTarget = "1.1.1.1:443"
+
+// errProxyNodeDown 表示「不是这个站的问题，是当前节点连不上」。
+var errProxyNodeDown = errors.New("当前节点连不上，请在「网络与代理」里测速或换一个节点")
 
 const (
 	proxyAgentDefaultPort = 31600
@@ -191,6 +207,14 @@ type proxyAgent struct {
 	directState sync.Map
 	// directProbing 记住正在后台学「能不能直连」的域名，同一域名只探一条。
 	directProbing sync.Map
+	// nodeFailStreak / nodeDownUntil 是「选中节点当前是不是废的」。
+	// 连续拨不通几次后短时间直接快速失败，不再把每个请求都送去撞一次
+	// 八秒超时——那样一百多个隧道名额会被瞬间占满，后面所有请求排队到
+	// deadline，整屏 timeout 就是这么来的。
+	nodeFailStreak int
+	nodeDownUntil  time.Time
+	// probingNode 防止「节点故障自愈探测」叠着跑好几轮。
+	probingNode sync.Map
 	// webListener/webPort 是给内嵌浏览器用的 HTTP CONNECT 代理。
 	webListener net.Listener
 	webPort     int
@@ -439,6 +463,18 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 			agent.learnDirectAsync(target, host)
 		}
 	}
+	if agent.nodeDownNow() {
+		// 节点已经判废：这段时间绝不把请求再送去撞一次超时（那会占满
+		// 隧道名额，把本来能直连的站也一起拖死）。能直连的照旧直连，
+		// 剩下的立刻带着「节点连不上」的明文错误返回。
+		if agent.directKnownGood(host) || !agent.directKnownBad(host) {
+			quick := &net.Dialer{Timeout: proxyNodeDownDirectTimeout, KeepAlive: 30 * time.Second}
+			if conn, directErr := quick.Dial("tcp", target); directErr == nil {
+				return &proxyTrafficConn{Conn: conn, counter: agent.trafficCounter(proxyDirectTrafficKey)}, nil
+			}
+		}
+		return nil, errProxyNodeDown
+	}
 	agent.mu.Lock()
 	candidates, err := agent.candidateNodesLocked()
 	agent.mu.Unlock()
@@ -576,12 +612,21 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 		}
 	}
 	if launched == 0 {
-		lastErr = errors.New("代理连接已满，稍后重试")
+		lastErr = errors.New("代理隧道已排满，稍后重试")
 	}
 	if lastErr == nil {
 		lastErr = errors.New("所有节点都连不上")
 	}
 	if lastErr != nil {
+		agent.mu.Lock()
+		agent.nodeFailStreak++
+		if agent.nodeFailStreak >= proxyNodeFailStreak {
+			agent.nodeFailStreak = 0
+			agent.nodeDownUntil = time.Now().Add(proxyNodeDownCooldown)
+			agent.note("当前节点连续拨不通，暂停 15 秒；这段时间能直连的站点走直连")
+			agent.kickNodeProbeLocked()
+		}
+		agent.mu.Unlock()
 		agent.mu.Lock()
 		agent.note("节点连接失败：" + PublicError(lastErr).Error())
 		agent.mu.Unlock()
@@ -730,6 +775,8 @@ func (agent *proxyAgent) noteDialResult(id string, ok bool) {
 		if agent.dialFails != nil {
 			agent.dialFails[id] = 0
 		}
+		agent.nodeFailStreak = 0
+		agent.nodeDownUntil = time.Time{}
 		return
 	}
 	if agent.dialFails == nil {
@@ -773,6 +820,54 @@ func (agent *proxyAgent) noteNodeAlive(id string) {
 }
 
 // acquireTunnel 占用一个隧道名额，最多等 8 秒；拿不到返回 nil。
+// nodeDownNow 判断当前是否处在「节点判废」的冷却窗口里。
+func (agent *proxyAgent) nodeDownNow() bool {
+	agent.mu.Lock()
+	defer agent.mu.Unlock()
+	return agent.nodeDownUntil.After(time.Now())
+}
+
+// kickNodeProbeLocked 在节点判废期间后台自愈：拨得通就提前解除冷却。
+// 只拨固定目标、不写界面上的延迟数字、也不动用户选的节点。
+func (agent *proxyAgent) kickNodeProbeLocked() {
+	if _, busy := agent.probingNode.LoadOrStore("probe", struct{}{}); busy {
+		return
+	}
+	nodes, err := agent.candidateNodesLocked()
+	if err != nil || len(nodes) == 0 {
+		agent.probingNode.Delete("probe")
+		return
+	}
+	node := nodes[0]
+	go func() {
+		defer agent.probingNode.Delete("probe")
+		for i := 0; i < 4; i++ {
+			time.Sleep(3 * time.Second)
+			agent.mu.Lock()
+			down := agent.nodeDownUntil.After(time.Now())
+			agent.mu.Unlock()
+			if !down {
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), proxyDialTimeout)
+			conn, dialErr := dialProxyNode(ctx, node, proxyNodeProbeTarget)
+			cancel()
+			if dialErr == nil && conn != nil {
+				_ = conn.Close()
+				agent.mu.Lock()
+				agent.nodeDownUntil = time.Time{}
+				agent.nodeFailStreak = 0
+				agent.note("节点已恢复，继续走节点")
+				agent.mu.Unlock()
+				return
+			}
+		}
+		agent.mu.Lock()
+		agent.note("节点仍未恢复：可以点「一键测速」或换一个节点")
+		agent.mu.Unlock()
+	}()
+}
+
 func (agent *proxyAgent) acquireTunnel() func() {
 	agent.mu.Lock()
 	if agent.tunnelSlots == nil {
@@ -780,7 +875,7 @@ func (agent *proxyAgent) acquireTunnel() func() {
 	}
 	slots := agent.tunnelSlots
 	agent.mu.Unlock()
-	timer := time.NewTimer(3 * time.Second)
+	timer := time.NewTimer(1200 * time.Millisecond)
 	defer timer.Stop()
 	select {
 	case slots <- struct{}{}:
