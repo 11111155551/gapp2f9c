@@ -71,8 +71,7 @@ import MediaPlayer
           return
         }
         let address = (call.arguments as? [String: Any])?["address"] as? String ?? ""
-        applyWebViewProxy(address)
-        result(nil)
+        result(applyWebViewProxy(address))
       }
     }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DeviceSettings") {
@@ -264,42 +263,97 @@ final class MediaControls {
 /// 给 WKWebView 挂 HTTP CONNECT 代理。
 ///
 /// 全程走运行时动态调用：不同 SDK 里这几个 proxyConfigurations 相关的符号
-/// 名字不完全一致，写死会在编译期就失败。拿不到方法时直接跳过，页面退回
-/// 系统网络，不会崩。
-func applyWebViewProxy(_ address: String) {
+/// 名字不完全一致，写死会在编译期就失败。返回一份报告给 Dart 侧写日记，
+/// 出问题时能直接看出是「没有这个 API」还是「类名对不上」。
+func applyWebViewProxy(_ address: String) -> [String: Any] {
+  var report: [String: Any] = ["address": address, "applied": false]
   let store = WKWebsiteDataStore.default()
   let setter = NSSelectorFromString("setProxyConfigurations:")
-  guard store.responds(to: setter) else { return }
-  var configurations: [Any] = []
-  if !address.isEmpty {
-    let parts = address.split(separator: ":")
-    let host = parts.isEmpty ? "127.0.0.1" : String(parts[0])
-    let port = parts.count > 1 ? (Int(parts[1]) ?? 31600) : 31600
-    guard let configuration = makeConnectProxyConfiguration(host: host, port: port) else { return }
-    configurations = [configuration]
+  let hasSetter = store.responds(to: setter)
+  report["hasSetter"] = hasSetter
+  guard hasSetter else { return report }
+  if address.isEmpty {
+    _ = store.perform(setter, with: [Any]())
+    report["applied"] = true
+    return report
   }
-  _ = store.perform(setter, with: configurations)
+  let parts = address.split(separator: ":")
+  let host = parts.isEmpty ? "127.0.0.1" : String(parts[0])
+  let port = parts.count > 1 ? (Int(parts[1]) ?? 31600) : 31600
+  report["endpoint"] = "\(host):\(port)"
+  guard let configuration = makeConnectProxyConfiguration(host: host, port: port, report: &report) else {
+    return report
+  }
+  _ = store.perform(setter, with: [configuration])
+  report["applied"] = true
+  return report
 }
 
-func makeConnectProxyConfiguration(host: String, port: Int) -> AnyObject? {
-  let endpointNames = ["WKProxyConfigurationEndpoint", "WKProxyConfigurationEndPoint", "WKProxyEndpoint"]
+func makeConnectProxyConfiguration(host: String, port: Int, report: inout [String: Any]) -> AnyObject? {
+  let endpointNames = [
+    "WKProxyConfigurationEndpoint",
+    "WKProxyConfigurationEndPoint",
+    "WKProxyEndpoint",
+    "WKProxyConfigurationEndpointConfig",
+  ]
   var endpoint: AnyObject?
-  for name in endpointNames where endpoint == nil {
+  var endpointClass = ""
+  for name in endpointNames {
+    if endpoint != nil { break }
     guard let cls = NSClassFromString(name) else { continue }
-    let selector = NSSelectorFromString("endpointWithHost:port:")
-    guard let method = class_getClassMethod(cls, selector) else { continue }
-    typealias EndpointFn = @convention(c) (AnyClass, Selector, NSString, Int) -> AnyObject?
-    let call = unsafeBitCast(method_getImplementation(method), to: EndpointFn.self)
-    endpoint = call(cls, selector, host as NSString, port)
+    if let value = callHostPort(cls, "endpointWithHost:port:", host, port) {
+      endpoint = value
+      endpointClass = name
+    } else if let value = callHostPortTLS(cls, "endpointWithHost:port:tls:", host, port, true) {
+      endpoint = value
+      endpointClass = name + "(tls)"
+    }
   }
+  report["endpointClass"] = endpointClass
   guard endpoint != nil else { return nil }
-  for name in ["WKProxyConfiguration", "ProxyConfiguration"] {
+  for name in ["WKProxyConfiguration", "ProxyConfiguration", "WKProxyConfig"] {
     guard let cls = NSClassFromString(name) else { continue }
-    let selector = NSSelectorFromString("proxyConfigurationWithHTTPCONNECTProxy:")
-    guard let method = class_getClassMethod(cls, selector) else { continue }
-    typealias ConfigFn = @convention(c) (AnyClass, Selector, AnyObject) -> AnyObject?
-    let call = unsafeBitCast(method_getImplementation(method), to: ConfigFn.self)
-    if let value = call(cls, selector, endpoint!) { return value }
+    if let value = callOneObject(cls, "proxyConfigurationWithHTTPCONNECTProxy:", endpoint!) {
+      report["configClass"] = name
+      return value
+    }
+    if let value = callObjectTLS(cls, "proxyConfigurationWithHTTPCONNECTProxy:tls:", endpoint!, true) {
+      report["configClass"] = name + "(tls)"
+      return value
+    }
   }
   return nil
+}
+
+typealias HostPortFn = @convention(c) (AnyClass, Selector, NSString, Int) -> AnyObject?
+typealias HostPortTLSFn = @convention(c) (AnyClass, Selector, NSString, Int, Bool) -> AnyObject?
+typealias OneObjectFn = @convention(c) (AnyClass, Selector, AnyObject) -> AnyObject?
+typealias ObjectTLSFn = @convention(c) (AnyClass, Selector, AnyObject, Bool) -> AnyObject?
+
+func callHostPort(_ cls: AnyClass, _ name: String, _ host: String, _ port: Int) -> AnyObject? {
+  let selector = NSSelectorFromString(name)
+  guard let method = class_getClassMethod(cls, selector) else { return nil }
+  let call = unsafeBitCast(method_getImplementation(method), to: HostPortFn.self)
+  return call(cls, selector, host as NSString, port)
+}
+
+func callHostPortTLS(_ cls: AnyClass, _ name: String, _ host: String, _ port: Int, _ tls: Bool) -> AnyObject? {
+  let selector = NSSelectorFromString(name)
+  guard let method = class_getClassMethod(cls, selector) else { return nil }
+  let call = unsafeBitCast(method_getImplementation(method), to: HostPortTLSFn.self)
+  return call(cls, selector, host as NSString, port, tls)
+}
+
+func callOneObject(_ cls: AnyClass, _ name: String, _ argument: AnyObject) -> AnyObject? {
+  let selector = NSSelectorFromString(name)
+  guard let method = class_getClassMethod(cls, selector) else { return nil }
+  let call = unsafeBitCast(method_getImplementation(method), to: OneObjectFn.self)
+  return call(cls, selector, argument)
+}
+
+func callObjectTLS(_ cls: AnyClass, _ name: String, _ argument: AnyObject, _ tls: Bool) -> AnyObject? {
+  let selector = NSSelectorFromString(name)
+  guard let method = class_getClassMethod(cls, selector) else { return nil }
+  let call = unsafeBitCast(method_getImplementation(method), to: ObjectTLSFn.self)
+  return call(cls, selector, argument, tls)
 }
