@@ -1112,26 +1112,13 @@ class SettingsSection extends StatelessWidget {
     ];
   }
 
+  // 三个入口原来都跳同一页，看着像三个功能其实是同一个，这里只留一个。
   List<Widget> _loginVerify() => [
     SettingsCard(
       children: [
         SettingsTile(
           title: tr('登录与验证'),
-          subtitle: tr('模块浏览器登录、人机验证与 Cookie 管理'),
-          onTap: () => open(tr('登录与验证'), (_) => const LoginVerifyView()),
-        ),
-      ],
-    ),
-    SettingsCard(
-      children: [
-        SettingsTile(
-          title: tr('模块登录'),
-          subtitle: tr('在真浏览器里登录站点，Cookie 交给模块自己带着取流，不存密码'),
-          onTap: () => open(tr('登录与验证'), (_) => const LoginVerifyView()),
-        ),
-        SettingsTile(
-          title: tr('浏览器验证'),
-          subtitle: tr('过人机验证后由内核按域名自动带上 Cookie，抓取不再被挡'),
+          subtitle: tr('模块登录、浏览器验证与 Cookie 管理，都在这一页里'),
           onTap: () => open(tr('登录与验证'), (_) => const LoginVerifyView()),
         ),
       ],
