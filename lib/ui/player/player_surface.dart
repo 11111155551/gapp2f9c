@@ -14,6 +14,8 @@ import '../../playback_preferences.dart';
 import '../../playback_session.dart';
 import '../../source_account.dart';
 import '../app_scope.dart';
+import '../settings/login_verify_view.dart';
+import '../shell/app_shell.dart';
 import '../settings/source_account_view.dart';
 import '../theme/motion.dart';
 import '../widgets/contained_slider.dart';
@@ -1717,7 +1719,16 @@ class PlaybackFailure extends StatelessWidget {
                 runSpacing: 9,
                 alignment: WrapAlignment.center,
                 children: [
-                  if (session.loginRequired &&
+                  if (session.verifyRequired)
+                    FilledButton(
+                      focusNode: retryFocus,
+                      onPressed: () => openPage<void>(
+                        context,
+                        (_) => const LoginVerifyView(),
+                      ),
+                      child: Text(tr('去验证')),
+                    )
+                  else if (session.loginRequired &&
                       sourceAccountAvailable(session.detail.drama.source))
                     FilledButton(
                       focusNode: retryFocus,
