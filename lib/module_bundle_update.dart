@@ -1,0 +1,317 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'app_language.dart';
+import 'core_bridge.dart';
+import 'diary_service.dart';
+import 'local_store.dart';
+import 'source_modules.dart';
+import 'ui/modules/module_install.dart';
+
+/// 个人仓库里的模块整包清单（modules-latest.json）。
+///
+/// 形态：
+/// ```json
+/// {"format":"candy-module-pack","bundle":"guoapp-modules-optimized.zip",
+///  "count":156,"modules":{"<id>":{"version":"1.0.0","name":"...","file":"..."}}}
+/// ```
+/// 清单只报版本，真正下载的是那一个整包 zip，装的时候复用既有的
+/// 整包安装（bundle.json + modules/*.zip），一条路不分叉。
+class ModuleBundleManifest {
+  const ModuleBundleManifest({
+    required this.bundle,
+    required this.entries,
+  });
+
+  final String bundle;
+  final Map<String, ModuleBundleEntry> entries;
+
+  static ModuleBundleManifest? parse(Object? source) {
+    if (source is! Map) return null;
+    if (source['format'] != 'candy-module-pack') return null;
+    final bundle = '${source['bundle'] ?? ''}'.trim();
+    if (bundle.isEmpty) return null;
+    final raw = source['modules'];
+    if (raw is! Map) return null;
+    final entries = <String, ModuleBundleEntry>{};
+    for (final item in raw.entries) {
+      final id = '${item.key}'.trim();
+      if (id.isEmpty) continue;
+      final value = item.value;
+      if (value is! Map) continue;
+      entries[id] = ModuleBundleEntry(
+        name: '${value['name'] ?? id}',
+        version: '${value['version'] ?? ''}',
+      );
+    }
+    if (entries.isEmpty) return null;
+    return ModuleBundleManifest(bundle: bundle, entries: entries);
+  }
+}
+
+class ModuleBundleEntry {
+  const ModuleBundleEntry({required this.name, required this.version});
+  final String name;
+  final String version;
+}
+
+/// 一次同步的结果，直接喂给界面提示。
+class ModuleBundleReport {
+  const ModuleBundleReport({
+    required this.total,
+    required this.newModules,
+    required this.updated,
+    required this.installed,
+    required this.skipped,
+  });
+
+  /// 清单里的模块总数。
+  final int total;
+
+  /// 本地没装、可以新增的个数。
+  final int newModules;
+
+  /// 本地已装但版本更旧、可以升级的个数。
+  final int updated;
+
+  /// 实际装成功的个数。
+  final int installed;
+
+  /// 失败或跳过的个数。
+  final int skipped;
+
+  int get pending => newModules + updated;
+
+  String describe({required bool installedNow}) {
+    if (total == 0) return tr('仓库清单是空的');
+    if (pending == 0) return tr('已是最新：{0} 个模块都对得上仓库版本', [total]);
+    if (!installedNow) {
+      return tr('发现 {0} 个可更新（新增 {1}、升级 {2}），共 {3} 个', [
+        pending,
+        newModules,
+        updated,
+        total,
+      ]);
+    }
+    final tail = skipped > 0 ? tr('，{0} 个失败', [skipped]) : '';
+    return tr('已更新 {0} 个模块（新增 {1}、升级 {2}）{3}', [
+      installed,
+      newModules,
+      updated,
+      tail,
+    ]);
+  }
+}
+
+/// 模块整包联网更新：拉清单 → 比对版本 → 下整包 → 走整包安装。
+///
+/// 和 [ModuleAutoUpdate] 的区别：那个逐个模块从 index.json 拉，
+/// 这里一次拉一个整包，适合把上百个模块放在同一个仓库根目录托管。
+abstract final class ModuleBundleUpdate {
+  /// 依次尝试的地址：jsDelivr 国内多数网络可直连，raw 与 gh-proxy 兜底。
+  static const _hosts = <String>[
+    'https://cdn.jsdelivr.net/gh/11111155551/guoapp@main/',
+    'https://raw.githubusercontent.com/11111155551/guoapp/main/',
+    'https://gh-proxy.com/https://raw.githubusercontent.com/11111155551/guoapp/main/',
+  ];
+
+  static const manifestPath = 'modules-latest.json';
+  static const _lastRunKey = 'moduleBundleUpdate.lastRun.v1';
+  static const _interval = Duration(hours: 6);
+  static const _maxBytes = 64 * 1024 * 1024;
+
+  static var _running = false;
+  static var lastReport = const ModuleBundleReport(
+    total: 0,
+    newModules: 0,
+    updated: 0,
+    installed: 0,
+    skipped: 0,
+  );
+
+  static bool get running => _running;
+
+  /// 手动触发：检查并直接安装。
+  static Future<ModuleBundleReport> sync(
+    AppRepository repository,
+    LocalStore store,
+  ) async {
+    if (_running) throw AppFailure(tr('正在同步，稍等'));
+    if (store.locked) throw AppFailure(tr('设备已锁定'));
+    _running = true;
+    try {
+      final manifest = await _loadManifest();
+      final report = await _compare(repository, manifest);
+      lastReport = report;
+      if (report.pending == 0) return report;
+      final installed = await _install(repository, store, manifest);
+      final done = ModuleBundleReport(
+        total: report.total,
+        newModules: report.newModules,
+        updated: report.updated,
+        installed: installed,
+        skipped: report.pending - installed,
+      );
+      lastReport = done;
+      DiaryService.add(
+        '[Modules] 整包更新完成：装 ${done.installed}，跳过 ${done.skipped}',
+      );
+      return done;
+    } finally {
+      _running = false;
+    }
+  }
+
+  /// 启动后的静默检查：按 6 小时节流，只装不打扰。
+  static Future<int> autoStart(AppRepository repository, LocalStore store) async {
+    if (_running) return 0;
+    if (!store.moduleAutoUpdate || store.locked) return 0;
+    final preferences = store.preferences;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final last = preferences.getInt(_lastRunKey) ?? 0;
+    if (now - last < _interval.inMilliseconds) return 0;
+    try {
+      await preferences.setInt(_lastRunKey, now);
+    } catch (_) {}
+    try {
+      final report = await sync(repository, store);
+      return report.installed;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  static Future<ModuleBundleManifest> _loadManifest() async {
+    Object? last;
+    for (final host in _hosts) {
+      try {
+        final bytes = await _get('$host$manifestPath');
+        final decoded = jsonDecode(utf8.decode(bytes));
+        final manifest = ModuleBundleManifest.parse(decoded);
+        if (manifest == null) throw const FormatException('清单格式不认识');
+        return manifest;
+      } catch (error) {
+        last = error;
+      }
+    }
+    throw AppFailure(tr('模块仓库连不上：{0}', ['$last']));
+  }
+
+  static Future<ModuleBundleReport> _compare(
+    AppRepository repository,
+    ModuleBundleManifest manifest,
+  ) async {
+    List<SourceModule> installed;
+    try {
+      installed = await repository.modules();
+    } catch (_) {
+      installed = const [];
+    }
+    final versions = {
+      for (final module in installed)
+        if (module.id.isNotEmpty) module.id: module.version,
+    };
+    var fresh = 0;
+    var stale = 0;
+    for (final entry in manifest.entries.entries) {
+      final current = versions[entry.key];
+      if (current == null) {
+        fresh += 1;
+        continue;
+      }
+      if (_compareVersion(entry.value.version, current) > 0) stale += 1;
+    }
+    return ModuleBundleReport(
+      total: manifest.entries.length,
+      newModules: fresh,
+      updated: stale,
+      installed: 0,
+      skipped: 0,
+    );
+  }
+
+  static Future<int> _install(
+    AppRepository repository,
+    LocalStore store,
+    ModuleBundleManifest manifest,
+  ) async {
+    Object? last;
+    for (final host in _hosts) {
+      Uint8List bytes;
+      try {
+        bytes = await _get('$host${manifest.bundle}');
+      } catch (error) {
+        last = error;
+        continue;
+      }
+      try {
+        return await installModuleArchiveBytes(
+          repository,
+          store,
+          bytes,
+          name: manifest.bundle,
+        );
+      } catch (error) {
+        last = error;
+      }
+    }
+    throw AppFailure(tr('模块整包下载或安装失败：{0}', ['$last']));
+  }
+
+  static Future<Uint8List> _get(String url) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 10)
+      ..idleTimeout = const Duration(seconds: 10);
+    try {
+      final request = await client.getUrl(Uri.parse(url));
+      request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+      request.headers.set(HttpHeaders.userAgentHeader, 'guoapp-module-update');
+      final response = await request.close().timeout(const Duration(seconds: 25));
+      if (response.statusCode != HttpStatus.ok) {
+        await response.drain<void>();
+        throw AppFailure(tr('HTTP {0}', [response.statusCode]));
+      }
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in response.timeout(const Duration(seconds: 25))) {
+        builder.add(chunk);
+        if (builder.length > _maxBytes) throw AppFailure(tr('文件过大，已中止'));
+      }
+      final bytes = builder.takeBytes();
+      if (bytes.isEmpty) throw AppFailure(tr('拿到的是空文件'));
+      return bytes;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// 版本比较：按 . 与 - 切段，数字段比数值，其余比字符串。
+  static int _compareVersion(String left, String right) {
+    final a = _segments(left);
+    final b = _segments(right);
+    final length = a.length > b.length ? a.length : b.length;
+    for (var index = 0; index < length; index += 1) {
+      final x = index < a.length ? a[index] : '';
+      final y = index < b.length ? b[index] : '';
+      final nx = int.tryParse(x);
+      final ny = int.tryParse(y);
+      if (nx != null && ny != null) {
+        if (nx != ny) return nx.compareTo(ny);
+        continue;
+      }
+      if (x == y) continue;
+      if (x.isEmpty) return -1;
+      if (y.isEmpty) return 1;
+      return x.compareTo(y);
+    }
+    return 0;
+  }
+
+  static List<String> _segments(String version) => version
+      .trim()
+      .replaceAll(RegExp(r'^[vV]'), '')
+      .split(RegExp(r'[.+-]'))
+      .where((part) => part.isNotEmpty)
+      .toList();
+}
