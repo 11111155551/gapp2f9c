@@ -25,6 +25,7 @@ class _LoginVerifyViewState extends State<LoginVerifyView> {
   final _auth = <String, SourceAccount>{};
   ModuleAuthStore? _store;
   List<SourceModule> _modules = const [];
+  bool _showAllModules = false;
   bool _loading = true;
   bool _busy = false;
   String _error = '';
@@ -133,10 +134,32 @@ class _LoginVerifyViewState extends State<LoginVerifyView> {
       if (module.capabilities.contains('account') || module.loginRequired) module,
   ];
 
-  List<SourceModule> get _verifyModules => [
-    for (final module in _modules)
-      if (cloudflareVerifySources.contains(module.id)) module,
-  ];
+  /// manifest 里写了这些能力的模块，装进来就自动出现在验证列表：
+  /// 不必等 App 端白名单跟着更新，作者声明了就能自己冒出来。
+  static bool _needsBrowserVerify(String capability) {
+    final lower = capability.toLowerCase();
+    return lower == 'browser' ||
+        lower.contains('verify') ||
+        lower.contains('cloudflare') ||
+        lower.contains('challenge');
+  }
+
+  List<SourceModule> get _verifyModules {
+    if (_showAllModules) {
+      // 兜底：有些模块的 manifest 什么也没声明，但站点确实要过验证，
+      // 这里给出全部已装模块，用户点哪个就去哪个站验证。
+      return [
+        for (final module in _modules)
+          if (!module.isCatvod && module.hosts.isNotEmpty) module,
+      ];
+    }
+    return [
+      for (final module in _modules)
+        if (cloudflareVerifySources.contains(module.id) ||
+            module.capabilities.any(_needsBrowserVerify))
+          module,
+    ];
+  }
 
   String _urlOf(SourceModule module) {
     final host = module.hosts.isEmpty ? '' : module.hosts.first.trim();
@@ -337,6 +360,15 @@ class _LoginVerifyViewState extends State<LoginVerifyView> {
                   enabled: !_busy,
                   onTap: _verifyAll,
                 ),
+        ),
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton(
+            onPressed: () => setState(() => _showAllModules = !_showAllModules),
+            child: Text(
+              _showAllModules ? tr('只看需要验证的') : tr('显示全部已装模块'),
+            ),
+          ),
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
