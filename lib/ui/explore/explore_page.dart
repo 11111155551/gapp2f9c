@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../app_language.dart';
 import '../../content_translation.dart';
+import '../../diary_service.dart';
 import '../../drama_feed.dart';
 import '../../explore_feed.dart';
 import '../../local_store.dart';
@@ -715,6 +716,10 @@ class ExplorePageState extends State<ExplorePage> {
       );
     }
     if (feed.error.isNotEmpty) {
+      DiaryService.addThrottled(
+        'explore-error-${feed.error.hashCode}',
+        '[Net] 发现页加载失败：${feed.error}',
+      );
       final blocked = _needsBrowserVerify(feed.error);
       return StatusView(
         key: const ValueKey('error'),
