@@ -468,8 +468,10 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 		// 隧道名额，把本来能直连的站也一起拖死）。能直连的照旧直连，
 		// 剩下的立刻带着「节点连不上」的明文错误返回。
 		if agent.directKnownGood(host) || !agent.directKnownBad(host) {
-			quick := &net.Dialer{Timeout: proxyNodeDownDirectTimeout, KeepAlive: 30 * time.Second}
-			if conn, directErr := quick.Dial("tcp", target); directErr == nil {
+			quickCtx, quickCancel := context.WithTimeout(context.Background(), proxyNodeDownDirectTimeout)
+			conn, directErr := proxyDialNetwork(quickCtx, "tcp4", target)
+			quickCancel()
+			if directErr == nil {
 				return &proxyTrafficConn{Conn: conn, counter: agent.trafficCounter(proxyDirectTrafficKey)}, nil
 			}
 		}
@@ -625,8 +627,12 @@ func (agent *proxyAgent) directKnownGood(host string) bool {
 
 // dialDirect 建立一条纯直连，并计入直连流量。
 func (agent *proxyAgent) dialDirect(target string) (net.Conn, error) {
-	dialer := &net.Dialer{Timeout: proxyDialTimeout, KeepAlive: 30 * time.Second}
-	conn, err := dialer.Dial("tcp", target)
+	// 直连一律走 IPv4。系统解析会把 IPv6 排在前面，被污染的域名
+	// 常常解到境外某个大厂的 IPv6 段，于是先撞满一整个超时才轮到
+	// IPv4，表现出来就是「有网、但某些站死活打不开」。
+	ctx, cancel := context.WithTimeout(context.Background(), proxyDialTimeout)
+	defer cancel()
+	conn, err := proxyDialNetwork(ctx, "tcp4", target)
 	if err != nil {
 		return nil, err
 	}
