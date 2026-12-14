@@ -241,6 +241,42 @@ class ModuleAuthStore {
 
   Map<String, String> get userAgents => Map.unmodifiable(_userAgents);
 
+  static const _verifyNeededKey = 'moduleAuth.verifyNeeded';
+
+  /// 播放/详情页一旦发现「这个模块要过验证」就留一笔。
+  /// 「登录与验证」页据此把它直接列出来，不用用户自己翻「显示全部已装模块」。
+  static Future<void> noteVerifyNeeded(String source) async {
+    final id = source.trim();
+    if (id.isEmpty) return;
+    final preferences = await SharedPreferences.getInstance();
+    final entries = _parseCookies(preferences.getString(_verifyNeededKey) ?? '');
+    entries[id] = '${DateTime.now().millisecondsSinceEpoch}';
+    final sorted = entries.entries.toList()
+      ..sort((a, b) {
+        final left = int.tryParse(a.value) ?? 0;
+        final right = int.tryParse(b.value) ?? 0;
+        return right.compareTo(left);
+      });
+    final trimmed = <String, String>{};
+    for (final entry in sorted.take(60)) {
+      trimmed[entry.key] = entry.value;
+    }
+    await preferences.setString(_verifyNeededKey, jsonEncode(trimmed));
+  }
+
+  /// 运行时记下来的「需要验证」模块 id，最近的在最前。
+  static Future<List<String>> verifyNeededSources() async {
+    final preferences = await SharedPreferences.getInstance();
+    final entries = _parseCookies(preferences.getString(_verifyNeededKey) ?? '');
+    final sorted = entries.entries.toList()
+      ..sort((a, b) {
+        final left = int.tryParse(a.value) ?? 0;
+        final right = int.tryParse(b.value) ?? 0;
+        return right.compareTo(left);
+      });
+    return [for (final entry in sorted) entry.key];
+  }
+
   Future<void> clearCookies() async {
     _cookies = {};
     await _preferences.remove(_cookiesKey);

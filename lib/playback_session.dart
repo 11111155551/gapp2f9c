@@ -17,6 +17,7 @@ import 'follow_state.dart';
 import 'ios_mpv_queue_player.dart';
 import 'local_store.dart';
 import 'media_controls.dart';
+import 'module_auth.dart';
 import 'models.dart';
 import 'playback_loader.dart';
 import 'playback_preferences.dart';
@@ -53,6 +54,16 @@ bool audioOnly(Tracks tracks) {
 }
 
 final _diagnosticAddress = RegExp(r'[a-z]+://\S+', caseSensitive: false);
+
+/// 模块的报错文案里出现这些词，说明卡在登录或人机验证上，重试是没用的。
+bool _needsBrowserVerify(String message) {
+  final text = message.toLowerCase();
+  return text.contains('验证') ||
+      text.contains('登录用户') ||
+      text.contains('cloudflare') ||
+      text.contains('cf_clearance') ||
+      text.contains('cf_challenge');
+}
 
 String _diagnostic(Object error) {
   final text = error.toString().replaceAll(_diagnosticAddress, '[地址]');
@@ -402,6 +413,8 @@ class PlaybackSession extends ChangeNotifier {
   bool _online = false;
   bool _localFailure = false;
   bool _loginRequired = false;
+  /// 模块说「要人机验证/浏览器验证」时为真：这时候重试没用，得让用户去验证页。
+  bool _verifyRequired = false;
   bool _closed = false;
   bool _acceptErrors = false;
   bool _foreground = true;
@@ -491,6 +504,8 @@ class PlaybackSession extends ChangeNotifier {
   String? get error => _error;
   bool get localFailure => _localFailure;
   bool get loginRequired => _loginRequired;
+
+  bool get verifyRequired => _verifyRequired;
   String? get saveWarning => _saveWarning;
   bool get ready => !_loading && _error == null;
   @visibleForTesting
@@ -1535,6 +1550,7 @@ class PlaybackSession extends ChangeNotifier {
     _loading = false;
     _localFailure = current.local;
     _loginRequired = false;
+    _verifyRequired = false;
     final symptom = switch (reason) {
       'position_stalled_20s' => tr('画面长时间没有进度'),
       'early_completion' => tr('视频提前结束'),
@@ -2001,6 +2017,7 @@ class PlaybackSession extends ChangeNotifier {
     _error = null;
     _localFailure = false;
     _loginRequired = false;
+    _verifyRequired = false;
     _loadingMessage = switch (recovery) {
       PlaybackRecoveryAction.alternative => tr('正在切换备用线路'),
       PlaybackRecoveryAction.refresh => tr('正在重新获取播放地址'),
@@ -2118,6 +2135,13 @@ class PlaybackSession extends ChangeNotifier {
             _localFailure = error is AppFailure && error.code == 'local_media';
             _loginRequired =
                 error is AppFailure && error.code == 'source_login';
+            // 模块的报错文案里写着「请点去验证」「需要人机验证式的登录」时，
+            // 只给一个「重试」按钮等于死路，必须把验证入口放出来。
+            final message = error is AppFailure ? error.message : '';
+            _verifyRequired = !_loginRequired && _needsBrowserVerify(message);
+            if (_verifyRequired) {
+              unawaited(ModuleAuthStore.noteVerifyNeeded(drama.source));
+            }
             _error = error is AppFailure
                 ? error.message
                 : tr('无法播放这一集，请重试或换一集。');
@@ -2159,6 +2183,7 @@ class PlaybackSession extends ChangeNotifier {
     _error = null;
     _localFailure = false;
     _loginRequired = false;
+    _verifyRequired = false;
     _loading = false;
     _standbyPlan = null;
     _standbyIndex = -1;
@@ -2447,6 +2472,7 @@ class PlaybackSession extends ChangeNotifier {
     _error = null;
     _localFailure = false;
     _loginRequired = false;
+    _verifyRequired = false;
     _loading = false;
     _plan = plan;
     _acceptErrors = true;
