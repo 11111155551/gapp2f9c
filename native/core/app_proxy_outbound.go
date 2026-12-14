@@ -4,6 +4,7 @@ package core
 // 只做「本机 -> 节点 -> 目标」的最小隧道，不含分流规则、不含 TUN。
 
 import (
+	"crypto/tls"
 	"bufio"
 	"context"
 	"crypto/aes"
@@ -211,11 +212,28 @@ func proxyDialTLS(ctx context.Context, node proxyNode) (net.Conn, error) {
 		ClientSessionCache: proxyTLSSessionCache,
 	}
 	conn := utls.UClient(raw, utlsConfig, utls.HelloChrome_Auto, false, false, false)
-	if err := conn.HandshakeContext(ctx); err != nil {
-		raw.Close()
-		return nil, err
+	utlsErr := conn.HandshakeContext(ctx)
+	if utlsErr == nil {
+		return conn, nil
 	}
-	return conn, nil
+	raw.Close()
+	// uTLS 挂了就退回 Go 原生 TLS 再试一次：指纹差，会被部分 CDN 挑出来，
+	// 但总比整条链路直接放弃好，也不会把一个能连的节点误判成死节点。
+	fallback, err := proxyDialTCP(ctx, node.address())
+	if err != nil {
+		return nil, fmt.Errorf("uTLS 握手失败（%v），重连也失败：%w", utlsErr, err)
+	}
+	std := tls.Client(fallback, &tls.Config{
+		ServerName:         serverName,
+		InsecureSkipVerify: true,
+		MinVersion:         tls.VersionTLS12,
+		NextProtos:         []string{"http/1.1"},
+	})
+	if err := std.HandshakeContext(ctx); err != nil {
+		fallback.Close()
+		return nil, fmt.Errorf("uTLS 握手失败（%v），原生 TLS 也失败（%v）", utlsErr, err)
+	}
+	return std, nil
 }
 
 // proxyDialTransport 按节点的 network/security 建链：tcp、tcp+tls、ws、ws+tls。
@@ -495,36 +513,40 @@ func dialVLESS(ctx context.Context, node proxyNode, target string) (net.Conn, er
 	conn.SetWriteDeadline(time.Now().Add(proxyDialTimeout))
 	if _, err := conn.Write(header); err != nil {
 		conn.Close()
-		return nil, err
+		return nil, fmt.Errorf("写 VLESS 请求头失败：%w", err)
 	}
 	conn.SetWriteDeadline(time.Time{})
+	// 服务端在收到请求、第一次有数据要回时，才写响应头
+	// （version + addonsLen + addons）。这里同步读掉，后面才是纯数据。
+	if err := proxyReadVLESSResponseHeader(conn); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("读响应头失败：%w", err)
+	}
 	if flow != "" {
-		// Vision 的帧是在 VLESS 响应头之后开始的，这里先把响应头吃掉，
-		// 后面整条连接都按帧解析。
-		head := make([]byte, 2)
-		if _, err := io.ReadFull(conn, head); err != nil {
-			conn.Close()
-			return nil, err
-		}
-		if head[1] > 0 {
-			if _, err := io.CopyN(io.Discard, conn, int64(head[1])); err != nil {
-				conn.Close()
-				return nil, err
-			}
-		}
 		return newVisionConn(conn, uuid), nil
 	}
-	return &proxyHeaderReader{Conn: conn, peek: func() error {
-		buffer := make([]byte, 2)
-		if _, err := io.ReadFull(conn, buffer); err != nil {
-			return err
-		}
-		if buffer[1] > 0 {
-			_, err := io.CopyN(io.Discard, conn, int64(buffer[1]))
-			return err
-		}
+	return conn, nil
+}
+
+// proxyReadVLESSResponseHeader 读掉 VLESS 响应头。
+//
+// Xray 服务端在 getResponse 里先写 [version][addonsLen][addons]，再写数据，
+// 所以客户端必须先吃掉这一小段；漏读就会把 2 个字节当数据，TLS 记录头
+// 直接被破坏，表现是「握手成功但一个字节都不转发」。
+func proxyReadVLESSResponseHeader(conn net.Conn) error {
+	head := make([]byte, 2)
+	if err := conn.SetReadDeadline(time.Now().Add(proxyDialTimeout)); err != nil {
+		return err
+	}
+	defer conn.SetReadDeadline(time.Time{})
+	if _, err := io.ReadFull(conn, head); err != nil {
+		return err
+	}
+	if head[1] == 0 {
 		return nil
-	}}, nil
+	}
+	_, err := io.CopyN(io.Discard, conn, int64(head[1]))
+	return err
 }
 
 func proxyParseUUID(value string) ([]byte, error) {
