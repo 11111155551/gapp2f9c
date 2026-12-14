@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'diary_service.dart';
@@ -13,10 +14,31 @@ String? appProxyAddress;
 
 bool _installed = false;
 
+Timer? _dropDebounce;
+
 void syncAppProxy(ProxyAgentState state) {
-  final address = state.running && state.port > 0
-      ? '127.0.0.1:${state.port}'
-      : null;
+  if (state.running && state.port > 0) {
+    _dropDebounce?.cancel();
+    _dropDebounce = null;
+    _applyAppProxy('127.0.0.1:${state.port}');
+    return;
+  }
+  if (!state.enabled) {
+    _dropDebounce?.cancel();
+    _dropDebounce = null;
+    _applyAppProxy(null);
+    return;
+  }
+  // 还开着但端口没起来：多半是内核那一侧刚重启，马上切回直连
+  // 会让界面层闪断（日记里「恢复直连」紧跟着「接管」就是这事），
+  // 等 4 秒还没回来再真的放弃。
+  _dropDebounce ??= Timer(const Duration(seconds: 4), () {
+    _dropDebounce = null;
+    _applyAppProxy(null);
+  });
+}
+
+void _applyAppProxy(String? address) {
   if (address == appProxyAddress) return;
   appProxyAddress = address;
   DiaryService.add(
