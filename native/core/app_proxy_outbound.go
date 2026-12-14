@@ -476,13 +476,20 @@ func dialVLESS(ctx context.Context, node proxyNode, target string) (net.Conn, er
 	if err != nil {
 		return nil, err
 	}
+	// Vision 节点：VLESS 请求的 addons 里必须声明 flow，服务端才肯收流量。
+	flow := ""
+	if node.Vision {
+		flow = "xtls-rprx-vision"
+	}
+	addons := visionAddons(flow)
 	// VLESS 头的顺序是「命令、端口、地址类型、地址」，端口在地址之前。
 	body := address[:len(address)-2]
-	header := make([]byte, 0, 1+16+1+1+2+len(body))
-	header = append(header, 0)       // 版本
-	header = append(header, uuid...) // 用户 id
-	header = append(header, 0)       // 附加数据长度
-	header = append(header, 0x01)    // 命令：TCP
+	header := make([]byte, 0, 1+16+1+len(addons)+1+2+len(body))
+	header = append(header, 0)               // 版本
+	header = append(header, uuid...)         // 用户 id
+	header = append(header, byte(len(addons))) // 附加数据长度
+	header = append(header, addons...)        // 附加数据（flow）
+	header = append(header, 0x01)            // 命令：TCP
 	header = binary.BigEndian.AppendUint16(header, uint16(port))
 	header = append(header, body...)
 	conn.SetWriteDeadline(time.Now().Add(proxyDialTimeout))
@@ -491,6 +498,22 @@ func dialVLESS(ctx context.Context, node proxyNode, target string) (net.Conn, er
 		return nil, err
 	}
 	conn.SetWriteDeadline(time.Time{})
+	if flow != "" {
+		// Vision 的帧是在 VLESS 响应头之后开始的，这里先把响应头吃掉，
+		// 后面整条连接都按帧解析。
+		head := make([]byte, 2)
+		if _, err := io.ReadFull(conn, head); err != nil {
+			conn.Close()
+			return nil, err
+		}
+		if head[1] > 0 {
+			if _, err := io.CopyN(io.Discard, conn, int64(head[1])); err != nil {
+				conn.Close()
+				return nil, err
+			}
+		}
+		return newVisionConn(conn, uuid), nil
+	}
 	return &proxyHeaderReader{Conn: conn, peek: func() error {
 		buffer := make([]byte, 2)
 		if _, err := io.ReadFull(conn, buffer); err != nil {
