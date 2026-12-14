@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -14,9 +15,30 @@ import (
 type nativeSystemProxy struct {
 	HTTP   string   `json:"http"`
 	HTTPS  string   `json:"https"`
+	SOCKS  string   `json:"socks"`
 	Bypass []string `json:"bypass"`
 	PAC    bool     `json:"pac"`
 	PACURL string   `json:"-"`
+}
+
+// proxyAddress 把系统里那种裸的 host:port 补成可用的代理地址。
+//
+// iOS 的 CFNetworkCopySystemProxySettings 只会给出 "127.0.0.1:1082" 这种
+// 形式，没有协议头；直接丢给 url.Parse 会被解析成一团乱码，内核就当没有
+// 代理，模块请求全部直连——表现就是墙外站点一律 read reset。
+func proxyAddress(address string, socks bool) (*url.URL, error) {
+	address = strings.TrimSpace(address)
+	if address == "" {
+		return nil, nil
+	}
+	if !strings.Contains(address, "://") {
+		scheme := "http://"
+		if socks {
+			scheme = "socks5://"
+		}
+		address = scheme + address
+	}
+	return url.Parse(address)
 }
 
 func (router *proxyRouter) resolveSystem(request *http.Request) (*url.URL, error) {
@@ -66,13 +88,25 @@ func (proxy nativeSystemProxy) resolve(request *http.Request) (*url.URL, error) 
 	if request.URL.Scheme == "https" {
 		address = proxy.HTTPS
 	}
+	// 小火箭这类工具通常只写一条 HTTP 代理，HTTPS 槽位是空的；此时不能
+	// 直接放弃，否则 https 请求会掉到直连（被墙站点全部连不上）。逐级回退。
+	socks := false
+	if address == "" {
+		address = proxy.HTTP
+	}
+	if address == "" {
+		address = proxy.HTTPS
+	}
+	if address == "" {
+		address, socks = proxy.SOCKS, true
+	}
 	if address == "" {
 		if proxy.PAC && proxy.PACURL == "" {
 			return nil, errors.New("系统使用自动代理脚本，请在网络设置中配置手动代理或选择直连")
 		}
 		return http.ProxyFromEnvironment(request)
 	}
-	return url.Parse(address)
+	return proxyAddress(address, socks)
 }
 
 func (router *proxyRouter) systemSettings() nativeSystemProxy {
@@ -93,12 +127,21 @@ func (router *proxyRouter) resetCache() {
 }
 
 func (engine *nativeEngine) updateSystemProxy(proxy nativeSystemProxy) error {
-	for _, address := range []string{proxy.HTTP, proxy.HTTPS} {
-		if address == "" {
+	proxy.HTTP, proxy.HTTPS, proxy.SOCKS = strings.TrimSpace(proxy.HTTP),
+		strings.TrimSpace(proxy.HTTPS), strings.TrimSpace(proxy.SOCKS)
+	for _, entry := range []struct {
+		address string
+		socks   bool
+	}{{proxy.HTTP, false}, {proxy.HTTPS, false}, {proxy.SOCKS, true}} {
+		if entry.address == "" {
 			continue
 		}
+		parsed, err := proxyAddress(entry.address, entry.socks)
+		if err != nil || parsed == nil || parsed.Host == "" {
+			return fmt.Errorf("系统代理地址无效：%s", entry.address)
+		}
 		settings := defaultResourceSettings()
-		settings.ProxyMode, settings.ProxyURL = "manual", address
+		settings.ProxyMode, settings.ProxyURL = "manual", parsed.String()
 		if err := settings.validate(); err != nil {
 			return err
 		}
@@ -109,6 +152,7 @@ func (engine *nativeEngine) updateSystemProxy(proxy nativeSystemProxy) error {
 	router := engine.downloader.proxyRouter
 	router.mu.Lock()
 	if router.systemOverride && router.system.HTTP == proxy.HTTP && router.system.HTTPS == proxy.HTTPS &&
+		router.system.SOCKS == proxy.SOCKS &&
 		router.system.PAC == proxy.PAC && slices.Equal(router.system.Bypass, proxy.Bypass) {
 		router.mu.Unlock()
 		return nil
