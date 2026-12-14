@@ -53,8 +53,13 @@ class DuanjuApp extends StatefulWidget {
   State<DuanjuApp> createState() => _DuanjuAppState();
 }
 
+/// 根导航器。启动阶段的对话框在 MainApp 的 context 上调用，
+/// 而 MainApp 在 MaterialApp 之上，没有 Navigator，showDialog 会
+/// 直接空指针报错（日记里每次启动的「热加载恢复失败」就是它）。
+final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
+
 class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
-  final _navigator = GlobalKey<NavigatorState>();
+  final _navigator = appNavigatorKey;
   final _traversalPolicy = ReadingOrderTraversalPolicy(
     requestFocusCallback: revealFocus,
   );
