@@ -66,6 +66,12 @@ import MediaPlayer
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "WebViewProxy") {
       let channel = FlutterMethodChannel(name: "guoapp/webview_proxy", binaryMessenger: registrar.messenger())
       channel.setMethodCallHandler { call, result in
+        if call.method == "readSystemProxy" {
+          // 小火箭这类工具是系统级 VPN/代理，读一眼系统代理设置就知道
+          // 内嵌浏览器现在有没有出口；App 内请求也能借这条路。
+          result(currentSystemProxyInfo())
+          return
+        }
         guard call.method == "setProxy" else {
           result(FlutterMethodNotImplemented)
           return
@@ -265,6 +271,51 @@ final class MediaControls {
 /// 全程走运行时动态调用：不同 SDK 里这几个 proxyConfigurations 相关的符号
 /// 名字不完全一致，写死会在编译期就失败。返回一份报告给 Dart 侧写日记，
 /// 出问题时能直接看出是「没有这个 API」还是「类名对不上」。
+/// 读系统的 HTTP/HTTPS/SOCKS 代理设置。
+/// 内嵌 WKWebView 没有自己的代理开关，它只能走系统网络；系统里那层代理
+/// （小火箭、Surge 之类）就是它唯一的出口，所以这里把设置读出来给界面看。
+func currentSystemProxyInfo() -> [String: Any] {
+  var out: [String: Any] = ["available": false]
+  guard let raw = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] else {
+    return out
+  }
+  func endpoint(_ enabledKey: String, _ hostKey: String, _ portKey: String) -> String? {
+    var on = false
+    if let flag = raw[enabledKey] as? Int { on = flag != 0 }
+    if let flag = raw[enabledKey] as? Bool { on = flag }
+    guard on, let host = raw[hostKey] as? String, !host.isEmpty else { return nil }
+    var port = 0
+    if let value = raw[portKey] as? Int { port = value }
+    if let value = raw[portKey] as? NSNumber { port = value.intValue }
+    guard port > 0 else { return nil }
+    return "\(host):\(port)"
+  }
+  if let http = endpoint("HTTPEnable", "HTTPProxy", "HTTPPort") { out["http"] = http }
+  if let https = endpoint("HTTPSEnable", "HTTPSProxy", "HTTPSPort") { out["https"] = https }
+  if let socks = endpoint("SOCKSEnable", "SOCKSProxy", "SOCKSPort") { out["socks"] = socks }
+  // 上面这份是「当前优先接口」的合并值，__SCOPE__ 里是真按接口分开的；
+  // 优先接口没开代理而别的接口开着时，从这里补一条。
+  if out["http"] == nil, out["https"] == nil, let scopes = raw["__SCOPE__"] as? [String: Any] {
+    for (_, value) in scopes {
+      guard let scope = value as? [String: Any] else { continue }
+      if let flag = scope["HTTPEnable"] as? Int, flag != 0,
+         let host = scope["HTTPProxy"] as? String, !host.isEmpty,
+         let port = scope["HTTPPort"] as? Int, port > 0 {
+        out["http"] = "\(host):\(port)"
+        break
+      }
+      if let flag = scope["SOCKSEnable"] as? Int, flag != 0,
+         let host = scope["SOCKSProxy"] as? String, !host.isEmpty,
+         let port = scope["SOCKSPort"] as? Int, port > 0 {
+        out["socks"] = "\(host):\(port)"
+        break
+      }
+    }
+  }
+  out["available"] = (out["http"] as? String) != nil || (out["https"] as? String) != nil || (out["socks"] as? String) != nil
+  return out
+}
+
 func applyWebViewProxy(_ address: String) -> [String: Any] {
   var report: [String: Any] = ["address": address, "applied": false]
   let store = WKWebsiteDataStore.default()
