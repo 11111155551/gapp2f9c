@@ -156,7 +156,8 @@ class _AppBootstrapState extends State<AppBootstrap>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    DiaryService.add('[App] 生命周期：${state.name}');
+    // 生命周期原来每条都写日记，切一次后台就刷一屏，把真正有用的
+    // 网络/播放记录全盖住了；这里不再记。
     if (state == AppLifecycleState.resumed) {
       if (Platform.isAndroid) {
         unawaited(_refreshDevice());
