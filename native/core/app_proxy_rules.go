@@ -31,6 +31,29 @@ var proxyDirectSuffixes = []string{
 	"kuaishou.com", "xiaohongshu.com", "xhscdn.com", "zhimg.com",
 }
 
+// proxyForceProxySuffixes 内置「必定走节点」的常见海外站点：这些在国内直连
+// 基本不可能通，先试直连只会白等一个超时，所以直接送进隧道。
+var proxyForceProxySuffixes = []string{
+	"google.com", "googleapis.com", "gstatic.com", "googleusercontent.com",
+	"youtube.com", "ytimg.com", "ggpht.com", "googlevideo.com", "googletagmanager.com",
+	"twitter.com", "x.com", "twimg.com", "t.co",
+	"facebook.com", "fbcdn.net", "instagram.com", "cdninstagram.com", "whatsapp.com",
+	"telegram.org", "t.me", "telesco.pe", "telegram-cdn.org",
+	"wikipedia.org", "wikimedia.org",
+	"github.com", "githubusercontent.com", "githubassets.com", "github.io", "ghcr.io",
+	"pixiv.net", "pximg.net", "fanbox.cc",
+	"netflix.com", "nflxvideo.net", "nflxso.net", "twitch.tv", "ttvnw.net",
+	"discord.com", "discordapp.com", "discord.gg",
+	"reddit.com", "redd.it", "redditmedia.com", "reddituploads.com",
+	"openai.com", "oaistatic.com", "oaiusercontent.com", "anthropic.com", "claude.ai",
+	"spotify.com", "scdn.co", "soundcloud.com", "sndcdn.com",
+	"dmm.co.jp", "dmm.com", "nicovideo.jp", "nimg.jp", "abema.tv",
+	"medium.com", "quora.com", "imgur.com", "giphy.com",
+	"archive.org", "bbc.com", "bbc.co.uk", "nytimes.com", "theguardian.com",
+	"reuters.com", "bloomberg.com", "economist.com", "ft.com", "forbes.com",
+	"android.com", "gvt1.com", "gvt2.com", "doubleclick.net",
+}
+
 // proxyPrivateHost 判断是否局域网/本机地址，这类永远直连。
 func proxyPrivateHost(host string) bool {
 	host = strings.Trim(host, "[]")
@@ -83,9 +106,14 @@ func (agent *proxyAgent) routeDestination(target string) bool {
 	if proxySuffixMatch(host, direct) {
 		return false
 	}
+	if proxySuffixMatch(host, proxyForceProxySuffixes) {
+		return true
+	}
 	if net.ParseIP(host) != nil {
 		// 已知是公网 IP，又没有规则命中：默认走节点，避免回源暴露本机。
 		return true
 	}
-	return !proxySuffixMatch(host, proxyDirectSuffixes)
+	// 剩下的都是规则没表态的域名。这里不再一律走节点，而是交回 dial：
+	// dial 先直连试一次，通了就直连，不通再走节点并把结论记下来。
+	return false
 }
