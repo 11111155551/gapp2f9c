@@ -98,7 +98,13 @@ func (agent *proxyAgent) routeDestination(target string) bool {
 	case "direct":
 		return false
 	case "global":
-		return true
+		// 「全局」也是按规则来的：用户自定义的直连规则、内置国内直连表、
+		// 局域网一律直连，剩下的才走节点。真要全部进隧道，把域名写进
+		// 「强制代理」规则即可，能力还在，只是不再默认拖累国内站。
+		if proxySuffixMatch(host, direct) {
+			return false
+		}
+		return !proxySuffixMatch(host, proxyDirectSuffixes)
 	}
 	if proxySuffixMatch(host, proxy) {
 		return true
