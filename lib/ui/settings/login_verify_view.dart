@@ -149,6 +149,10 @@ class _LoginVerifyViewState extends State<LoginVerifyView> {
     final url = _urlOf(module);
     if (url.isEmpty) {
       setState(() => _error = tr('该模块没有可访问的站点地址'));
+      // 原来只在页面底部挂一行小字，点下去像没反应，这里直接弹一下。
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(tr('该模块没有可访问的站点地址'))),
+      );
       return;
     }
     final result = await Navigator.of(context).push<BrowserAuthResult>(
