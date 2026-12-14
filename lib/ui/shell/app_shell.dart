@@ -31,6 +31,7 @@ import '../swipe/swipe_feed_page.dart';
 import '../player/docked_playback_bar.dart';
 import '../update_prompt.dart';
 import '../../module_auto_update.dart';
+import '../../module_auth.dart';
 import '../../module_bundle_update.dart';
 import '../modules/module_install.dart';
 import '../widgets/bar_button.dart';
@@ -190,6 +191,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       _startupTimer = Timer(const Duration(seconds: 2), () {
         if (!mounted) return;
         unawaited(runStartupChecks(context, widget.store));
+        unawaited(_restoreModuleAuth());
       });
       // 静默更新已装模块：等启动的站源/封面请求跑完再连仓库，不抢带宽。
       _moduleUpdateTimer = Timer(const Duration(seconds: 20), () {
@@ -209,6 +211,24 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
         );
       });
     });
+  }
+
+  /// 内核的 Cookie / UA 是内存态，App 一重启就没了。
+  /// 不重新推一遍，验证过的站点在重启后又变成「未验证」。
+  Future<void> _restoreModuleAuth() async {
+    try {
+      final store = await ModuleAuthStore.open();
+      if (!mounted) return;
+      final repository = AppScope.of(context).repository;
+      if (store.cookies.isNotEmpty) {
+        await repository.setModuleCookies(store.cookies);
+      }
+      if (store.userAgents.isNotEmpty) {
+        await repository.setModuleUserAgents(store.userAgents);
+      }
+    } catch (_) {
+      // 内核还没起来就等下次进验证页再推，不影响启动。
+    }
   }
 
   @override
