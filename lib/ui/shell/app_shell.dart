@@ -31,6 +31,7 @@ import '../swipe/swipe_feed_page.dart';
 import '../player/docked_playback_bar.dart';
 import '../update_prompt.dart';
 import '../../module_auto_update.dart';
+import '../../module_bundle_update.dart';
 import '../modules/module_install.dart';
 import '../widgets/bar_button.dart';
 import '../theme/app_skin.dart';
@@ -193,7 +194,16 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       // 静默更新已装模块：等启动的站源/封面请求跑完再连仓库，不抢带宽。
       _moduleUpdateTimer = Timer(const Duration(seconds: 20), () {
         if (!mounted) return;
-        unawaited(ModuleAutoUpdate.start(context, widget.store));
+        // 先跑整包更新：一次拉一个包，比逐个模块拉索引省一半往返。
+        final repository = AppScope.of(context).repository;
+        final store = widget.store;
+        unawaited(
+          ModuleBundleUpdate.autoStart(repository, store).then((count) {
+            if (count > 0 && mounted) {
+              unawaited(ModuleAutoUpdate.start(context, store, force: true));
+            }
+          }),
+        );
       });
     });
   }
