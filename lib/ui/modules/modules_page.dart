@@ -15,6 +15,7 @@ import '../../core_bridge.dart';
 import '../../link_diagnostics.dart';
 import '../../local_store.dart';
 import '../../models.dart';
+import '../../module_auto_update.dart';
 import '../../module_bundle_update.dart';
 import '../../python_spider_host.dart';
 import '../../source_modules.dart';
@@ -1205,7 +1206,24 @@ class _ModulesPageState extends State<ModulesPage>
                         _repository,
                         _store,
                       );
-                      _show(report.describe(installedNow: true));
+                      // 整包只管自己托管的那批；别人公开索引仓库里的新版
+                      // 也顺手拉一遍，点一次两边一起收，不用等 6 小时节流。
+                      var extra = 0;
+                      if (mounted) {
+                        extra = await ModuleAutoUpdate.start(
+                          context,
+                          _store,
+                          force: true,
+                        );
+                      }
+                      _show(
+                        extra > 0
+                            ? tr('{0}；另有 {1} 个来自在线仓库', [
+                                report.describe(installedNow: true),
+                                '$extra',
+                              ])
+                            : report.describe(installedNow: true),
+                      );
                     })
                   : null,
             ),
