@@ -49,6 +49,34 @@ Future<void> applyWebViewProxy(String address) async {
   }
 }
 
+/// 系统当前生效的代理（小火箭、Surge 这类工具留下的设置）。
+///
+/// 内嵌浏览器没有自己的代理开关，只能吃系统网络；所以系统里到底有没有这层
+/// 代理，直接决定了验证页能不能打开。`http`/`https`/`socks` 形如
+/// `127.0.0.1:1082`，都没有时 `available` 为 false。
+Future<Map<String, String>> readSystemProxy() async {
+  try {
+    final raw = await _channel.invokeMapMethod<String, dynamic>(
+      'readSystemProxy',
+    );
+    if (raw == null) return const {};
+    return raw.map(
+      (key, value) => MapEntry(key, value is bool ? '$value' : '${value ?? ''}'),
+    );
+  } catch (_) {
+    return const {};
+  }
+}
+
+/// 系统代理里最适合拿来当上游的那一条，优先 HTTP（我们只实现了 HTTP CONNECT）。
+String? systemProxyUpstream(Map<String, String> proxy) {
+  for (final key in ['http', 'https', 'socks']) {
+    final value = proxy[key];
+    if (value != null && value.isNotEmpty && value != 'null') return value;
+  }
+  return null;
+}
+
 /// 从 Dart 侧直连内核的 CONNECT 端口做一次自测。
 ///
 /// 这一步不经过 WKWebView，只验证「本地 CONNECT 端口 + 节点隧道」这条路
