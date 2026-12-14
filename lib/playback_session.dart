@@ -2140,7 +2140,7 @@ class PlaybackSession extends ChangeNotifier {
             final message = error is AppFailure ? error.message : '';
             _verifyRequired = !_loginRequired && _needsBrowserVerify(message);
             if (_verifyRequired) {
-              unawaited(ModuleAuthStore.noteVerifyNeeded(drama.source));
+              unawaited(ModuleAuthStore.noteVerifyNeeded(detail.drama.source));
             }
             _error = error is AppFailure
                 ? error.message
