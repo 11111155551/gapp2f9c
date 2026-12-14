@@ -59,11 +59,17 @@ class _BrowserVerifyViewState extends State<BrowserVerifyView> {
   // WKWebView 加载失败原来只是把转圈停掉，页面一片白，
   // 看起来就是「点了没反应」，这里把失败原因留在页面上。
   String _errorText = '';
+  // 系统代理（小火箭之类）的地址；内嵌浏览器走系统网络时，这就是它唯一的出口。
+  String _systemProxy = '';
 
   @override
   void initState() {
     super.initState();
     _address = widget.url;
+    readSystemProxy().then((proxy) {
+      if (!mounted) return;
+      setState(() => _systemProxy = systemProxyUpstream(proxy) ?? '');
+    });
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setUserAgent(widget.userAgent)
@@ -237,9 +243,11 @@ class _BrowserVerifyViewState extends State<BrowserVerifyView> {
                 // 出口写清楚：走 App 内代理还是系统网络，一眼能看出页面
                 // 打不开到底是代理没挂上，还是站点本身的问题。
                 Text(
-                  appliedWebViewProxyAddress == null
-                      ? tr('出口：系统网络')
-                      : tr('出口：{0}', [appliedWebViewProxyAddress!]),
+                  appliedWebViewProxyAddress != null
+                      ? tr('出口：{0}', [appliedWebViewProxyAddress!])
+                      : _systemProxy.isNotEmpty
+                          ? tr('出口：系统代理 {0}', [_systemProxy])
+                          : tr('出口：系统网络（没开代理，被墙站点会打不开）'),
                   style: TextStyle(
                     fontSize: 11.5,
                     color: appliedWebViewProxyAddress == null
