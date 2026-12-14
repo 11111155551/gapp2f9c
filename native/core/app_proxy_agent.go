@@ -118,6 +118,8 @@ type proxyAgentStatus struct {
 	Running          bool             `json:"running"`
 	Enabled          bool             `json:"enabled"`
 	Port             int              `json:"port"`
+	// WebPort 是 HTTP CONNECT 端口，内嵌浏览器用它走代理。
+	WebPort          int              `json:"webPort"`
 	SubscriptionURL  string           `json:"subscriptionUrl"`
 	SubscriptionName string           `json:"subscriptionName"`
 	UpdatedAt        int64            `json:"updatedAt"`
@@ -157,6 +159,9 @@ type proxyAgent struct {
 	tunnelSlots chan struct{}
 	// nodeFails 记录各节点「只上行不下行」的连续次数。
 	nodeFails map[string]int
+	// webListener/webPort 是给内嵌浏览器用的 HTTP CONNECT 代理。
+	webListener net.Listener
+	webPort     int
 }
 
 func (engine *nativeEngine) proxyAgent() *proxyAgent {
@@ -593,6 +598,7 @@ func (agent *proxyAgent) statusLocked() proxyAgentStatus {
 		Running:          agent.running,
 		Enabled:          agent.settings.Enabled,
 		Port:             agent.settings.Port,
+		WebPort:          agent.webPort,
 		SubscriptionURL:  agent.settings.SubscriptionURL,
 		SubscriptionName: agent.settings.SubscriptionName,
 		UpdatedAt:        agent.settings.UpdatedAt,
@@ -688,6 +694,7 @@ func (agent *proxyAgent) startLocked() error {
 	agent.note(fmt.Sprintf("代理已开启，端口 %d，节点 %s", port, node.displayName()))
 	agent.saveLocked()
 	go (&proxyLocalServer{agent: agent, listener: listener}).serve()
+	agent.startWebViewProxyLocked(port)
 	if err := agent.engine.setProxyRoute("manual", fmt.Sprintf("socks5://127.0.0.1:%d", port)); err != nil {
 		agent.running = false
 		listener.Close()
@@ -741,6 +748,7 @@ func (agent *proxyAgent) stopLocked() {
 	}
 	agent.running = false
 	agent.settings.Enabled = false
+	agent.stopWebViewProxyLocked()
 	agent.stopTrafficFlusherLocked()
 	agent.saveLocked()
 	proxyHysteriaReset()
