@@ -437,6 +437,9 @@ abstract class AppRepository {
   /// 把浏览器里过验证拿到的 Cookie 交给原生内核，模块请求时按域名自动带上。
   Future<void> setModuleCookies(Map<String, String> cookies) async {}
 
+  /// 把过验证时用的 UA 交给内核：cf_clearance 跟 UA 绑定，必须一致才生效。
+  Future<void> setModuleUserAgents(Map<String, String> agents) async {}
+
   Future<String> installId() async => '';
   Future<SourceAccount> ensureGuestSourceAccount(String source) async =>
       sourceAccount(source);
@@ -1074,6 +1077,11 @@ class NativeRepository extends AppRepository {
   @override
   Future<void> setModuleCookies(Map<String, String> cookies) async {
     await _call({'action': 'moduleCookies', 'account': cookies});
+  }
+
+  @override
+  Future<void> setModuleUserAgents(Map<String, String> agents) async {
+    await _call({'action': 'moduleUserAgents', 'account': agents});
   }
 
   @override

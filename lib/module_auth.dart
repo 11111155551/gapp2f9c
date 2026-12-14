@@ -110,15 +110,22 @@ enum ModuleAuthKind { login, verify }
 
 /// 登录/验证状态与浏览器 Cookie 都存本机，Cookie 同步给内核使用。
 class ModuleAuthStore {
-  ModuleAuthStore._(this._preferences, this._records, this._cookies);
+  ModuleAuthStore._(
+    this._preferences,
+    this._records,
+    this._cookies,
+    this._userAgents,
+  );
 
   static const _recordsKey = 'moduleAuth.records';
   static const _cookiesKey = 'moduleAuth.cookies';
+  static const _userAgentsKey = 'moduleAuth.userAgents';
   static const _autoVerifyKey = 'moduleAuth.autoVerify';
 
   final SharedPreferences _preferences;
   Map<String, ModuleAuthRecord> _records;
   Map<String, String> _cookies;
+  Map<String, String> _userAgents;
 
   static Future<ModuleAuthStore> open() async {
     final preferences = await SharedPreferences.getInstance();
@@ -126,6 +133,7 @@ class ModuleAuthStore {
       preferences,
       _parseRecords(preferences.getString(_recordsKey) ?? ''),
       _parseCookies(preferences.getString(_cookiesKey) ?? ''),
+      _parseCookies(preferences.getString(_userAgentsKey) ?? ''),
     );
   }
 
@@ -216,6 +224,22 @@ class ModuleAuthStore {
     });
     await _preferences.setString(_cookiesKey, jsonEncode(_cookies));
   }
+
+  /// 记住验证/登录时内嵌浏览器用的 UA。
+  ///
+  /// cf_clearance 这类 Cookie 是跟 UA 绑定的，模块请求换一套 UA 就失效，
+  /// 表现成「验证页显示已验证、播放页还让去验证」。
+  Future<void> saveUserAgents(Map<String, String> values) async {
+    values.forEach((host, ua) {
+      final key = _normalizeHost(host);
+      final value = ua.trim();
+      if (key.isEmpty || value.isEmpty) return;
+      _userAgents[key] = value;
+    });
+    await _preferences.setString(_userAgentsKey, jsonEncode(_userAgents));
+  }
+
+  Map<String, String> get userAgents => Map.unmodifiable(_userAgents);
 
   Future<void> clearCookies() async {
     _cookies = {};
