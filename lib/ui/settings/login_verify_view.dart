@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../app_language.dart';
-import '../../app_proxy_http.dart';
+import '../../webview_proxy.dart';
 import '../../core_bridge.dart';
 import '../../module_auth.dart';
 import '../../source_account.dart';
@@ -28,6 +28,7 @@ class _LoginVerifyViewState extends State<LoginVerifyView> {
   bool _loading = true;
   bool _busy = false;
   String _error = '';
+  String _tunnelNote = '';
 
   AppRepository get _repository => AppScope.of(context).repository;
 
@@ -58,6 +59,7 @@ class _LoginVerifyViewState extends State<LoginVerifyView> {
       });
       await _refreshAccounts();
       await _pushCookies(store);
+      await _refreshTunnelNote();
       if (store.backgroundAutoVerify) {
         // 开关真起作用：进本页就自动开始验证第一个还没验证的模块，
         // 而不是只把状态存下来、点了什么都不发生。
@@ -72,6 +74,25 @@ class _LoginVerifyViewState extends State<LoginVerifyView> {
         _error = '$failure';
       });
     }
+  }
+
+  /// 把内嵌浏览器当前的出口写清楚，并顺手自测一次 CONNECT 通路。
+  Future<void> _refreshTunnelNote() async {
+    final address = appliedWebViewProxyAddress;
+    if (address == null) {
+      if (mounted) {
+        setState(() => _tunnelNote = tr('内嵌浏览器走系统网络：被墙的站点要先在系统里开代理'));
+      }
+      return;
+    }
+    final port = int.tryParse(address.split(':').last) ?? 0;
+    final ok = await probeWebViewProxy(port);
+    if (!mounted) return;
+    setState(() {
+      _tunnelNote = ok
+          ? tr('内嵌浏览器出口 {0}，通路正常', [address])
+          : tr('内嵌浏览器出口 {0} 连不通：节点或本地端口没起来', [address]);
+    });
   }
 
   /// 把本机存着的验证 Cookie 交给内核，供模块请求自动带上。
@@ -259,15 +280,14 @@ class _LoginVerifyViewState extends State<LoginVerifyView> {
     final loginModules = _loginModules;
     final verifyModules = _verifyModules;
     final pendingVerify = verifyModules.where((m) => !_verified(m)).length;
-    final tunnelUp = (appProxyAddress ?? '').isNotEmpty;
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
       children: [
-        if (tunnelUp)
+        if (_tunnelNote.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 8, bottom: 4),
             child: Text(
-              tr('当前开着 App 内节点代理：页面走的是系统网络，被墙的站点要先在系统里开代理才能打开'),
+              _tunnelNote,
               style: TextStyle(
                 fontSize: 12,
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
