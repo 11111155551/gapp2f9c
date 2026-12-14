@@ -33,7 +33,9 @@ import (
 	"golang.org/x/crypto/hkdf"
 )
 
-const proxyDialTimeout = 12 * time.Second
+// proxyDialTimeout 单次拨号上限。12 秒太长：节点半死时每个请求都要干等，
+// 页面上就是「一直转圈」。8 秒足够跨洋握手，失败也能更快换下一条。
+const proxyDialTimeout = 8 * time.Second
 
 func dialProxyNode(ctx context.Context, node proxyNode, target string) (net.Conn, error) {
 	if !node.supported() {
@@ -155,7 +157,8 @@ func proxyDialTCP(ctx context.Context, address string) (net.Conn, error) {
 		for _, candidate := range hosts {
 			tried[candidate] = true
 		}
-		for _, candidate := range proxyDoHResolve(ctx, host) {
+		dohHosts := proxyDoHResolve(ctx, host)
+		for _, candidate := range dohHosts {
 			if tried[candidate] {
 				continue
 			}
@@ -163,6 +166,21 @@ func proxyDialTCP(ctx context.Context, address string) (net.Conn, error) {
 			conn, dialErr := proxyDialNetwork(ctx, "tcp4", net.JoinHostPort(candidate, port))
 			if dialErr == nil {
 				proxyTuneConn(conn)
+				// 系统 DNS 对这个域名给的是污染地址，DoH 给的那份才是对的：
+				// 写回缓存并排在最前，否则接下来 5 分钟里每个新连接都要先
+				// 等系统地址超时一次，再走 DoH——就是「能上但慢得离谱」。
+				if len(dohHosts) > 0 {
+					ordered := make([]string, 0, len(dohHosts)+len(hosts))
+					ordered = append(ordered, candidate)
+					for _, item := range dohHosts {
+						if item != candidate {
+							ordered = append(ordered, item)
+						}
+					}
+					proxyDNSCache.Store(host, proxyResolvedIPs{
+						list: ordered, expires: time.Now().Add(30 * time.Minute),
+					})
+				}
 				if timing := proxyProbeFrom(ctx); timing != nil {
 					timing.tcpRTT = 1
 				}
@@ -235,9 +253,18 @@ var proxyDoHEndpoints = []struct {
 	{"https://120.53.53.53/dns-query", "doh.pub", "120.53.53.53:443"},
 }
 
+// proxyDoHResolve 三个端点并发问，谁先给出答案就用谁的。
+// 串行问的话，前两个端点被墙时要干等 8 秒，起播全卡在这里。
 func proxyDoHResolve(ctx context.Context, host string) []string {
-	for _, endpoint := range proxyDoHEndpoints {
-		if ips := proxyDoHQuery(ctx, endpoint.url, endpoint.sni, endpoint.host, host); len(ips) > 0 {
+	results := make(chan []string, len(proxyDoHEndpoints))
+	for index := range proxyDoHEndpoints {
+		go func(index int) {
+			endpoint := proxyDoHEndpoints[index]
+			results <- proxyDoHQuery(ctx, endpoint.url, endpoint.sni, endpoint.host, host)
+		}(index)
+	}
+	for range proxyDoHEndpoints {
+		if ips := <-results; len(ips) > 0 {
 			return ips
 		}
 		if ctx.Err() != nil {
@@ -296,7 +323,7 @@ func proxyDoHQuery(ctx context.Context, endpoint, sni, dialAddr, host string) []
 	return out
 }
 
-var proxyTLSSessionCache = utls.NewLRUClientSessionCache(64)
+var proxyTLSSessionCache = utls.NewLRUClientSessionCache(256)
 
 func proxyDialTLS(ctx context.Context, node proxyNode) (net.Conn, error) {
 	raw, err := proxyDialTCP(ctx, node.address())
@@ -440,13 +467,28 @@ func proxyWebSocketHandshake(conn net.Conn, host, path string) (*proxyWSConn, er
 	return &proxyWSConn{Conn: conn, reader: reader}, nil
 }
 
+// wsFramePool 复用 WebSocket 写缓冲。
+//
+// 视频播放时这块内存每秒要过几十次，每帧 make 一次就是持续的 GC 压力，
+// 表现是播一会儿就掉帧、卡一下。池化后写路径基本零分配。
+var wsFramePool = sync.Pool{
+	New: func() any {
+		buffer := make([]byte, 0, 64<<10)
+		return &buffer
+	},
+}
+
 func (conn *proxyWSConn) Write(payload []byte) (int, error) {
 	if len(payload) == 0 {
 		return 0, nil
 	}
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
-	frame := make([]byte, 0, len(payload)+14)
+	holder := wsFramePool.Get().(*[]byte)
+	frame := (*holder)[:0]
+	if cap(frame) < len(payload)+14 {
+		frame = make([]byte, 0, len(payload)+14)
+	}
 	frame = append(frame, 0x82)
 	switch {
 	case len(payload) < 126:
@@ -457,17 +499,26 @@ func (conn *proxyWSConn) Write(payload []byte) (int, error) {
 		frame = append(frame, 0x80|127)
 		frame = binary.BigEndian.AppendUint64(frame, uint64(len(payload)))
 	}
-	mask := make([]byte, 4)
-	if _, err := rand.Read(mask); err != nil {
-		return 0, err
-	}
-	frame = append(frame, mask...)
+	var mask [4]byte
+	_, _ = rand.Read(mask[:])
+	frame = append(frame, mask[:]...)
 	offset := len(frame)
 	frame = append(frame, payload...)
-	for index := range payload {
-		frame[offset+index] ^= mask[index%4]
+	// 掩码按 4 字节整体异或，逐字节的写法在视频码率下白白烧 CPU。
+	dst := frame[offset:]
+	word := binary.LittleEndian.Uint32(mask[:])
+	bulk := len(dst) &^ 3
+	for index := 0; index < bulk; index += 4 {
+		binary.LittleEndian.PutUint32(dst[index:],
+			binary.LittleEndian.Uint32(dst[index:])^word)
 	}
-	if _, err := conn.Conn.Write(frame); err != nil {
+	for index := bulk; index < len(dst); index++ {
+		dst[index] ^= mask[index%4]
+	}
+	_, err := conn.Conn.Write(frame)
+	*holder = frame[:0]
+	wsFramePool.Put(holder)
+	if err != nil {
 		return 0, err
 	}
 	return len(payload), nil

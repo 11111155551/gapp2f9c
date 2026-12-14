@@ -35,8 +35,8 @@ type nativeSourceProxy struct {
 func defaultResourceSettings() nativeResourceSettings {
 	return nativeResourceSettings{
 		ProxyMode:           "auto",
-		CatalogConcurrency:  3,
-		DownloadConcurrency: 2,
+		CatalogConcurrency:  6,
+		DownloadConcurrency: 4,
 		FilterHLSAds:        true,
 	}
 }
