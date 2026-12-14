@@ -1363,6 +1363,10 @@ func proxyMeasureReason(err error) string {
 		return "节点返回 503（限流）"
 	case strings.Contains(text, "WebSocket 握手失败"):
 		return "WebSocket 被节点拒绝"
+	case strings.Contains(text, "TLS 握手被重置"), strings.Contains(text, "uTLS 握手失败"):
+		return "TLS 握手被重置"
+	case strings.Contains(text, "REALITY 握手失败"):
+		return "REALITY 握手被重置"
 	case strings.Contains(lower, "i/o timeout"), strings.Contains(lower, "deadline exceeded"):
 		return "连接超时"
 	case strings.Contains(lower, "connection refused"):
