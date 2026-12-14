@@ -34,6 +34,9 @@ import (
 // 机场那边按并发数踢人，表现就是「节点老是掉」；这里排队限流。
 const proxyMaxConcurrentTunnels = 12
 
+// 一次最多几个节点同时拨，先通先用。
+const proxyDialRaceWidth = 3
+
 const (
 	proxyAgentDefaultPort = 31600
 	proxyAgentMaxNodes    = 2000
@@ -367,35 +370,78 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	var lastErr error
+	// 几个候选并行拨号，谁先通就用谁：串行一个个试的话，一个请求要等
+	// 好几个 8 秒超时，表现出来就是「一直转圈、连不上」。
+	type dialResult struct {
+		index   int
+		node    proxyNode
+		conn    net.Conn
+		release func()
+		err     error
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), proxyDialTimeout)
+	defer cancel()
+	results := make(chan dialResult, len(candidates))
+	launched := 0
 	for index, node := range candidates {
 		release := agent.acquireTunnel()
 		if release == nil {
-			return nil, errors.New("代理连接已满，稍后重试")
+			break
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), proxyDialTimeout)
-		conn, dialErr := dialProxyNode(ctx, node, target)
-		cancel()
-		if dialErr == nil {
-			if index > 0 {
+		launched++
+		go func(index int, node proxyNode, release func()) {
+			conn, dialErr := dialProxyNode(ctx, node, target)
+			if dialErr != nil {
+				release()
+				release = nil
+				conn = nil
+			}
+			results <- dialResult{index: index, node: node, conn: conn, release: release, err: dialErr}
+		}(index, node, release)
+	}
+	var lastErr error
+	for pending := launched; pending > 0; pending-- {
+		result := <-results
+		if result.err == nil && result.conn != nil {
+			// 赢了：取消其余在途拨号，并把它们的结果收干净，别漏隧道名额。
+			cancel()
+			go func(left int) {
+				for i := 0; i < left; i++ {
+					rest := <-results
+					if rest.conn != nil {
+						_ = rest.conn.Close()
+					}
+					if rest.release != nil {
+						rest.release()
+					}
+				}
+			}(pending - 1)
+			if result.index > 0 {
 				agent.mu.Lock()
-				agent.note("节点不通，自动切到 " + node.displayName())
-				agent.settings.SelectedID = node.ID
+				agent.note("节点不通，自动切到 " + result.node.displayName())
+				agent.settings.SelectedID = result.node.ID
 				agent.saveLocked()
 				agent.mu.Unlock()
 			}
 			return &proxyReleaseConn{
 				Conn: &proxyTrafficConn{
-					Conn:    conn,
-					counter: agent.trafficCounter(node.ID),
+					Conn:    result.conn,
+					counter: agent.trafficCounter(result.node.ID),
 					agent:   agent,
-					nodeID:  node.ID,
+					nodeID:  result.node.ID,
 				},
-				release: release,
+				release: result.release,
 			}, nil
 		}
-		release()
-		lastErr = dialErr
+		if result.err != nil {
+			lastErr = result.err
+		}
+	}
+	if launched == 0 {
+		lastErr = errors.New("代理连接已满，稍后重试")
+	}
+	if lastErr == nil {
+		lastErr = errors.New("所有节点都连不上")
 	}
 	if lastErr != nil {
 		agent.mu.Lock()
@@ -469,7 +515,7 @@ func (agent *proxyAgent) acquireTunnel() func() {
 	}
 	slots := agent.tunnelSlots
 	agent.mu.Unlock()
-	timer := time.NewTimer(8 * time.Second)
+	timer := time.NewTimer(3 * time.Second)
 	defer timer.Stop()
 	select {
 	case slots <- struct{}{}:
@@ -508,16 +554,27 @@ func (agent *proxyAgent) candidateNodesLocked() ([]proxyNode, error) {
 		if node.ID == selected.ID || !node.supported() {
 			continue
 		}
-		if agent.settings.Delays[node.ID] <= 0 {
-			continue
-		}
+		// 没测过速、或者被记过一次「不回数据」的节点也要留在候选池里，
+		// 只是排在后面。否则一次误判就能把整池节点排除干净，变成全站连不上。
 		rest = append(rest, node)
 	}
 	sort.SliceStable(rest, func(i, j int) bool {
-		return agent.settings.Delays[rest[i].ID] < agent.settings.Delays[rest[j].ID]
+		// 先用不需要 Vision 流控的节点，Vision 的实现万一不稳也还有退路。
+		if rest[i].Vision != rest[j].Vision {
+			return !rest[i].Vision
+		}
+		left := agent.settings.Delays[rest[i].ID]
+		right := agent.settings.Delays[rest[j].ID]
+		if (left > 0) != (right > 0) {
+			return left > 0
+		}
+		if left > 0 && right > 0 && left != right {
+			return left < right
+		}
+		return false
 	})
 	for _, node := range rest {
-		if len(candidates) >= 3 {
+		if len(candidates) >= proxyDialRaceWidth {
 			break
 		}
 		candidates = append(candidates, node)
@@ -818,6 +875,8 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 	keep := ""
 	fallback := ""
 	visionCount := 0
+	plain := ""
+	hysteria := ""
 	for _, node := range agent.settings.Nodes {
 		if !node.supported() {
 			continue
@@ -828,12 +887,21 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 		if fallback == "" {
 			fallback = node.ID
 		}
-		if !node.Vision {
-			keep = node.ID
-			break
+		// HY2 用的是官方 hysteria 客户端，实现最完整，优先用它；
+		// 其次是普通（非 Vision）节点。
+		if node.Type == "hysteria2" && hysteria == "" {
+			hysteria = node.ID
+		}
+		if !node.Vision && plain == "" {
+			plain = node.ID
 		}
 	}
-	if keep == "" {
+	switch {
+	case hysteria != "":
+		keep = hysteria
+	case plain != "":
+		keep = plain
+	default:
 		keep = fallback
 	}
 	agent.settings.SelectedID = keep
