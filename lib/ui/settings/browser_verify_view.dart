@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../app_language.dart';
+import '../../diary_service.dart';
 import '../../module_auth.dart';
 
 /// 浏览器里登录/过验证后回收的结果。
@@ -53,6 +54,9 @@ class _BrowserVerifyViewState extends State<BrowserVerifyView> {
   var _progress = 0;
   var _collecting = false;
   String _address = '';
+  // WKWebView 加载失败原来只是把转圈停掉，页面一片白，
+  // 看起来就是「点了没反应」，这里把失败原因留在页面上。
+  String _errorText = '';
 
   @override
   void initState() {
@@ -72,6 +76,7 @@ class _BrowserVerifyViewState extends State<BrowserVerifyView> {
               setState(() {
                 _loading = true;
                 _address = url;
+                _errorText = '';
               });
             }
           },
@@ -84,7 +89,23 @@ class _BrowserVerifyViewState extends State<BrowserVerifyView> {
             }
           },
           onWebResourceError: (error) {
-            if (mounted) setState(() => _loading = false);
+            if (!mounted) return;
+            // -999 是 iOS 主动取消（比如换页），不算失败。
+            final cancelled = error.errorCode == -999;
+            setState(() {
+              _loading = false;
+              if (!cancelled) {
+                _errorText = error.description.isEmpty
+                    ? tr('加载失败（{0}）', ['${error.errorCode}'])
+                    : tr('{0}（{1}）', [error.description, '${error.errorCode}']);
+              }
+            });
+            if (!cancelled) {
+              DiaryService.addThrottled(
+                'verify-load-${widget.url}',
+                '[Verify] 页面打不开：${widget.url} ${error.description}',
+              );
+            }
           },
         ),
       )
@@ -208,8 +229,77 @@ class _BrowserVerifyViewState extends State<BrowserVerifyView> {
               style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
             ),
           ),
-          Expanded(child: WebViewWidget(controller: _controller)),
+          Expanded(
+            child: Stack(
+              children: [
+                WebViewWidget(controller: _controller),
+                if (_errorText.isNotEmpty)
+                  Positioned.fill(child: _failure(context)),
+              ],
+            ),
+          ),
         ],
+      ),
+    );
+  }
+
+  /// 加载失败时给一个能看懂的页面：原因 + 重试 + 复制网址。
+  Widget _failure(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return ColoredBox(
+      color: colors.surface,
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.cloud_off_rounded, size: 44, color: colors.onSurfaceVariant),
+              const SizedBox(height: 14),
+              Text(
+                tr('这个页面打不开'),
+                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                _errorText,
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13, color: colors.error),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                tr('被墙的站点只认系统级代理：先在手机上打开你的梯子（小火箭之类），再回来点重试。'),
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12.5, color: colors.onSurfaceVariant),
+              ),
+              const SizedBox(height: 18),
+              Wrap(
+                spacing: 10,
+                children: [
+                  FilledButton(
+                    onPressed: () {
+                      setState(() {
+                        _errorText = '';
+                        _loading = true;
+                      });
+                      _controller.loadRequest(Uri.parse(_address));
+                    },
+                    child: Text(tr('重试')),
+                  ),
+                  OutlinedButton(
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: _address));
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text(tr('网址已复制'))),
+                      );
+                    },
+                    child: Text(tr('复制网址')),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
