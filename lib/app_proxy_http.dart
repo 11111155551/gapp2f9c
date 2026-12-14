@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'diary_service.dart';
 import 'proxy_agent.dart';
+import 'webview_proxy.dart';
 
 /// 内置代理的本地端口地址，形如 `127.0.0.1:31600`；代理没开时为 null。
 ///
@@ -21,12 +22,17 @@ void syncAppProxy(ProxyAgentState state) {
     _dropDebounce?.cancel();
     _dropDebounce = null;
     _applyAppProxy('127.0.0.1:${state.port}');
+    // 内嵌浏览器走另一个 CONNECT 端口（WKWebView 不认 SOCKS5）。
+    unawaited(applyWebViewProxy(
+      state.webPort > 0 ? '127.0.0.1:${state.webPort}' : '',
+    ));
     return;
   }
   if (!state.enabled) {
     _dropDebounce?.cancel();
     _dropDebounce = null;
     _applyAppProxy(null);
+    unawaited(applyWebViewProxy(''));
     return;
   }
   // 还开着但端口没起来：多半是内核那一侧刚重启，马上切回直连
@@ -35,6 +41,7 @@ void syncAppProxy(ProxyAgentState state) {
   _dropDebounce ??= Timer(const Duration(seconds: 4), () {
     _dropDebounce = null;
     _applyAppProxy(null);
+    unawaited(applyWebViewProxy(''));
   });
 }
 
