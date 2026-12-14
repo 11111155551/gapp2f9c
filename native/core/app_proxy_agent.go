@@ -42,6 +42,13 @@ const proxyDialRaceWidth = 2
 // proxyDialAliveWindow 内拨通过的节点不再参与竞速。
 const proxyDialAliveWindow = 120 * time.Second
 
+// proxyDirectProbeTimeout 是「规则没表态」时先试直连的超时。
+// 短一些：墙外站在这一步注定失败，等太久反而比直接走代理还慢。
+const proxyDirectProbeTimeout = 4 * time.Second
+
+// proxyDirectBadWindow 记住「这个域名直连不通」多久。
+const proxyDirectBadWindow = 10 * time.Minute
+
 const (
 	proxyAgentDefaultPort = 31600
 	proxyAgentMaxNodes    = 2000
@@ -169,6 +176,8 @@ type proxyAgent struct {
 	nodeAlive map[string]time.Time
 	// dialFails 记录各节点连续拨号失败次数，用来判断该不该换选中节点。
 	dialFails map[string]int
+	// directState 记住各域名「直连到底通不通」，避免每开一个请求都重试一遍。
+	directState sync.Map
 	// webListener/webPort 是给内嵌浏览器用的 HTTP CONNECT 代理。
 	webListener net.Listener
 	webPort     int
@@ -371,17 +380,33 @@ func (conn *proxyTrafficConn) CloseWrite() error {
 }
 
 func (agent *proxyAgent) dial(target string) (net.Conn, error) {
+	host := target
+	if parsed, _, splitErr := net.SplitHostPort(target); splitErr == nil {
+		host = parsed
+	}
+	host = strings.ToLower(strings.Trim(host, "[]"))
+	if !agent.routeDestination(target) {
+		dialer := &net.Dialer{Timeout: proxyDialTimeout, KeepAlive: 30 * time.Second}
+		if proxyPrivateHost(host) || !agent.canFallbackToProxy(host) || agent.directKnownBad(host) {
+			conn, dialErr := dialer.Dial("tcp", target)
+			if dialErr != nil {
+				return nil, dialErr
+			}
+			return &proxyTrafficConn{Conn: conn, counter: agent.trafficCounter(proxyDirectTrafficKey)}, nil
+		}
+		// 规则没表态的站点：先直接试一次。通了就直连——国内站省掉一条隧道，
+		// 延迟比绕节点低得多；不通才走代理，结论记十秒到十分钟，下次不重复试。
+		probe := &net.Dialer{Timeout: proxyDirectProbeTimeout, KeepAlive: 30 * time.Second}
+		conn, dialErr := probe.Dial("tcp", target)
+		if dialErr == nil {
+			agent.noteDirectResult(host, true)
+			return &proxyTrafficConn{Conn: conn, counter: agent.trafficCounter(proxyDirectTrafficKey)}, nil
+		}
+		agent.noteDirectResult(host, false)
+	}
 	agent.mu.Lock()
 	candidates, err := agent.candidateNodesLocked()
 	agent.mu.Unlock()
-	if !agent.routeDestination(target) {
-		dialer := &net.Dialer{Timeout: proxyDialTimeout, KeepAlive: 30 * time.Second}
-		conn, dialErr := dialer.Dial("tcp", target)
-		if dialErr != nil {
-			return nil, dialErr
-		}
-		return &proxyTrafficConn{Conn: conn, counter: agent.trafficCounter(proxyDirectTrafficKey)}, nil
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -498,6 +523,44 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 		}
 	}
 	return nil, lastErr
+}
+
+type proxyDirectState struct {
+	bad bool
+	at  time.Time
+}
+
+// directKnownBad 判断这个域名最近是不是已经试过直连、试不通。
+func (agent *proxyAgent) directKnownBad(host string) bool {
+	value, ok := agent.directState.Load(host)
+	if !ok {
+		return false
+	}
+	entry, _ := value.(proxyDirectState)
+	return entry.bad && time.Since(entry.at) < proxyDirectBadWindow
+}
+
+// noteDirectResult 记住直连结果。通的也记：下次直接直连不再试探，
+// 国内站不用为每个请求付一次往返。
+func (agent *proxyAgent) noteDirectResult(host string, ok bool) {
+	agent.directState.Store(host, proxyDirectState{bad: !ok, at: time.Now()})
+}
+
+// canFallbackToProxy 判断直连失败时能不能改走节点。
+// 用户自己选了「直连」、或者域名明确在国内直连表里，就不回退：
+// 那种情况走隧道只会更慢，还白耗机场流量。
+func (agent *proxyAgent) canFallbackToProxy(host string) bool {
+	agent.mu.Lock()
+	mode := agent.settings.Mode
+	direct := append([]string(nil), agent.settings.DirectRules...)
+	agent.mu.Unlock()
+	if mode == "direct" {
+		return false
+	}
+	if proxySuffixMatch(host, direct) {
+		return false
+	}
+	return !proxySuffixMatch(host, proxyDirectSuffixes)
 }
 
 // noteDialResult 记录一次拨号结果：通了就记时间（后面 120 秒内不再竞速），
