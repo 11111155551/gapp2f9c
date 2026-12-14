@@ -54,6 +54,8 @@ func proxyDialReality(ctx context.Context, node proxyNode) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	// REALITY 也吃 TLS ClientHello，握手前同样要打散。
+	base = fragmentTLS(base)
 	serverName := node.SNI
 	if serverName == "" {
 		serverName = node.Server
