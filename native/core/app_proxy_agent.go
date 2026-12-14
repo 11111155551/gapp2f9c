@@ -32,10 +32,15 @@ import (
 // proxyMaxConcurrentTunnels 同时向节点开多少条隧道。
 // 每个目标请求都要新建一条 TLS/QUIC 隧道，播放拖动、封面并发一多，
 // 机场那边按并发数踢人，表现就是「节点老是掉」；这里排队限流。
-const proxyMaxConcurrentTunnels = 48
+const proxyMaxConcurrentTunnels = 128
 
-// 一次最多几个节点同时拨，先通先用。
+// proxyDialRaceWidth 是「选中节点最近没拨通过」时的并发拨号宽度。
+// 节点十秒内刚通过的话只用宽度 1：没必要每个请求都往两条隧道上各烧一次握手，
+// 机场按并发数计费/限速，这等于把可用额度砍掉一半。
 const proxyDialRaceWidth = 2
+
+// proxyDialAliveWindow 内拨通过的节点不再参与竞速。
+const proxyDialAliveWindow = 120 * time.Second
 
 const (
 	proxyAgentDefaultPort = 31600
@@ -159,6 +164,11 @@ type proxyAgent struct {
 	tunnelSlots chan struct{}
 	// nodeFails 记录各节点「只上行不下行」的连续次数。
 	nodeFails map[string]int
+	// nodeAlive 记录各节点最近一次拨通的时间：刚通的节点不必再并发第二条
+	// 来「竞速」，省一半握手和并发名额。
+	nodeAlive map[string]time.Time
+	// dialFails 记录各节点连续拨号失败次数，用来判断该不该换选中节点。
+	dialFails map[string]int
 	// webListener/webPort 是给内嵌浏览器用的 HTTP CONNECT 代理。
 	webListener net.Listener
 	webPort     int
@@ -375,6 +385,16 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 选中节点刚拨通过就直接用它，不再并发第二条来竞速。
+	agent.mu.Lock()
+	width := proxyDialRaceWidth
+	if last, ok := agent.nodeAlive[candidates[0].ID]; ok && time.Since(last) < proxyDialAliveWindow {
+		width = 1
+	}
+	agent.mu.Unlock()
+	if width < len(candidates) {
+		candidates = candidates[:width]
+	}
 	// 几个候选并行拨号，谁先通就用谁：串行一个个试的话，一个请求要等
 	// 好几个 8 秒超时，表现出来就是「一直转圈、连不上」。
 	type dialResult struct {
@@ -421,11 +441,18 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 					}
 				}
 			}(pending - 1)
+			agent.noteDialResult(result.node.ID, true)
+			// 竞速里「另一个节点先通了」不构成换节点的理由：每个请求都这么
+			// 判一次，选中节点就会来回漂，连接散到不同出口 IP 上，播放和
+			// 下载都更容易被机场限速。只有选中节点确实连续拨不通才换。
 			if result.index > 0 {
 				agent.mu.Lock()
-				agent.note("节点不通，自动切到 " + result.node.displayName())
-				agent.settings.SelectedID = result.node.ID
-				agent.saveLocked()
+				if agent.dialFails[candidates[0].ID] >= 2 {
+					agent.note("选中节点连续不通，已切到 " + result.node.displayName())
+					agent.settings.SelectedID = result.node.ID
+					agent.dialFails[candidates[0].ID] = 0
+					agent.saveLocked()
+				}
 				agent.mu.Unlock()
 			}
 			return &proxyReleaseConn{
@@ -440,6 +467,7 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 		}
 		if result.err != nil {
 			lastErr = result.err
+			agent.noteDialResult(result.node.ID, false)
 		}
 	}
 	if launched == 0 {
@@ -470,6 +498,30 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 		}
 	}
 	return nil, lastErr
+}
+
+// noteDialResult 记录一次拨号结果：通了就记时间（后面 120 秒内不再竞速），
+// 失败就累计，连续失败才允许换选中节点。
+func (agent *proxyAgent) noteDialResult(id string, ok bool) {
+	if id == "" {
+		return
+	}
+	agent.mu.Lock()
+	defer agent.mu.Unlock()
+	if ok {
+		if agent.nodeAlive == nil {
+			agent.nodeAlive = map[string]time.Time{}
+		}
+		agent.nodeAlive[id] = time.Now()
+		if agent.dialFails != nil {
+			agent.dialFails[id] = 0
+		}
+		return
+	}
+	if agent.dialFails == nil {
+		agent.dialFails = map[string]int{}
+	}
+	agent.dialFails[id]++
 }
 
 // noteNodeDead 记一次「只上行、不下行」：连续三次就把这个节点的
