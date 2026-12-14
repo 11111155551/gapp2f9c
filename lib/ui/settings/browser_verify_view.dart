@@ -8,6 +8,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import '../../app_language.dart';
 import '../../diary_service.dart';
 import '../../module_auth.dart';
+import '../../webview_proxy.dart';
 
 /// 浏览器里登录/过验证后回收的结果。
 class BrowserAuthResult {
@@ -225,9 +226,28 @@ class _BrowserVerifyViewState extends State<BrowserVerifyView> {
             width: double.infinity,
             color: colors.surfaceContainerLow,
             padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
-            child: Text(
-              tr('登录或过完验证后，点右上角「完成」把 Cookie 交给小果'),
-              style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  tr('登录或过完验证后，点右上角「完成」把 Cookie 交给小果'),
+                  style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+                ),
+                const SizedBox(height: 4),
+                // 出口写清楚：走 App 内代理还是系统网络，一眼能看出页面
+                // 打不开到底是代理没挂上，还是站点本身的问题。
+                Text(
+                  appliedWebViewProxyAddress == null
+                      ? tr('出口：系统网络')
+                      : tr('出口：{0}', [appliedWebViewProxyAddress!]),
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: appliedWebViewProxyAddress == null
+                        ? colors.onSurfaceVariant
+                        : colors.primary,
+                  ),
+                ),
+              ],
             ),
           ),
           Expanded(
