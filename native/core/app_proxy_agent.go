@@ -428,7 +428,9 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 	agent.mu.Unlock()
 	var fallback []proxyNode
 	if width < len(candidates) {
-		if width == 1 && len(candidates) > 1 {
+		// 锁定模式（默认）连备用都不碰：选中节点不通就明确报错，
+		// 出口 IP 一直是同一个，用户想换自己换，程序不替他做主。
+		if agent.settings.AutoSwitch && width == 1 && len(candidates) > 1 {
 			fallback = candidates[1:]
 		}
 		candidates = candidates[:width]
@@ -1033,6 +1035,13 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 	}
 	agent.mu.Lock()
 	previous := agent.settings.SelectedID
+	previousName := ""
+	for _, node := range agent.settings.Nodes {
+		if node.ID == previous {
+			previousName = node.displayName()
+			break
+		}
+	}
 	agent.settings.SubscriptionURL = address
 	agent.settings.SubscriptionName = subscriptionName
 	agent.settings.Nodes = nodes
@@ -1077,10 +1086,22 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 	// 订阅刷新不该动用户挑的节点：只要它还在新列表里就继续用它，
 	// 否则每次自动更新订阅都会把「定好的那个」换成系统觉得更好的。
 	if previous != "" {
+		matched := false
 		for _, node := range agent.settings.Nodes {
 			if node.ID == previous && node.supported() {
 				keep = previous
+				matched = true
 				break
+			}
+		}
+		// 机场改过名或改过端口，节点 ID 会跟着变；同名节点接着用，
+		// 别让一次订阅刷新就把用户定的节点悄悄换掉。
+		if !matched && previousName != "" {
+			for _, node := range agent.settings.Nodes {
+				if node.supported() && node.displayName() == previousName {
+					keep = node.ID
+					break
+				}
 			}
 		}
 	}
@@ -1154,6 +1175,13 @@ func (agent *proxyAgent) importManual(raw string) (proxyAgentStatus, error) {
 	agent.settings.Delays = map[string]int{}
 	agent.settings.Errors = map[string]string{}
 	previous := agent.settings.SelectedID
+	previousName := ""
+	for _, node := range agent.settings.Nodes {
+		if node.ID == previous {
+			previousName = node.displayName()
+			break
+		}
+	}
 	keep := ""
 	for _, node := range nodes {
 		if node.supported() {
@@ -1161,10 +1189,20 @@ func (agent *proxyAgent) importManual(raw string) (proxyAgentStatus, error) {
 			break
 		}
 	}
+	matched := false
 	for _, node := range nodes {
 		if node.ID == previous && node.supported() {
 			keep = previous
+			matched = true
 			break
+		}
+	}
+	if !matched && previousName != "" {
+		for _, node := range nodes {
+			if node.supported() && node.displayName() == previousName {
+				keep = node.ID
+				break
+			}
 		}
 	}
 	agent.settings.SelectedID = keep
