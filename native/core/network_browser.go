@@ -81,7 +81,10 @@ func (transport *huangguoBrowserTransport) createClient(proxy string) (browserHT
 		tlsclient.WithTimeoutSeconds(30),
 		tlsclient.WithCookieJar(tlsclient.NewCookieJar()),
 		tlsclient.WithTransportOptions(&tlsclient.TransportOptions{
-			IdleConnTimeout: &idleTimeout, MaxIdleConns: 8, MaxIdleConnsPerHost: 4,
+			// 模块抓取一页动辄十几个同域请求（列表 + 封面 + 分页）。原来只留
+			// 8/4 条空闲连接，超出就整条重来一遍 TCP+TLS，等于每个封面都重新
+			// 握手；连接池放大后这些请求共用已经建好的连接。
+			IdleConnTimeout: &idleTimeout, MaxIdleConns: 64, MaxIdleConnsPerHost: 16,
 			MaxResponseHeaderBytes: 1 << 20,
 		}),
 	}
@@ -159,6 +162,17 @@ func huangguoBrowserHeaders(request *http.Request) fhttp.Header {
 		headers["sec-fetch-site"] = []string{"none"}
 	} else if parsed, err := url.Parse(referer); err == nil && !strings.EqualFold(parsed.Host, request.URL.Host) {
 		headers["sec-fetch-site"] = []string{"cross-site"}
+	}
+	// 上面这套桌面 Chrome 指纹是写死的，会把验证时用的 UA 顶掉。
+	// cf_clearance 跟 UA 绑死，这边必须换回验证页那套 UA，否则一直 403。
+	if verified := sharedModuleUserAgents.userAgentFor(request.URL.String()); verified != "" {
+		headers["user-agent"] = []string{verified}
+		lowered := strings.ToLower(verified)
+		if strings.Contains(lowered, "iphone") || strings.Contains(lowered, "android") || strings.Contains(lowered, "mobile") {
+			headers["sec-ch-ua-mobile"] = []string{"?1"}
+			delete(headers, "sec-ch-ua")
+			delete(headers, "sec-ch-ua-platform")
+		}
 	}
 	return headers
 }
