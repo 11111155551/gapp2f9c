@@ -83,7 +83,7 @@ void installAppProxyOverrides() {
 Future<void> bootstrapAppProxy(
   Future<ProxyAgentState> Function() status,
 ) async {
-  for (var attempt = 0; attempt < 5; attempt++) {
+  for (var attempt = 0; attempt < 10; attempt++) {
     try {
       final state = await status();
       syncAppProxy(state);
@@ -92,6 +92,6 @@ Future<void> bootstrapAppProxy(
       // 内核没起来时保持直连，不影响启动。
       return;
     }
-    await Future<void>.delayed(const Duration(milliseconds: 1200));
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
   }
 }
