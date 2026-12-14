@@ -127,7 +127,8 @@ class _BrowserVerifyViewState extends State<BrowserVerifyView> {
   /// 页面加载完后回读一次实际内容，白屏才有据可查。
   Future<void> _probePage(String url) async {
     try {
-      final raw = await _controller.runJavaScript(
+      // runJavaScript 只负责执行、拿不到返回值，要结果得用 ReturningResult。
+      final raw = await _controller.runJavaScriptReturningResult(
         'JSON.stringify({t: document.title || "",'
         'n: (document.body ? document.body.innerText.length : 0),'
         'x: (document.body ? document.body.innerText.replace(/\\s+/g, " ").slice(0, 50) : "")})',
