@@ -108,9 +108,15 @@ class _LoginVerifyViewState extends State<LoginVerifyView> {
 
   /// 把本机存着的验证 Cookie 交给内核，供模块请求自动带上。
   Future<void> _pushCookies(ModuleAuthStore store) async {
-    if (store.cookies.isEmpty) return;
+    if (store.cookies.isEmpty && store.userAgents.isEmpty) return;
     try {
-      await _repository.setModuleCookies(store.cookies);
+      if (store.cookies.isNotEmpty) {
+        await _repository.setModuleCookies(store.cookies);
+      }
+      final agents = store.userAgents;
+      if (agents.isNotEmpty) {
+        await _repository.setModuleUserAgents(agents);
+      }
     } catch (_) {
       // 内核未就绪时忽略，下次进入会再推一次。
     }
@@ -245,6 +251,21 @@ class _LoginVerifyViewState extends State<LoginVerifyView> {
           'cookie': result.cookie,
           'ua': result.userAgent,
         });
+        // 登录拿到的会话 Cookie 同样跟 UA 绑定，一并记住。
+        final loginHost = result.host.isNotEmpty
+            ? result.host
+            : ModuleAuthStore.normalizeHost(
+                module.hosts.isEmpty ? '' : module.hosts.first,
+              );
+        if (loginHost.isNotEmpty && result.userAgent.trim().isNotEmpty) {
+          final bareHost = loginHost.startsWith('www.')
+              ? loginHost.substring(4)
+              : loginHost;
+          await store.saveUserAgents({
+            loginHost: result.userAgent,
+            bareHost: result.userAgent,
+          });
+        }
         await store.mark(module.id, ModuleAuthKind.login);
         if (mounted) setState(() => _auth[module.id] = account);
       } else {
@@ -261,6 +282,14 @@ class _LoginVerifyViewState extends State<LoginVerifyView> {
             host: result.cookie,
             bare: result.cookie,
           });
+          // cf_clearance 跟 UA 绑死：验证时用的这套 UA 也得记住，
+          // 模块发请求时内核会把它对齐，否则 cookie 直接作废。
+          if (result.userAgent.trim().isNotEmpty) {
+            await store.saveUserAgents({
+              host: result.userAgent,
+              bare: result.userAgent,
+            });
+          }
         }
         await store.mark(module.id, ModuleAuthKind.verify);
         await _pushCookies(store);
