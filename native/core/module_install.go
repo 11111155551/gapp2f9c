@@ -83,6 +83,9 @@ func moduleInfo(manifest ModuleManifest) nativeModuleInfo {
 		RequiresLogin: manifest.RequiresLogin,
 		Runtime:       manifest.Runtime,
 		ConfigURL:     catvodConfigURL(manifest),
+		// 能从磁盘读到 manifest，就说明这个模块确实装在机器上。
+		// 之前这里忘了置位，界面层按 installed 过滤后一个都筛不出来。
+		Installed: true,
 	}
 }
 
