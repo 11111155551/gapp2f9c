@@ -45,6 +45,25 @@ func (server *webviewConnectServer) handle(client net.Conn) {
 	if !strings.Contains(target, ":") {
 		target += ":443"
 	}
+	if webviewLoopback(target) {
+		// 系统代理指向本机时，WebView 连 127.0.0.1 上的本地服务也会被送进来；
+		// 这类目标必须自己直连，不能丢进隧道（隧道出去再回来必然是死的）。
+		local, err := net.DialTimeout("tcp", target, 8*time.Second)
+		if err != nil {
+			_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
+			return
+		}
+		defer local.Close()
+		if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+			return
+		}
+		go func() {
+			_, _ = io.Copy(local, reader)
+			_ = local.Close()
+		}()
+		_, _ = io.Copy(client, local)
+		return
+	}
 	upstream, err := server.agent.dial(target)
 	if err != nil {
 		_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
@@ -69,6 +88,23 @@ func (server *webviewConnectServer) forward(client net.Conn, reader *bufio.Reade
 	}
 	if !strings.Contains(host, ":") {
 		host += ":80"
+	}
+	if webviewLoopback(host) {
+		local, err := net.DialTimeout("tcp", host, 8*time.Second)
+		if err != nil {
+			_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
+			return
+		}
+		defer local.Close()
+		if err := request.Write(local); err != nil {
+			return
+		}
+		go func() {
+			_, _ = io.Copy(local, reader)
+			_ = local.Close()
+		}()
+		_, _ = io.Copy(client, local)
+		return
 	}
 	upstream, err := server.agent.dial(host)
 	if err != nil {
@@ -116,6 +152,25 @@ func (agent *proxyAgent) stopWebViewProxyLocked() {
 		agent.webListener = nil
 	}
 	agent.webPort = 0
+}
+
+// webviewLoopback 判断目标地址是不是本机。
+//
+// 系统代理一旦指到小果自己的端口，WebView 连 127.0.0.1 的本地服务（封面、
+// 播放网关、UI 自己的 HTTP 服务）也会被塞进来；这些必须直连。
+func webviewLoopback(target string) bool {
+	host := target
+	if parsed, _, err := net.SplitHostPort(target); err == nil {
+		host = parsed
+	}
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	if address := net.ParseIP(host); address != nil {
+		return address.IsLoopback()
+	}
+	return false
 }
 
 func itoa(value int) string {
