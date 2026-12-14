@@ -648,13 +648,6 @@ func (agent *proxyAgent) noteNodeDead(id string) {
 		return
 	}
 	agent.nodeFails[id] = 0
-	if agent.settings.Delays == nil {
-		agent.settings.Delays = map[string]int{}
-	}
-	if agent.settings.Delays[id] <= 0 {
-		return
-	}
-	agent.settings.Delays[id] = 0
 	name := ""
 	for _, node := range agent.settings.Nodes {
 		if node.ID == id {
@@ -662,8 +655,9 @@ func (agent *proxyAgent) noteNodeDead(id string) {
 			break
 		}
 	}
-	agent.note(name + " 连着三次不回数据，先跳过它")
-	agent.saveLocked()
+	// 延迟数字只由用户点「一键测速」刷新：这里只记一条日志，
+	// 不清 Delays、不落盘，免得界面上的数字自己变回「未测」。
+	agent.note(name + " 连着三次不回数据")
 }
 
 // noteNodeAlive 这条隧道有下行，说明节点是通的，把失败计数清零。
