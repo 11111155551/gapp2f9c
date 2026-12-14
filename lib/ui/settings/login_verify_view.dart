@@ -77,12 +77,22 @@ class _LoginVerifyViewState extends State<LoginVerifyView> {
   }
 
   /// 把内嵌浏览器当前的出口写清楚，并顺手自测一次 CONNECT 通路。
+  ///
+  /// 内嵌浏览器只有两个可能的出口：App 内代理的本地 CONNECT 端口，或者
+  /// 系统网络。系统网络这条路在 iOS 上不存在「WebView 单独的代理」，
+  /// 它实际吃的是系统级代理（小火箭这类），所以这里要把系统代理读出来，
+  /// 否则用户看到的只有一片白屏和一句「没收到 Cookie」。
   Future<void> _refreshTunnelNote() async {
     final address = appliedWebViewProxyAddress;
     if (address == null) {
-      if (mounted) {
-        setState(() => _tunnelNote = tr('内嵌浏览器走系统网络：被墙的站点要先在系统里开代理'));
-      }
+      final systemProxy = await readSystemProxy();
+      final upstream = systemProxyUpstream(systemProxy);
+      if (!mounted) return;
+      setState(() {
+        _tunnelNote = upstream == null
+            ? tr('内嵌浏览器走系统网络，系统里没开代理：被墙的站点会白屏，先去小火箭里打开全局代理')
+            : tr('内嵌浏览器走系统网络，系统代理 {0}：被墙的站点靠它出去', [upstream]);
+      });
       return;
     }
     final port = int.tryParse(address.split(':').last) ?? 0;
