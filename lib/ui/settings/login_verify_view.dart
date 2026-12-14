@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../app_language.dart';
+import '../../app_proxy_http.dart';
 import '../../core_bridge.dart';
 import '../../module_auth.dart';
 import '../../source_account.dart';
@@ -43,17 +44,27 @@ class _LoginVerifyViewState extends State<LoginVerifyView> {
     try {
       final store = await ModuleAuthStore.open();
       final modules = await _repository.modules();
+      // 内核返回的就是磁盘上已装的模块；installed 标记只作参考，
+      // 老旧包里的标记可能不全，不能因为它把整页筛成 0 个。
       final installed = modules
           .where((module) => module.installed)
           .toList(growable: false);
+      final listed = installed.isNotEmpty ? installed : modules;
       if (!mounted) return;
       setState(() {
         _store = store;
-        _modules = installed;
+        _modules = listed;
         _loading = false;
       });
       await _refreshAccounts();
       await _pushCookies(store);
+      if (store.backgroundAutoVerify) {
+        // 开关真起作用：进本页就自动开始验证第一个还没验证的模块，
+        // 而不是只把状态存下来、点了什么都不发生。
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !_busy) _verifyAll();
+        });
+      }
     } catch (failure) {
       if (!mounted) return;
       setState(() {
@@ -88,7 +99,7 @@ class _LoginVerifyViewState extends State<LoginVerifyView> {
 
   List<SourceModule> get _loginModules => [
     for (final module in _modules)
-      if (module.capabilities.contains('account')) module,
+      if (module.capabilities.contains('account') || module.loginRequired) module,
   ];
 
   List<SourceModule> get _verifyModules => [
@@ -248,9 +259,21 @@ class _LoginVerifyViewState extends State<LoginVerifyView> {
     final loginModules = _loginModules;
     final verifyModules = _verifyModules;
     final pendingVerify = verifyModules.where((m) => !_verified(m)).length;
+    final tunnelUp = (appProxyAddress ?? '').isNotEmpty;
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
       children: [
+        if (tunnelUp)
+          Padding(
+            padding: const EdgeInsets.only(top: 8, bottom: 4),
+            child: Text(
+              tr('当前开着 App 内节点代理：页面走的是系统网络，被墙的站点要先在系统里开代理才能打开'),
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
         _SectionTitle(
           title: tr('模块登录'),
           trailing: tr('{0} 个支持登录的模块', [loginModules.length]),
@@ -292,7 +315,7 @@ class _LoginVerifyViewState extends State<LoginVerifyView> {
               Expanded(
                 child: Text(
                   store.backgroundAutoVerify
-                      ? tr('背景自动验证已打开，开模块时自动验证')
+                      ? tr('背景自动验证已打开，进本页自动开始验证')
                       : tr('背景自动验证已关闭'),
                   style: TextStyle(
                     fontSize: 13,
