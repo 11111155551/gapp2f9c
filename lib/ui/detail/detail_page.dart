@@ -15,6 +15,8 @@ import '../../local_store.dart';
 import '../../models.dart';
 import '../../reserve/reservation_book.dart';
 import '../app_scope.dart';
+import '../../module_auth.dart';
+import '../settings/login_verify_view.dart';
 import '../search/search_page.dart';
 import '../theme/app_skin.dart';
 import '../downloads/download_picker_page.dart';
@@ -3540,6 +3542,16 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
 
   Widget _episodeError(DramaDetails details, bool autofocus) {
     final unavailable = details.errorCode == 'source_unavailable';
+    // 模块说「请点去验证」时，页面上就必须真有一个能点的入口。
+    // 以前这里只有「重试」，撞上需要登录/人机验证的站就成了一句话死路。
+    final needsVerify = !unavailable && _needsBrowserVerify(details.error);
+    if (needsVerify) {
+      // 这一笔很重要：验证页只列它认识的模块，不记下来用户就得自己翻。
+      final source = details.drama.source;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(ModuleAuthStore.noteVerifyNeeded(source));
+      });
+    }
     return StatusView(
       key: const ValueKey('error'),
       title: unavailable
@@ -3553,8 +3565,25 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
       icon: Icons.error_outline_rounded,
       action: unavailable ? null : tr('重试'),
       onAction: unavailable ? null : details.load,
+      secondaryAction: needsVerify ? tr('去验证') : null,
+      onSecondaryAction: needsVerify
+          ? () => openPage<void>(
+                context,
+                (_) => const LoginVerifyView(),
+              )
+          : null,
       autofocus: autofocus,
     );
+  }
+
+  /// 错误文案里出现这些词，说明卡在登录或人机验证上，重试是没用的。
+  static bool _needsBrowserVerify(String? error) {
+    final text = (error ?? '').toLowerCase();
+    return text.contains('验证') ||
+        text.contains('登录用户') ||
+        text.contains('cloudflare') ||
+        text.contains('cf_clearance') ||
+        text.contains('cf_challenge');
   }
 
   Widget _episodeTitle(DramaDetails details, _Metrics m) {
