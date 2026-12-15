@@ -365,9 +365,24 @@ func (agent *proxyAgent) saveLocked() {
 
 func (agent *proxyAgent) note(message string) {
 	agent.logs = append(agent.logs, time.Now().Format("15:04:05")+" "+message)
-	if len(agent.logs) > 40 {
-		agent.logs = agent.logs[len(agent.logs)-40:]
+	if len(agent.logs) > 200 {
+		agent.logs = agent.logs[len(agent.logs)-200:]
 	}
+}
+
+// nodeBrief 生成一条不带 uuid/密钥的节点摘要，用于代理日志定位用了哪个节点。
+func nodeBrief(node proxyNode) string {
+	parts := []string{node.displayName(), node.Type}
+	if node.Security != "" && node.Security != "none" {
+		parts = append(parts, node.Security)
+	}
+	if node.Network != "" && node.Network != "tcp" {
+		parts = append(parts, node.Network)
+	}
+	if node.Vision {
+		parts = append(parts, "vision")
+	}
+	return strings.Join(parts, "/") + " " + node.address()
 }
 
 // resume 在 App 启动时恢复上次开启状态；失败则退回直连，避免全部请求打空端口。
@@ -608,6 +623,7 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 				}
 			}(pending - 1)
 			agent.noteDialResult(result.node.ID, true)
+			agent.note("代理隧道已建立 → " + host + "（" + nodeBrief(result.node) + "）")
 			// 竞速里「另一个节点先通了」不构成换节点的理由：每个请求都这么
 			// 判一次，选中节点就会来回漂，连接散到不同出口 IP 上，播放和
 			// 下载都更容易被机场限速。只有选中节点确实连续拨不通才换。
@@ -651,7 +667,11 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 		}
 		agent.mu.Unlock()
 		agent.mu.Lock()
-		agent.note("节点连接失败：" + PublicError(lastErr).Error())
+		nodeLabel := ""
+		if len(candidates) > 0 {
+			nodeLabel = nodeBrief(candidates[0])
+		}
+		agent.note("节点连接失败：" + host + "（" + nodeLabel + "）：" + PublicError(lastErr).Error())
 		agent.mu.Unlock()
 		if engine := agent.engine; engine != nil && engine.downloader != nil {
 			engine.downloader.recordDiagnostic(diagnosticEvent{
@@ -1374,7 +1394,7 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 	agent.lastError = ""
 	agent.note(fmt.Sprintf("订阅导入成功：%d 个节点（%s）", len(agent.settings.Nodes), proxyNodeSummary(agent.settings.Nodes)))
 	if visionCount > 0 {
-		agent.note(fmt.Sprintf("其中 %d 个是 Vision 节点，本机不支持其流控，连上会断；已优先选用普通节点", visionCount))
+		agent.note(fmt.Sprintf("其中 %d 个是 Vision（xtls-rprx-vision）节点，已按 Vision 流控封装", visionCount))
 	}
 	agent.saveLocked()
 	if agent.running && keep == "" {

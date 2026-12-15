@@ -32,6 +32,7 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
   String _busyLabel = '';
   bool _expanded = false;
   bool _autoExpanded = false;
+  bool _logsExpanded = false;
 
   @override
   void initState() {
@@ -367,6 +368,47 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
             onTap: widget.editable && !_busy
                 ? () => _run((repository) => repository.proxyAgentClear())
                 : null,
+          ),
+        if (_state.logs.isNotEmpty)
+          SettingsTile(
+            title: tr('代理日志'),
+            subtitle: _state.logs.last,
+            value: '${_state.logs.length}',
+            onTap: () {
+              setState(() => _logsExpanded = !_logsExpanded);
+              if (_logsExpanded) _reload();
+            },
+            trailing: Icon(
+              _logsExpanded
+                  ? Icons.expand_less_rounded
+                  : Icons.expand_more_rounded,
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        if (_logsExpanded && _state.logs.isNotEmpty)
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 200),
+            child: ListView.builder(
+              shrinkWrap: true,
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              itemCount: _state.logs.length,
+              itemBuilder: (context, index) {
+                final line = _state.logs[_state.logs.length - 1 - index];
+                return Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 2,
+                  ),
+                  child: Text(
+                    line,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontFamily: 'monospace',
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                );
+              },
+            ),
           ),
         if (_error.isNotEmpty || _state.error.isNotEmpty)
           SettingsTile(
