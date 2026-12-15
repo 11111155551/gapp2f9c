@@ -183,6 +183,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     FocusManager.instance.addListener(_followFocus);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
+      unawaited(_resetToStartSource());
       try {
         await offerRestoredModules(context, widget.store);
       } catch (_) {}
@@ -362,6 +363,19 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   /// 启动默认落在红果短剧的预览流上（站源 id 固定为 hongguo）。
   static const String _startTab = hongguoSourceId;
+
+  /// 冷启动把站源拉回红果。站源跟着上次的选择写进 settings，
+  /// 不重置的话重开 App 还停在退出前那个模块的首页，像没退出去。
+  Future<void> _resetToStartSource() async {
+    final store = widget.store;
+    if (store.source == _startTab) return;
+    if (!SourceSite.isAvailable(_startTab)) return;
+    if (!store.sourceEnabled(_startTab)) return;
+    if (!store.allowsSource(_startTab)) return;
+    try {
+      await store.setSource(_startTab);
+    } catch (_) {}
+  }
 
   void _tap(AppTab tab) {
     if (tab != _tab) return _select(tab);
