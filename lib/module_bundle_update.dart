@@ -187,6 +187,17 @@ abstract final class ModuleBundleUpdate {
   /// 额外挂的模块源（用户自己加的别人仓库），存在偏好里，一行一个。
   static const extraSourcesKey = 'moduleBundle.extraSources.v1';
 
+  /// 自动扫描别人的仓库。默认开：fork 了本仓库、并且放了模块清单的，
+  /// 都会被自动拉进来比对版本，用户不用记地址。
+  static const autoDiscoverKey = 'moduleBundle.autoDiscover.v1';
+
+  static const _ownSlug = '11111155551/guoapp';
+  static var _discovered = const <ModuleBundleSource>[];
+  static var _discoveredAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// 上一次扫描到的别人的仓库，给界面展示用。
+  static List<ModuleBundleSource> get discovered => _discovered;
+
   static const manifestPath = 'modules-latest.json';
   static const _lastRunKey = 'moduleBundleUpdate.lastRun.v1';
   static const _interval = Duration(hours: 6);
@@ -276,10 +287,12 @@ abstract final class ModuleBundleUpdate {
   static Future<List<ModuleBundlePending>> pending(
     AppRepository repository, {
     List<ModuleBundleSource> extras = const [],
+    bool autoDiscover = false,
   }) async {
     final sources = <ModuleBundleSource>[
       ModuleBundleSource.own,
       ...extras,
+      if (autoDiscover) ...await discover(),
     ];
     List<SourceModule> installed;
     try {
@@ -333,6 +346,92 @@ abstract final class ModuleBundleUpdate {
       return a.name.compareTo(b.name);
     });
     return out;
+  }
+
+  /// 自动找别人的模块仓库，不需要用户记地址：
+  /// ① 先列直接 fork 了本仓库的；
+  /// ② 再全网搜一遍名字里带 guoapp、或 README 里提到 candy-module-pack 的仓库
+  ///    （独立仓库不会出现在 fork 列表里，只能靠搜）；
+  /// ③ 逐个探测根目录有没有 modules-latest.json，只留真有清单的。
+  /// 未认证的 GitHub API 每小时 60 次（搜索 10 次/分钟），所以结果缓存半小时。
+  static Future<List<ModuleBundleSource>> discover({bool force = false}) async {
+    if (!force &&
+        DateTime.now().difference(_discoveredAt) <
+            const Duration(minutes: 30)) {
+      return _discovered;
+    }
+    final candidates = <String>{};
+    try {
+      final decoded = jsonDecode(
+        utf8.decode(
+          await _get(
+            'https://api.github.com/repos/$_ownSlug/forks'
+            '?per_page=30&sort=newest',
+          ),
+        ),
+      );
+      if (decoded is List) {
+        for (final item in decoded) {
+          final slug = _repoSlug(item);
+          if (slug != null) candidates.add(slug);
+        }
+      }
+    } catch (_) {
+      // 列 fork 失败不影响搜索那条路
+    }
+    for (final query in const [
+      'guoapp in:name',
+      '"candy-module-pack" in:readme',
+    ]) {
+      try {
+        final decoded = jsonDecode(
+          utf8.decode(
+            await _get(
+              'https://api.github.com/search/repositories'
+              '?q=${Uri.encodeQueryComponent(query)}&per_page=20&sort=updated',
+            ),
+          ),
+        );
+        if (decoded is Map && decoded['items'] is List) {
+          for (final item in decoded['items'] as List) {
+            final slug = _repoSlug(item);
+            if (slug != null) candidates.add(slug);
+          }
+        }
+      } catch (_) {
+        // 搜索被限流就跳过这一路，下次再试
+      }
+    }
+    candidates.remove(_ownSlug);
+    final found = <ModuleBundleSource>[];
+    await Future.wait([
+      for (final slug in candidates.take(12))
+        () async {
+          final source = ModuleBundleSource.parse(slug);
+          if (source == null) return;
+          final manifest = await _tryLoadManifest(source);
+          if (manifest != null && manifest.entries.isNotEmpty) {
+            found.add(source);
+          }
+        }(),
+    ]);
+    found.sort((a, b) => a.label.compareTo(b.label));
+    _discovered = found;
+    _discoveredAt = DateTime.now();
+    return found;
+  }
+
+  /// 从 GitHub 的仓库对象里取 owner/repo/默认分支。
+  static String? _repoSlug(Object? item) {
+    if (item is! Map) return null;
+    final owner = item['owner'];
+    final login = owner is Map ? '${owner['login'] ?? ''}' : '';
+    final name = '${item['name'] ?? ''}';
+    final branch = '${item['default_branch'] ?? 'main'}';
+    final trimmed = login.trim();
+    final repo = name.trim();
+    if (trimmed.isEmpty || repo.isEmpty) return null;
+    return '$trimmed/$repo/${branch.trim().isEmpty ? 'main' : branch.trim()}';
   }
 
   /// 只安装选中的那几条，其余模块一律不动。
