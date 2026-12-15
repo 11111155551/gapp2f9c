@@ -1,3 +1,10 @@
+triggering:
+  events:
+    - push
+  branch_patterns:
+    - pattern: 'main'
+      include: true
+  cancel_previous_builds: true
 workflows:
   ios-unsigned:
     name: iOS unsigned (小果)
