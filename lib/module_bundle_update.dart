@@ -225,7 +225,6 @@ abstract final class ModuleBundleUpdate {
       final current = versions[entry.key];
       final newer =
           current == null || _compareVersion(entry.value.version, current) > 0;
-      if (!newer) continue;
       if (entry.value.file.isEmpty) continue;
       out.add(
         ModuleBundlePending(
@@ -236,10 +235,13 @@ abstract final class ModuleBundleUpdate {
           localVersion: current ?? '',
           remoteVersion: entry.value.version,
           isNew: current == null,
+          hasUpdate: newer,
         ),
       );
     }
+    // 要更新的排最前面（新增的再靠前），已经是最新的沉到后面
     out.sort((a, b) {
+      if (a.hasUpdate != b.hasUpdate) return a.hasUpdate ? -1 : 1;
       if (a.isNew != b.isNew) return a.isNew ? -1 : 1;
       return a.name.compareTo(b.name);
     });
@@ -341,6 +343,32 @@ abstract final class ModuleBundleUpdate {
     Set<String> files,
   ) async {
     Object? last;
+    // 先按单模块挨个下：一个模块也就几十 KB，比 2 MB 的整包快得多，
+    // 而且一条失败只丢一条——以前整包一旦解析不出来，整批一起完蛋。
+    var singleDone = 0;
+    var attempted = 0;
+    for (final entry in manifest.entries.values) {
+      if (entry.file.isEmpty || !files.contains(entry.file)) continue;
+      attempted += 1;
+      final path = 'modules/${entry.file}';
+      for (final host in _hosts) {
+        try {
+          final bytes = await _get('$host$path');
+          singleDone += await installModuleArchiveBytes(
+            repository,
+            store,
+            bytes,
+            name: entry.file,
+          );
+          break;
+        } catch (error) {
+          last = error;
+        }
+      }
+    }
+    if (singleDone > 0) return singleDone;
+    if (attempted == 0) return 0;
+    // 单模块一个都没装上，退回「下整包再挑」的老路
     for (final host in _hosts) {
       Uint8List bytes;
       try {
@@ -448,6 +476,7 @@ class ModuleBundlePending {
     required this.localVersion,
     required this.remoteVersion,
     required this.isNew,
+    this.hasUpdate = true,
   });
 
   final String id;
@@ -465,4 +494,7 @@ class ModuleBundlePending {
 
   /// 本地还没有这个模块（属于新增，不是升级）。
   final bool isNew;
+
+  /// 云端版本比本地新（false 表示已经是最新，只做展示）。
+  final bool hasUpdate;
 }
