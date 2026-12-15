@@ -93,8 +93,9 @@ func TestBundledModulesInstallRespectRemovalAndVersions(t *testing.T) {
 		t.Fatalf("reinstalling bundled module installed %q", installedVersion())
 	}
 
-	// 同名第三方替换版（清单字节与内置不一致）卸载后恢复内置原版，
-	// 不写移除标记，默认站源不会彻底消失。
+	// 同名第三方替换版（清单字节与内置不一致）卸载后同样真正消失：
+	// 写移除标记，不再偷偷把内置原版装回来，否则用户点「卸载」后
+	// 站源又出现、再点安装显示成「更新」而不是「安装」。
 	loadedModules.Lock()
 	err = d.writeModuleLocked("jsexample", withVersion("2.0.0"), code)
 	loadedModules.Unlock()
@@ -105,11 +106,11 @@ func TestBundledModulesInstallRespectRemovalAndVersions(t *testing.T) {
 	if _, err := engine.uninstallModule("jsexample"); err != nil {
 		t.Fatal(err)
 	}
-	if installedVersion() != "1.2.0" || !nativeSourceAvailable("jsexample") {
-		t.Fatalf("bundled module was not restored after uninstalling replacement: %q", installedVersion())
+	if nativeSourceAvailable("jsexample") {
+		t.Fatal("uninstalling replacement left the bundled module installed")
 	}
-	if d.removedBundledModules()["jsexample"] {
-		t.Fatal("uninstalling replacement wrote the removal mark")
+	if !d.removedBundledModules()["jsexample"] {
+		t.Fatal("uninstalling replacement did not write the removal mark")
 	}
 
 	loadedModules.Lock()
@@ -123,6 +124,11 @@ func TestBundledModulesInstallRespectRemovalAndVersions(t *testing.T) {
 		t.Fatalf("newer user install was replaced by %q", installedVersion())
 	}
 
+	// 清掉上面卸载写下的移除标记：这一段单独验证
+	// 「内置版比磁盘上的旧版新时会自动升回去」。
+	if err := d.markBundledRemoved("jsexample", false); err != nil {
+		t.Fatal(err)
+	}
 	loadedModules.Lock()
 	err = d.writeModuleLocked("jsexample", withVersion("1.1.0"), code)
 	loadedModules.Unlock()
