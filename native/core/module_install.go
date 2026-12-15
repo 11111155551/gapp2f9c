@@ -171,6 +171,11 @@ func (engine *nativeEngine) prepareModule(ctx context.Context, file, address, in
 	token := make([]byte, 16)
 	_, _ = rand.Read(token)
 	info := moduleInfo(module.manifest)
+	// 预览阶段还不知道这台机器上装没装：先按「未安装」处理，
+	// 下面读到磁盘上的 manifest 再置位。
+	// 以前直接沿用 moduleInfo 里的 true，于是新装任何一个模块，
+	// 弹窗标题都写「更新 xxx？」，看着就像「卸载没生效、还在更新」。
+	info.Installed = false
 	info.Token = hex.EncodeToString(token)
 	info.Bundled = isBundledModule(module.manifest.ID)
 	if err := os.WriteFile(filepath.Join(folder, info.Token+".zip"), raw, 0o600); err != nil {
@@ -227,22 +232,17 @@ func (engine *nativeEngine) uninstallModule(name string) (map[string]any, error)
 	d := engine.downloader
 	loadedModules.Lock()
 	defer loadedModules.Unlock()
-	// 区分当前装的是内置原版还是第三方同名替换版：原版允许真正卸载
-	// （写 .bundled-removed 标记，重启不再装回）；替换版卸载后恢复内置原版。
-	bundledOriginal := false
-	if isBundledModule(name) {
-		bundledOriginal = d.isBundledOriginalLocked(name)
-	}
 	if err := os.RemoveAll(filepath.Join(d.moduleRoot(), name)); err != nil {
 		return nil, err
 	}
 	d.removeModuleDynamicHosts(name)
 	switch {
-	case isBundledModule(name) && !bundledOriginal:
-		if err := d.restoreBundledModuleLocked(name); err != nil {
-			return nil, err
-		}
 	case isBundledModule(name):
+		// 内置站源也按「卸载就是卸载」处理：写 .bundled-removed 标记，
+		// 之后启动不再把内置版写回来。
+		// 以前同名替换版卸载后会恢复内置原版，结果是用户点了卸载、
+		// 站源自己又回来，再点安装按钮显示成「更新」而不是「安装」。
+		// 需要内置版时从「内置」页签重新安装即可（install 会清这个标记）。
 		if err := d.markBundledRemoved(name, true); err != nil {
 			return nil, err
 		}
