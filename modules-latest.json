@@ -1,7 +1,7 @@
 {
   "format": "candy-module-pack",
   "bundle": "guoapp-modules-optimized.zip",
-  "count": 156,
+  "count": 187,
   "modules": {
     "17rip": {
       "version": "1.0.453",
@@ -12,6 +12,16 @@
       "version": "1.0.6",
       "name": "18J.TV",
       "file": "18jtv-1.0.6.zip"
+    },
+    "3movs": {
+      "version": "1.0.2",
+      "name": "3Movs",
+      "file": "3movs-1.0.2.zip"
+    },
+    "5lxtv": {
+      "version": "1.0.4",
+      "name": "5L",
+      "file": "5lxtv-1.0.4.zip"
     },
     "69shuba": {
       "version": "1.0.423",
@@ -42,6 +52,16 @@
       "version": "1.0.304",
       "name": "123AV·成人视频",
       "file": "av123-1.0.304.zip"
+    },
+    "av8d": {
+      "version": "1.1.0",
+      "name": "AV8D",
+      "file": "av8d-1.1.0.zip"
+    },
+    "avple": {
+      "version": "1.0.4",
+      "name": "AVPLE",
+      "file": "avple-1.0.4.zip"
     },
     "bantang": {
       "version": "1.2.5",
@@ -83,6 +103,11 @@
       "name": "51吃瓜",
       "file": "cg51-1.1.1.zip"
     },
+    "cg91": {
+      "version": "1.0.1",
+      "name": "91吃瓜",
+      "file": "cg91-1.0.1.zip"
+    },
     "chaoliu": {
       "version": "1.0.403",
       "name": "潮流AV",
@@ -93,10 +118,20 @@
       "name": "橙果短剧",
       "file": "chengguo-1.0.3.zip"
     },
+    "chinax": {
+      "version": "1.0.2",
+      "name": "中国X站",
+      "file": "chinax-1.0.2.zip"
+    },
     "cosplaytele": {
       "version": "1.0.205",
       "name": "CosplayTele·COS图集",
       "file": "cosplaytele-1.0.205.zip"
+    },
+    "crdj": {
+      "version": "1.0.2",
+      "name": "91短剧",
+      "file": "crdj-1.0.2.zip"
     },
     "crdj91": {
       "version": "1.0.395",
@@ -123,10 +158,20 @@
       "name": "51短剧",
       "file": "dj51-1.0.1.zip"
     },
+    "djweb51": {
+      "version": "1.0.2",
+      "name": "51短剧",
+      "file": "djweb51-1.0.2.zip"
+    },
     "dsd": {
       "version": "1.0.395",
       "name": "帝果",
       "file": "dsd-1.0.395.zip"
+    },
+    "duanju-one": {
+      "version": "1.0.0",
+      "name": "短剧one",
+      "file": "duanju-one-1.0.0.zip"
     },
     "duanju51": {
       "version": "1.0.330",
@@ -238,6 +283,11 @@
       "name": "韩小圈",
       "file": "hanxiaoquan-1.0.283.zip"
     },
+    "heitao": {
+      "version": "1.0.1",
+      "name": "黑桃",
+      "file": "heitao-1.0.1.zip"
+    },
     "hentaihaven": {
       "version": "1.0.178",
       "name": "HentaiHaven·里番",
@@ -262,6 +312,11 @@
       "version": "1.0.254",
       "name": "HqPorner·4K成人",
       "file": "hqporner-1.0.254.zip"
+    },
+    "hscangku": {
+      "version": "1.2.6",
+      "name": "黄色仓库",
+      "file": "hscangku-1.2.6.zip"
     },
     "hsck123": {
       "version": "1.0.157",
@@ -373,6 +428,16 @@
       "name": "Jable🔞",
       "file": "jable-xg-1.0.2.zip"
     },
+    "javrate": {
+      "version": "1.0.8",
+      "name": "Javrate",
+      "file": "javrate-1.0.8.zip"
+    },
+    "javtiful": {
+      "version": "1.0.3",
+      "name": "Javtiful",
+      "file": "javtiful-1.0.3.zip"
+    },
     "jinguoduanju": {
       "version": "1.0.314",
       "name": "禁果短剧",
@@ -383,6 +448,11 @@
       "name": "禁漫天堂",
       "file": "jmcomic-1.0.377.zip"
     },
+    "jptt": {
+      "version": "1.0.2",
+      "name": "禁片天堂",
+      "file": "jptt-1.0.2.zip"
+    },
     "jxx": {
       "version": "1.0.3",
       "name": "JXX",
@@ -392,6 +462,11 @@
       "version": "1.0.344",
       "name": "咖啡体育",
       "file": "kafeizhibo-1.0.344.zip"
+    },
+    "kanliao": {
+      "version": "1.0.5",
+      "name": "今日看料",
+      "file": "kanliao-1.0.5.zip"
     },
     "kkys": {
       "version": "1.0.283",
@@ -463,6 +538,11 @@
       "name": "梦影资源社",
       "file": "mengying-1.0.436.zip"
     },
+    "mg2048": {
+      "version": "1.5.0",
+      "name": "2048核基地",
+      "file": "mg2048-1.5.0.zip"
+    },
     "missav": {
       "version": "1.0.447",
       "name": "MissAV·无码视频",
@@ -483,10 +563,20 @@
       "name": "MyComic·本子漫画",
       "file": "mycomic-1.0.291.zip"
     },
+    "myjav": {
+      "version": "1.0.3",
+      "name": "MyJav",
+      "file": "myjav-1.0.3.zip"
+    },
     "nhentai": {
       "version": "1.0.167",
       "name": "nhentai·同人本",
       "file": "nhentai-1.0.167.zip"
+    },
+    "njavtv": {
+      "version": "1.0.2",
+      "name": "nJAV",
+      "file": "njavtv-1.0.2.zip"
     },
     "nudecosplay": {
       "version": "1.0.206",
@@ -517,6 +607,21 @@
       "version": "1.0.3",
       "name": "ONE一个",
       "file": "one-1.0.3.zip"
+    },
+    "p91": {
+      "version": "3.5.0",
+      "name": "91porn",
+      "file": "p91-3.5.0.zip"
+    },
+    "p91a": {
+      "version": "1.10.2",
+      "name": "91porna",
+      "file": "p91a-1.10.2.zip"
+    },
+    "p91y": {
+      "version": "1.2.7",
+      "name": "九色 91porny",
+      "file": "p91y-1.2.7.zip"
     },
     "pixibb": {
       "version": "1.0.207",
@@ -603,10 +708,20 @@
       "name": "杏吧资源",
       "file": "sex8zy-1.0.0.zip"
     },
+    "shandian": {
+      "version": "1.0.7",
+      "name": "闪电资源",
+      "file": "shandian-1.0.7.zip"
+    },
     "shenye": {
       "version": "1.0.331",
       "name": "深夜短剧",
       "file": "shenye-1.0.331.zip"
+    },
+    "shise": {
+      "version": "1.0.2",
+      "name": "视色 shise",
+      "file": "shise-1.0.2.zip"
     },
     "sooplive": {
       "version": "1.0.281",
@@ -643,6 +758,11 @@
       "name": "SupJAV·JAV视频",
       "file": "supjav-cookie-1.0.260.zip"
     },
+    "taiquan": {
+      "version": "1.0.0",
+      "name": "泰圈",
+      "file": "taiquan-1.0.0.zip"
+    },
     "thdh": {
       "version": "1.0.175",
       "name": "探花视频",
@@ -673,6 +793,11 @@
       "name": "634影视",
       "file": "tx634-1.0.174.zip"
     },
+    "viral": {
+      "version": "2.0.1",
+      "name": "ViralXXX",
+      "file": "viral-2.0.1.zip"
+    },
     "webdav": {
       "version": "1.0.437",
       "name": "WebDAV·网盘直连",
@@ -682,6 +807,11 @@
       "version": "1.0.424",
       "name": "轻小说文库",
       "file": "wenku8-1.0.424.zip"
+    },
+    "whostv": {
+      "version": "1.0.4",
+      "name": "whos.tv",
+      "file": "whostv-1.0.4.zip"
     },
     "wnacg": {
       "version": "1.0.185",
@@ -697,6 +827,16 @@
       "version": "1.0.346",
       "name": "xbook小说",
       "file": "xbook-1.0.346.zip"
+    },
+    "xchina": {
+      "version": "1.7.0",
+      "name": "小黄书 xChina",
+      "file": "xchina-1.7.0.zip"
+    },
+    "xgroovy": {
+      "version": "1.0.5",
+      "name": "XGroovy",
+      "file": "xgroovy-1.0.5.zip"
     },
     "xhamster": {
       "version": "1.0.255",
@@ -748,6 +888,11 @@
       "name": "XVideos·成人视频",
       "file": "xvideos-1.0.250.zip"
     },
+    "xvideos2": {
+      "version": "1.3.2",
+      "name": "XVIDEOS",
+      "file": "xvideos2-1.3.2.zip"
+    },
     "xykk": {
       "version": "1.0.247",
       "name": "小鸭看看",
@@ -762,6 +907,16 @@
       "version": "1.0.400",
       "name": "夜社短剧",
       "file": "yeshe-1.0.400.zip"
+    },
+    "yesheai": {
+      "version": "1.0.1",
+      "name": "夜社",
+      "file": "yesheai-1.0.1.zip"
+    },
+    "yeshezy1": {
+      "version": "1.0.1",
+      "name": "夜社资源",
+      "file": "yeshezy1-1.0.1.zip"
     },
     "youporn": {
       "version": "1.0.252",
