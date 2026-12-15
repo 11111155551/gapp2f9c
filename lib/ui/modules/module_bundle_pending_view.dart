@@ -7,6 +7,7 @@ import '../../module_bundle_update.dart';
 
 /// 可更新模块清单页：把「云端一键更新」里一次装完的东西摊开，
 /// 上面一张「可更新」表、下面一张「已是最新」表，勾哪条装哪条。
+/// 另外可以挂别人的模块仓库：别人版本更高时，列表里会出现并从他那儿下载。
 class ModuleBundlePendingPage extends StatelessWidget {
   const ModuleBundlePendingPage({
     super.key,
@@ -44,6 +45,7 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
   bool _installing = false;
   String? _error;
   List<ModuleBundlePending> _items = const [];
+  List<String> _extraTexts = const [];
   final _picked = <String>{};
 
   List<ModuleBundlePending> get _updatable =>
@@ -51,6 +53,15 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
 
   List<ModuleBundlePending> get _latest =>
       [for (final item in _items) if (!item.hasUpdate) item];
+
+  List<ModuleBundleSource> get _extras {
+    final out = <ModuleBundleSource>[];
+    for (final text in _extraTexts) {
+      final source = ModuleBundleSource.parse(text);
+      if (source != null) out.add(source);
+    }
+    return out;
+  }
 
   @override
   void initState() {
@@ -64,7 +75,14 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
       _error = null;
     });
     try {
-      final items = await ModuleBundleUpdate.pending(widget.repository);
+      final saved = widget.store.preferences.getStringList(
+        ModuleBundleUpdate.extraSourcesKey,
+      );
+      _extraTexts = saved ?? const [];
+      final items = await ModuleBundleUpdate.pending(
+        widget.repository,
+        extras: _extras,
+      );
       if (!mounted) return;
       setState(() {
         _items = items;
@@ -114,14 +132,125 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
     }
   }
 
+  Future<void> _manageSources() async {
+    final controller = TextEditingController();
+    final texts = [..._extraTexts];
+    final saved = await showDialog<List<String>>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text(tr('模块源')),
+          content: SizedBox(
+            width: 420,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                Text(
+                  tr('个人仓库一直在用。想收别人的更新，就把对方的仓库加进来，'
+                      '同一个模块谁的版本高就用谁的。'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 8),
+                if (texts.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Text(
+                      tr('还没有添加别的源'),
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  )
+                else
+                  Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final text in texts)
+                        ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(
+                            ModuleBundleSource.parse(text)?.label ?? text,
+                          ),
+                          subtitle: Text(text),
+                          trailing: IconButton(
+                            icon: const Icon(Icons.close, size: 18),
+                            onPressed: () => setDialogState(
+                              () => texts.remove(text),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: controller,
+                  decoration: InputDecoration(
+                    labelText: tr('别人的仓库，如 someone/guoapp'),
+                    hintText: 'owner/repo',
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: () {
+                      final text = controller.text.trim();
+                      if (text.isEmpty) return;
+                      if (ModuleBundleSource.parse(text) == null) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text(tr('地址看不懂，填 owner/repo 或完整地址'))),
+                        );
+                        return;
+                      }
+                      setDialogState(() {
+                        texts.add(text);
+                        controller.clear();
+                      });
+                    },
+                    child: Text(tr('添加')),
+                  ),
+                ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(tr('取消')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(texts),
+              child: Text(tr('保存')),
+            ),
+          ],
+        ),
+      ),
+    );
+    controller.dispose();
+    if (saved == null) return;
+    await widget.store.preferences.setStringList(
+      ModuleBundleUpdate.extraSourcesKey,
+      saved,
+    );
+    if (!mounted) return;
+    await _load();
+  }
+
   String _subtitle(ModuleBundlePending item) {
+    final tail = item.sourceLabel == '个人仓库'
+        ? ''
+        : tr(' · 来自 {0}', [item.sourceLabel]);
     if (item.hasUpdate) {
-      return item.isNew
+      final base = item.isNew
           ? tr('新模块 · 云端 {0}', [item.remoteVersion])
           : tr('本地 {0} → 云端 {1}', [
               item.localVersion,
               item.remoteVersion,
             ]);
+      return '$base$tail';
     }
     return tr('本地 {0} = 云端 {1}', [
       item.localVersion,
@@ -143,7 +272,17 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
             children: [
               Text(tr('拉不到模块清单：{0}', [_error!]), textAlign: TextAlign.center),
               const SizedBox(height: 12),
-              FilledButton(onPressed: _load, child: Text(tr('重试'))),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  FilledButton(onPressed: _load, child: Text(tr('重试'))),
+                  const SizedBox(width: 12),
+                  OutlinedButton(
+                    onPressed: _manageSources,
+                    child: Text(tr('模块源')),
+                  ),
+                ],
+              ),
             ],
           ),
         ),
@@ -158,10 +297,21 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
       length: 2,
       child: Column(
         children: [
-          TabBar(
-            tabs: [
-              Tab(text: tr('可更新 {0}', ['${updatable.length}'])),
-              Tab(text: tr('已是最新 {0}', ['${latest.length}'])),
+          Row(
+            children: [
+              Expanded(
+                child: TabBar(
+                  tabs: [
+                    Tab(text: tr('可更新 {0}', ['${updatable.length}'])),
+                    Tab(text: tr('已是最新 {0}', ['${latest.length}'])),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: tr('模块源'),
+                icon: const Icon(Icons.dns_outlined, size: 20),
+                onPressed: _manageSources,
+              ),
             ],
           ),
           Expanded(
