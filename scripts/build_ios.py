@@ -148,12 +148,15 @@ def main():
         # 编译完了，产物就躺在 build/ios/iphoneos 下。产物在就直接用，
         # 不在（或压根没编译）才交给 xcodebuild 重编一遍，签名整套关掉。
         application = root / 'build' / 'ios' / 'iphoneos' / 'Runner.app'
+        fallback = False
         try:
             run([flutter, 'build', 'ios', '--release', '--no-codesign', '--no-pub', *flutter_arguments])
         except subprocess.CalledProcessError:
             print('flutter build ios 未通过，改用 xcodebuild 直接编译。')
-        if not (application / 'Runner').is_file():
-            run([flutter, 'build', 'ios', '--release', '--config-only', '--no-pub', *flutter_arguments])
+            fallback = True
+        if fallback or not (application / 'Runner').is_file():
+            # 不再回退 flutter --config-only：新镜像上它同样会踩签名校验并
+            # 判失败，直接由 xcodebuild 整套关闭签名编译。
             derived = root / 'build' / 'ios_dd'
             run(['xcodebuild',
                  '-workspace', 'Runner.xcworkspace',
@@ -162,6 +165,7 @@ def main():
                  '-sdk', 'iphoneos',
                  '-destination', 'generic/platform=iOS',
                  '-derivedDataPath', str(derived),
+                 'CODE_SIGN_STYLE=Manual',
                  'CODE_SIGNING_ALLOWED=NO',
                  'CODE_SIGNING_REQUIRED=NO',
                  'CODE_SIGN_IDENTITY=',
