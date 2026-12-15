@@ -19,6 +19,65 @@ import 'ui/modules/module_install.dart';
 /// ```
 /// 清单只报版本，真正下载的是那一个整包 zip，装的时候复用既有的
 /// 整包安装（bundle.json + modules/*.zip），一条路不分叉。
+/// 一个模块来源。默认是用户自己的仓库，也可以额外挂别人的仓库：
+/// 别人的版本更高时，「可更新」列表里就会出现它，并且从那个仓库下载。
+class ModuleBundleSource {
+  const ModuleBundleSource({required this.label, required this.hosts});
+
+  /// 显示在列表上的来源名，例如「个人仓库」或「someone/guoapp」。
+  final String label;
+
+  /// 依次尝试的 base 地址，全部以 / 结尾。
+  final List<String> hosts;
+
+  /// 自己的仓库。
+  static const own = ModuleBundleSource(
+    label: '个人仓库',
+    hosts: [
+      'https://cdn.jsdelivr.net/gh/11111155551/guoapp@main/',
+      'https://raw.githubusercontent.com/11111155551/guoapp/main/',
+      'https://gh-proxy.com/https://raw.githubusercontent.com/11111155551/guoapp/main/',
+    ],
+  );
+
+  /// 把用户填的东西变成来源：支持 owner/repo、owner/repo/分支，
+  /// 也支持直接贴一个以 / 结尾的仓库地址。
+  static ModuleBundleSource? parse(String input) {
+    var text = input.trim();
+    if (text.isEmpty) return null;
+    if (text.startsWith('http://') || text.startsWith('https://')) {
+      final cut = text.indexOf('modules-latest.json');
+      if (cut > 0) {
+        text = text.substring(0, cut);
+      }
+      if (!text.endsWith('/')) text = '$text/';
+      if (!text.endsWith('/modules/') && text.endsWith('/')) {
+        // 原样使用
+      }
+      return ModuleBundleSource(
+        label: text.replaceFirst(RegExp(r'^https?://'), '').split('/').first,
+        hosts: [text],
+      );
+    }
+    final parts = [
+      for (final part in text.split('/'))
+        if (part.trim().isNotEmpty) part.trim(),
+    ];
+    if (parts.length < 2) return null;
+    final owner = parts[0];
+    final repo = parts[1];
+    final branch = parts.length > 2 ? parts[2] : 'main';
+    return ModuleBundleSource(
+      label: '$owner/$repo',
+      hosts: [
+        'https://cdn.jsdelivr.net/gh/$owner/$repo@$branch/',
+        'https://raw.githubusercontent.com/$owner/$repo/$branch/',
+        'https://gh-proxy.com/https://raw.githubusercontent.com/$owner/$repo/$branch/',
+      ],
+    );
+  }
+}
+
 class ModuleBundleManifest {
   const ModuleBundleManifest({
     required this.bundle,
@@ -125,12 +184,8 @@ class ModuleBundleReport {
 /// 和 [ModuleAutoUpdate] 的区别：那个逐个模块从 index.json 拉，
 /// 这里一次拉一个整包，适合把上百个模块放在同一个仓库根目录托管。
 abstract final class ModuleBundleUpdate {
-  /// 依次尝试的地址：jsDelivr 国内多数网络可直连，raw 与 gh-proxy 兜底。
-  static const _hosts = <String>[
-    'https://cdn.jsdelivr.net/gh/11111155551/guoapp@main/',
-    'https://raw.githubusercontent.com/11111155551/guoapp/main/',
-    'https://gh-proxy.com/https://raw.githubusercontent.com/11111155551/guoapp/main/',
-  ];
+  /// 额外挂的模块源（用户自己加的别人仓库），存在偏好里，一行一个。
+  static const extraSourcesKey = 'moduleBundle.extraSources.v1';
 
   static const manifestPath = 'modules-latest.json';
   static const _lastRunKey = 'moduleBundleUpdate.lastRun.v1';
@@ -157,12 +212,24 @@ abstract final class ModuleBundleUpdate {
     if (store.locked) throw AppFailure(tr('设备已锁定'));
     _running = true;
     try {
-      final manifest = await _loadManifest();
+      final manifest = await _loadManifestFrom(ModuleBundleSource.own.hosts);
       final plan = await _plan(repository, manifest);
       final report = plan.report;
       lastReport = report;
       if (report.pending == 0) return report;
-      final installed = await _install(repository, store, manifest, plan.files);
+      final installed = await _install(
+        repository,
+        store,
+        plan.files,
+        {
+          for (final file in plan.files)
+            file: ModuleBundleSource.own.hosts,
+        },
+        {
+          for (final entry in manifest.entries.values)
+            if (entry.file.isNotEmpty) entry.file: manifest.bundle,
+        },
+      );
       final done = ModuleBundleReport(
         total: report.total,
         newModules: report.newModules,
@@ -207,9 +274,13 @@ abstract final class ModuleBundleUpdate {
   /// 与 [sync] 的区别是它一定会装、而且一次装完；这里只返回候选，
   /// 真正下载走 [installPicked]，用户可以只更新其中几条。
   static Future<List<ModuleBundlePending>> pending(
-    AppRepository repository,
-  ) async {
-    final manifest = await _loadManifest();
+    AppRepository repository, {
+    List<ModuleBundleSource> extras = const [],
+  }) async {
+    final sources = <ModuleBundleSource>[
+      ModuleBundleSource.own,
+      ...extras,
+    ];
     List<SourceModule> installed;
     try {
       installed = await repository.modules();
@@ -220,14 +291,16 @@ abstract final class ModuleBundleUpdate {
       for (final module in installed)
         if (module.id.isNotEmpty) module.id: module.version,
     };
-    final out = <ModuleBundlePending>[];
-    for (final entry in manifest.entries.entries) {
-      final current = versions[entry.key];
-      final newer =
-          current == null || _compareVersion(entry.value.version, current) > 0;
-      if (entry.value.file.isEmpty) continue;
-      out.add(
-        ModuleBundlePending(
+    // 所有来源一起拉，同一个模块取版本最高的那份（同版本时以先到的为准，
+    // 也就是自己的仓库优先）。
+    final best = <String, ModuleBundlePending>{};
+    for (final source in sources) {
+      final manifest = await _tryLoadManifest(source);
+      if (manifest == null) continue;
+      for (final entry in manifest.entries.entries) {
+        if (entry.value.file.isEmpty) continue;
+        final current = versions[entry.key];
+        final candidate = ModuleBundlePending(
           id: entry.key,
           name: entry.value.name,
           file: entry.value.file,
@@ -235,10 +308,24 @@ abstract final class ModuleBundleUpdate {
           localVersion: current ?? '',
           remoteVersion: entry.value.version,
           isNew: current == null,
-          hasUpdate: newer,
-        ),
-      );
+          hasUpdate:
+              current == null ||
+              _compareVersion(entry.value.version, current) > 0,
+          sourceLabel: source.label,
+          hosts: source.hosts,
+        );
+        final previous = best[entry.key];
+        if (previous == null ||
+            _compareVersion(candidate.remoteVersion, previous.remoteVersion) >
+                0) {
+          best[entry.key] = candidate;
+        }
+      }
     }
+    if (best.isEmpty) {
+      throw AppFailure(tr('模块仓库连不上，一个源都没拉到清单'));
+    }
+    final out = best.values.toList();
     // 要更新的排最前面（新增的再靠前），已经是最新的沉到后面
     out.sort((a, b) {
       if (a.hasUpdate != b.hasUpdate) return a.hasUpdate ? -1 : 1;
@@ -260,26 +347,40 @@ abstract final class ModuleBundleUpdate {
         if (item.file.isNotEmpty) item.file,
     };
     if (files.isEmpty) return 0;
-    final manifest = ModuleBundleManifest(
-      bundle: picked.first.bundle,
-      entries: {
+    final installed = await _install(
+      repository,
+      store,
+      files,
+      {
         for (final item in picked)
-          item.id: ModuleBundleEntry(
-            name: item.name,
-            version: item.remoteVersion,
-            file: item.file,
-          ),
+          if (item.file.isNotEmpty) item.file: item.hosts,
+      },
+      {
+        for (final item in picked)
+          if (item.file.isNotEmpty) item.file: item.bundle,
       },
     );
-    final installed = await _install(repository, store, manifest, files);
     DiaryService.add('[Modules] 选择性更新：装 $installed / ${picked.length}');
     return installed;
   }
 
-  static Future<ModuleBundleManifest> _loadManifest() async {
+  /// 从指定来源拉清单；拉不到返回 null（多源合并时允许某个源掉线）。
+  static Future<ModuleBundleManifest?> _tryLoadManifest(
+    ModuleBundleSource source,
+  ) async {
+    try {
+      return await _loadManifestFrom(source.hosts);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<ModuleBundleManifest> _loadManifestFrom(
+    List<String> hosts,
+  ) async {
     Object? last;
     ModuleBundleManifest? best;
-    for (final host in _hosts) {
+    for (final host in hosts) {
       try {
         final bytes = await _get('$host$manifestPath');
         final decoded = jsonDecode(utf8.decode(bytes));
@@ -339,26 +440,27 @@ abstract final class ModuleBundleUpdate {
   static Future<int> _install(
     AppRepository repository,
     LocalStore store,
-    ModuleBundleManifest manifest,
     Set<String> files,
+    Map<String, List<String>> hostsByFile,
+    Map<String, String> bundleByFile,
   ) async {
     Object? last;
     // 先按单模块挨个下：一个模块也就几十 KB，比 2 MB 的整包快得多，
     // 而且一条失败只丢一条——以前整包一旦解析不出来，整批一起完蛋。
     var singleDone = 0;
     var attempted = 0;
-    for (final entry in manifest.entries.values) {
-      if (entry.file.isEmpty || !files.contains(entry.file)) continue;
+    for (final file in files) {
+      if (file.isEmpty) continue;
       attempted += 1;
-      final path = 'modules/${entry.file}';
-      for (final host in _hosts) {
+      final hosts = hostsByFile[file] ?? ModuleBundleSource.own.hosts;
+      for (final host in hosts) {
         try {
-          final bytes = await _get('$host$path');
+          final bytes = await _get('${host}modules/$file');
           singleDone += await installModuleArchiveBytes(
             repository,
             store,
             bytes,
-            name: entry.file,
+            name: file,
           );
           break;
         } catch (error) {
@@ -369,43 +471,48 @@ abstract final class ModuleBundleUpdate {
     if (singleDone > 0) return singleDone;
     if (attempted == 0) return 0;
     // 单模块一个都没装上，退回「下整包再挑」的老路
-    for (final host in _hosts) {
-      Uint8List bytes;
-      try {
-        bytes = await _get('$host${manifest.bundle}');
-      } catch (error) {
-        last = error;
-        continue;
-      }
-      // 只装清单里真正更新的那几个：整包全装会把别人更新到更高版本的
-      // 同名模块盖回旧版，等于偷偷降级。
-      final items = parseModuleBundle(bytes);
-      if (items != null && files.isNotEmpty) {
-        var done = 0;
-        for (final item in items) {
-          if (!files.contains(item.name)) continue;
-          try {
-            done += await installModuleArchiveBytes(
-              repository,
-              store,
-              item.bytes,
-              name: item.name,
-            );
-          } catch (error) {
-            last = error;
-          }
+    for (final file in files) {
+      final bundle = bundleByFile[file] ?? '';
+      if (bundle.isEmpty) continue;
+      final hosts = hostsByFile[file] ?? ModuleBundleSource.own.hosts;
+      for (final host in hosts) {
+        Uint8List bytes;
+        try {
+          bytes = await _get('$host$bundle');
+        } catch (error) {
+          last = error;
+          continue;
         }
-        return done;
-      }
-      try {
-        return await installModuleArchiveBytes(
-          repository,
-          store,
-          bytes,
-          name: manifest.bundle,
-        );
-      } catch (error) {
-        last = error;
+        // 只装清单里真正更新的那几个：整包全装会把别人更新到更高版本的
+        // 同名模块盖回旧版，等于偷偷降级。
+        final items = parseModuleBundle(bytes);
+        if (items != null) {
+          var done = 0;
+          for (final item in items) {
+            if (!files.contains(item.name)) continue;
+            try {
+              done += await installModuleArchiveBytes(
+                repository,
+                store,
+                item.bytes,
+                name: item.name,
+              );
+            } catch (error) {
+              last = error;
+            }
+          }
+          if (done > 0) return done;
+        }
+        try {
+          return await installModuleArchiveBytes(
+            repository,
+            store,
+            bytes,
+            name: bundle,
+          );
+        } catch (error) {
+          last = error;
+        }
       }
     }
     throw AppFailure(tr('模块整包下载或安装失败：{0}', ['$last']));
@@ -477,6 +584,8 @@ class ModuleBundlePending {
     required this.remoteVersion,
     required this.isNew,
     this.hasUpdate = true,
+    this.sourceLabel = '个人仓库',
+    this.hosts = ModuleBundleSource.own.hosts,
   });
 
   final String id;
@@ -497,4 +606,10 @@ class ModuleBundlePending {
 
   /// 云端版本比本地新（false 表示已经是最新，只做展示）。
   final bool hasUpdate;
+
+  /// 这个版本来自哪个源（个人仓库 / 别人仓库）。
+  final String sourceLabel;
+
+  /// 下载这个模块要用的镜像地址（以 / 结尾）。
+  final List<String> hosts;
 }
