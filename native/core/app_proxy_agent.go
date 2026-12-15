@@ -208,6 +208,8 @@ type proxyAgent struct {
 	dialFails map[string]int
 	// directState 记住各域名「直连到底通不通」，避免每开一个请求都重试一遍。
 	directState sync.Map
+	// geoip 缓存"这个域名解析到国内还是境外"，用于按 IP 段分流。
+	geoip sync.Map
 	// learned 与 directState 并行：这里只放「要落盘的结论」，
 	// 避免把带时间窗的临时判断也写进磁盘。
 	learned      sync.Map
