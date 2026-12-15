@@ -98,6 +98,9 @@ type proxyAgentSettings struct {
 
 	Mode        string       `json:"mode,omitempty"`
 	DirectRules []string     `json:"directRules,omitempty"`
+	// Learned 是「哪个域名直连通不通」的长期结论，落盘保存。
+	// 不存的话每次重启都要从零再学一遍，表现就是刚开 App 时一会儿通一会儿卡。
+	Learned map[string]bool `json:"learned,omitempty"`
 	ProxyRules  []string     `json:"proxyRules,omitempty"`
 	Scenes      []proxyScene `json:"scenes,omitempty"`
 
@@ -205,6 +208,11 @@ type proxyAgent struct {
 	dialFails map[string]int
 	// directState 记住各域名「直连到底通不通」，避免每开一个请求都重试一遍。
 	directState sync.Map
+	// learned 与 directState 并行：这里只放「要落盘的结论」，
+	// 避免把带时间窗的临时判断也写进磁盘。
+	learned      sync.Map
+	learnedDirty int32
+	learnedAt    atomic.Int64
 	// directProbing 记住正在后台学「能不能直连」的域名，同一域名只探一条。
 	directProbing sync.Map
 	// nodeFailStreak / nodeDownUntil 是「选中节点当前是不是废的」。
@@ -225,8 +233,24 @@ func (engine *nativeEngine) proxyAgent() *proxyAgent {
 		agent := &proxyAgent{engine: engine}
 		agent.load()
 		engine.proxyAgentManager = agent
+		go agent.autoStart()
 	})
 	return engine.proxyAgentManager
+}
+
+// autoStart 在 App 起来后把上次开启着的代理重新拉起来。
+// 不做这件事的话，「连接方式」里存着 socks5://127.0.0.1:31600 但没人在监听，
+// 所有站源都会报 connection refused（红果、91Porn 一起废）。
+func (agent *proxyAgent) autoStart() {
+	agent.mu.Lock()
+	enabled := agent.settings.Enabled && len(agent.settings.Nodes) > 0
+	agent.mu.Unlock()
+	if !enabled {
+		return
+	}
+	if err := agent.start(); err != nil {
+		agent.note("代理自启失败：" + err.Error())
+	}
 }
 
 func (agent *proxyAgent) file() string {
@@ -259,10 +283,36 @@ func (agent *proxyAgent) load() {
 	}
 	settings.Mode = proxyNormalizeMode(settings.Mode)
 	agent.settings = settings
+	// 把上次学到的分流结论装回内存：重启后不用从零再试一遍，
+	// 该直连的一上来就直连，该走节点的一上来就进隧道。
+	for host, ok := range settings.Learned {
+		if host == "" {
+			continue
+		}
+		agent.learned.Store(host, ok)
+		agent.directState.Store(host, proxyDirectState{bad: !ok, sticky: true})
+	}
+}
+
+// exportLearned 把内存里的分流结论导出成可落盘的形式，上限 800 条。
+func (agent *proxyAgent) exportLearned() map[string]bool {
+	out := make(map[string]bool, 256)
+	agent.learned.Range(func(key, value any) bool {
+		host, _ := key.(string)
+		ok, _ := value.(bool)
+		if host != "" {
+			out[host] = ok
+		}
+		return len(out) < 800
+	})
+	return out
 }
 
 func (agent *proxyAgent) saveLocked() {
 	settings := agent.settings
+	if learned := agent.exportLearned(); len(learned) > 0 {
+		settings.Learned = learned
+	}
 	if len(agent.traffic) > 0 {
 		merged := map[string]proxyTrafficStat{}
 		for id, stat := range settings.Traffic {
@@ -603,6 +653,9 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 type proxyDirectState struct {
 	bad bool
 	at  time.Time
+	// sticky 表示这是从磁盘读回来的长期结论：不随时间窗过期，
+	// 只有真跑一次相反结果才会被覆盖。
+	sticky bool
 }
 
 // directKnownBad 判断这个域名最近是不是已经试过直连、试不通。
@@ -612,6 +665,9 @@ func (agent *proxyAgent) directKnownBad(host string) bool {
 		return false
 	}
 	entry, _ := value.(proxyDirectState)
+	if entry.sticky {
+		return entry.bad
+	}
 	return entry.bad && time.Since(entry.at) < proxyDirectBadWindow
 }
 
@@ -622,6 +678,9 @@ func (agent *proxyAgent) directKnownGood(host string) bool {
 		return false
 	}
 	entry, _ := value.(proxyDirectState)
+	if entry.sticky {
+		return !entry.bad
+	}
 	return !entry.bad && time.Since(entry.at) < proxyDirectGoodWindow
 }
 
@@ -696,6 +755,25 @@ func probeDirectUsable(target, host string) bool {
 // 国内站不用为每个请求付一次往返。
 func (agent *proxyAgent) noteDirectResult(host string, ok bool) {
 	agent.directState.Store(host, proxyDirectState{bad: !ok, at: time.Now()})
+	if host == "" {
+		return
+	}
+	agent.learned.Store(host, ok)
+	// 结论攒够一批或距上次落盘超过 30 秒再写盘：
+	// 每个请求都写一次磁盘在 iOS 上开销太大，也没必要。
+	agent.learnedDirty++
+	if agent.learnedDirty < 20 && time.Since(time.Unix(agent.learnedAt.Load(), 0)) < 30*time.Second {
+		return
+	}
+	agent.learnedDirty = 0
+	agent.learnedAt.Store(time.Now().Unix())
+	go func() {
+		agent.mu.Lock()
+		defer agent.mu.Unlock()
+		if agent.loaded {
+			agent.saveLocked()
+		}
+	}()
 }
 
 // forcedDirectRule 判断这个域名是不是用户自己在「直连规则」里点名的。
