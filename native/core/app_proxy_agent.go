@@ -97,6 +97,11 @@ type proxyAgentSettings struct {
 	PreviousURL      string         `json:"previousUrl,omitempty"`
 
 	Mode        string       `json:"mode,omitempty"`
+	// RuleText 是用户自己写的规则（Clash 语法，见 app_proxy_ruleengine.go），
+	// 优先级最高；RuleURL 是规则订阅地址，拉下来的内容同样并进 RuleText。
+	RuleText    string       `json:"ruleText,omitempty"`
+	RuleURL     string       `json:"ruleUrl,omitempty"`
+	RuleUpdated int64        `json:"ruleUpdated,omitempty"`
 	DirectRules []string     `json:"directRules,omitempty"`
 	// Learned 是「哪个域名直连通不通」的长期结论，落盘保存。
 	// 不存的话每次重启都要从零再学一遍，表现就是刚开 App 时一会儿通一会儿卡。
@@ -210,6 +215,10 @@ type proxyAgent struct {
 	directState sync.Map
 	// geoip 缓存"这个域名解析到国内还是境外"，用于按 IP 段分流。
 	geoip sync.Map
+	// 自定义规则的解析缓存：文本没变就不重复解析。
+	ruleMu    sync.Mutex
+	ruleSrc   string
+	ruleCache []proxyRule
 	// learned 与 directState 并行：这里只放「要落盘的结论」，
 	// 避免把带时间窗的临时判断也写进磁盘。
 	learned      sync.Map
@@ -253,6 +262,18 @@ func (agent *proxyAgent) autoStart() {
 	if err := agent.start(); err != nil {
 		agent.note("代理自启失败：" + err.Error())
 	}
+}
+
+// customRules 返回解析过的自定义规则；文本没变就复用上次结果。
+func (agent *proxyAgent) customRules(text string) []proxyRule {
+	agent.ruleMu.Lock()
+	defer agent.ruleMu.Unlock()
+	if text == agent.ruleSrc {
+		return agent.ruleCache
+	}
+	agent.ruleSrc = text
+	agent.ruleCache = parseProxyRuleText(text)
+	return agent.ruleCache
 }
 
 func (agent *proxyAgent) file() string {
