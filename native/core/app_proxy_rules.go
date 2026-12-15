@@ -105,6 +105,19 @@ func proxySuffixMatch(host string, suffixes []string) bool {
 }
 
 // routeDestination 返回 true 表示这条连接要走节点。
+//
+// 判断顺序照着 小火箭 / Clash 的规则表来，第一条命中就停：
+//
+//	1. 局域网与本机地址        直连
+//	2. 用户自定义规则          按规则（RuleText，支持 DOMAIN/SUFFIX/KEYWORD/CIDR/GEOIP/MATCH）
+//	3. 用户「强制代理」后缀    走节点
+//	4. 用户「直连规则」后缀    直连
+//	5. 全局模式              除直连规则与国内直连表外全走节点
+//	6. 内置代理域名表        走节点（约 2.7 万条，来自公开规则集）
+//	7. 内置必代理表          走节点（Google/YouTube/Telegram 等）
+//	8. 内置国内直连表        直连（拨不通时 dial 会回退节点）
+//	9. IP 段                中国段直连，其余走节点
+//	10. 解析不出 IP          交给 dial 先试直连
 func (agent *proxyAgent) routeDestination(target string) bool {
 	host, _, err := net.SplitHostPort(target)
 	if err != nil {
@@ -114,43 +127,55 @@ func (agent *proxyAgent) routeDestination(target string) bool {
 	if host == "" || proxyPrivateHost(host) {
 		return false
 	}
+	var address net.IP
+	if parsed := net.ParseIP(host); parsed != nil {
+		address = parsed
+	}
 	agent.mu.Lock()
 	mode := agent.settings.Mode
 	direct := append([]string(nil), agent.settings.DirectRules...)
-	proxy := append([]string(nil), agent.settings.ProxyRules...)
+	proxyRules := append([]string(nil), agent.settings.ProxyRules...)
+	ruleText := agent.settings.RuleText
 	agent.mu.Unlock()
-	switch mode {
-	case "direct":
+
+	if mode == "direct" {
 		return false
-	case "global":
-		// 「全局」也是按规则来的：用户自定义的直连规则、内置国内直连表、
-		// 局域网一律直连，剩下的才走节点。真要全部进隧道，把域名写进
-		// 「强制代理」规则即可，能力还在，只是不再默认拖累国内站。
-		if proxySuffixMatch(host, direct) {
-			return false
-		}
-		return !proxySuffixMatch(host, proxyDirectSuffixes)
 	}
-	if proxySuffixMatch(host, proxy) {
+	// 2. 用户自定义规则：写在最前面的那些，命中就按它说的来。
+	if rules := agent.customRules(ruleText); len(rules) > 0 {
+		if action, matched := matchProxyRules(rules, host, address); matched {
+			return action == proxyActionProxy
+		}
+	}
+	// 3/4. 老的「强制代理」「直连规则」输入框继续有效。
+	if proxySuffixMatch(host, proxyRules) {
 		return true
 	}
 	if proxySuffixMatch(host, direct) {
 		return false
 	}
+	if mode == "global" {
+		// 全局：除了自己点名的直连和国内直连表，其余都进隧道。
+		return !proxySuffixMatch(host, proxyDirectSuffixes)
+	}
+	// 5. 内置代理域名表：墙外站第一跳就到位，省掉一次直连超时。
+	if builtinProxyRulesTable.match(host) {
+		return true
+	}
+	// 6. 内置必代理表。
 	if proxySuffixMatch(host, proxyForceProxySuffixes) {
 		return true
 	}
-	if ip := net.ParseIP(host); ip != nil {
-		// 直接拿 IP 连的：按 IP 段判断。落在国内段就直连，
-		// 境外 IP 才进隧道——不再"公网 IP 一律走节点"。
-		return !geoipIsChina(ip)
+	// 7. 内置国内直连表。
+	if proxySuffixMatch(host, proxyDirectSuffixes) {
+		return false
 	}
-	// 剩下的都是规则没表态的域名：解析一次拿 IP，按 IP 段判断。
-	// 这就是小火箭 GEOIP:CN 的思路，比"看域名长相"准得多：
-	// 认不出的国内站不会再被拖进隧道，境外的也不会先白等一次直连超时。
+	// 8. 规则都没表态：按 IP 段判断，这就是 GEOIP 那一套。
+	if address != nil {
+		return !geoipIsChina(address)
+	}
 	if china, known := agent.geoipChinaHost(host); known {
 		return !china
 	}
-	// 解析不出来（断网/域名不存在）：交回 dial 先试直连，失败再进隧道。
 	return false
 }
