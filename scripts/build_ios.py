@@ -143,7 +143,14 @@ def main():
             shutil.copy2(package, destination)
             artifacts.append(destination)
     else:
-        run([flutter, 'build', 'ios', '--release', '--no-codesign', '--no-pub', *flutter_arguments])
+        # 新版 Xcode 镜像上，光靠 --no-codesign 还是会去要 Development Team，
+        # 直接把签名关干净：CODE_SIGNING_ALLOWED=NO 才是 xcodebuild 的开关。
+        run([flutter, 'build', 'ios', '--release', '--no-codesign', '--no-pub', *flutter_arguments],
+            env={**os.environ,
+                 'CODE_SIGNING_ALLOWED': 'NO',
+                 'CODE_SIGNING_REQUIRED': 'NO',
+                 'CODE_SIGN_IDENTITY': '',
+                 'EXPANDED_CODE_SIGN_IDENTITY': ''})
         application = root / 'build' / 'ios' / 'iphoneos' / 'Runner.app'
         validate_unsigned_application(application)
         symbols = subprocess.check_output(['xcrun', 'nm', '-gU', str(application / 'Runner')], text=True)
