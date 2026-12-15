@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -117,6 +118,14 @@ type proxyRouter struct {
 	systemOverride bool
 	record         func(diagnosticEvent)
 	pacFailures    map[string]time.Time
+
+	// 本地手动代理（App 内代理 127.0.0.1:<port>）的探活缓存：
+	// 代理进程没起来时端口是拒绝连接的，继续把请求往那儿送只会让
+	// 所有站源一起报 connection refused，不如当场回退直连。
+	probeMu    sync.Mutex
+	probeHost  string
+	probeAlive bool
+	probeAt    time.Time
 }
 
 func (router *proxyRouter) proxy(request *http.Request) (*url.URL, error) {
@@ -137,6 +146,12 @@ func (router *proxyRouter) proxy(request *http.Request) (*url.URL, error) {
 	case "direct":
 		return nil, nil
 	case "manual":
+		if manual != nil && isLocalProxyHost(manual.Hostname()) &&
+			!router.localProxyAlive(manual.Host) {
+			// App 内代理没在监听（通常是重启后没自启）：这一条请求回退直连，
+			// 别让整个站源跟着一起挂。
+			return nil, nil
+		}
 		return manual, nil
 	case "mihomo":
 		router.mu.RLock()
@@ -241,4 +256,30 @@ func (engine *nativeEngine) saveResourceSettings(settings nativeResourceSettings
 	engine.applyResourceSettings(settings)
 	engine.resetNetwork()
 	return settings, nil
+}
+
+// isLocalProxyHost 判断手动代理是不是指向本机（App 内代理）。
+func isLocalProxyHost(host string) bool {
+	switch host {
+	case "127.0.0.1", "localhost", "::1":
+		return true
+	}
+	return false
+}
+
+// localProxyAlive 探测本地代理端口是否真的在监听，结果缓存 2 秒，
+// 免得每个请求都建一次探测连接。
+func (router *proxyRouter) localProxyAlive(address string) bool {
+	router.probeMu.Lock()
+	defer router.probeMu.Unlock()
+	if router.probeHost == address && time.Since(router.probeAt) < 2*time.Second {
+		return router.probeAlive
+	}
+	conn, err := net.DialTimeout("tcp", address, 150*time.Millisecond)
+	alive := err == nil
+	if conn != nil {
+		_ = conn.Close()
+	}
+	router.probeHost, router.probeAlive, router.probeAt = address, alive, time.Now()
+	return alive
 }
