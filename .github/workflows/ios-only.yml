@@ -14,6 +14,8 @@ on:
         default: macos-latest
         options:
           - macos-latest
+          - macos-15
+          - macos-26
           - macos-14
           - macos-13
 
