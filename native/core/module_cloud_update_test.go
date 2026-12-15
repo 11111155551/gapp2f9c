@@ -200,22 +200,24 @@ module.exports = { catalogState, restoreCatalogState, categories, catalogPage, d
 		t.Fatalf("installed version changed after bad signature: %v", installed)
 	}
 
-	// 内置站源卸载后回落到随包版本，而不是彻底消失；云更新随后可以把它升到最新版。
+	// 内置站源卸载就是彻底卸载：目录消失、写移除标记，
+	// 之后的云更新也不应再把它悄悄装回来。
 	if _, err := engine.uninstallModule("jsexample"); err != nil {
 		t.Fatal(err)
 	}
-	restored, err := readModule(filepath.Join(d.moduleRoot(), "jsexample"))
-	if err != nil || restored.manifest.Version != "1.1.0" {
-		t.Fatalf("uninstall did not restore bundled version: %v", err)
+	if _, err := readModule(filepath.Join(d.moduleRoot(), "jsexample")); err == nil {
+		t.Fatal("uninstall left the bundled module on disk")
 	}
 	nativeModuleUpdateServer = fallback.URL
 	refreshed, err := engine.updateBundledModules(context.Background())
-	if err != nil || !refreshed.Updated {
-		t.Fatalf("bundled module was not updated after uninstall: %+v, %v", refreshed, err)
+	if err != nil {
+		t.Fatalf("updateBundledModules errored after uninstall: %v", err)
 	}
-	latest, err := readModule(filepath.Join(d.moduleRoot(), "jsexample"))
-	if err != nil || latest.manifest.Version != "1.2.0" {
-		t.Fatalf("bundled module did not reach latest version: %v", err)
+	if refreshed.Updated {
+		t.Fatal("cloud update reinstalled an uninstalled bundled module")
+	}
+	if _, err := readModule(filepath.Join(d.moduleRoot(), "jsexample")); err == nil {
+		t.Fatal("uninstalled bundled module came back after cloud update")
 	}
 }
 
