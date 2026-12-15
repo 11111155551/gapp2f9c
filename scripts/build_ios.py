@@ -143,25 +143,31 @@ def main():
             shutil.copy2(package, destination)
             artifacts.append(destination)
     else:
-        # 新版 Xcode 镜像上 flutter build ios 即使带 --no-codesign 也会做一次
-        # 「需要 Development Team」的校验并直接判失败（CI 没证书必然踩中）。
-        # 改成：flutter 只生成配置（--config-only，不编译不校验签名），
-        # 真正编译交给 xcodebuild，把签名整套关掉。
-        run([flutter, 'build', 'ios', '--release', '--config-only', '--no-pub', *flutter_arguments])
-        derived = root / 'build' / 'ios_dd'
-        run(['xcodebuild',
-             '-workspace', 'Runner.xcworkspace',
-             '-scheme', 'Runner',
-             '-configuration', 'Release',
-             '-sdk', 'iphoneos',
-             '-destination', 'generic/platform=iOS',
-             '-derivedDataPath', str(derived),
-             'CODE_SIGNING_ALLOWED=NO',
-             'CODE_SIGNING_REQUIRED=NO',
-             'CODE_SIGN_IDENTITY=',
-             'EXPANDED_CODE_SIGN_IDENTITY=',
-             'build'], cwd=root / 'ios')
-        application = derived / 'Build' / 'Products' / 'Release-iphoneos' / 'Runner.app'
+        # 快路径：老镜像上 --no-codesign 能直接出包。新镜像会补一刀
+        # 「需要 Development Team」的校验并判失败，但那时 Xcode 其实已经
+        # 编译完了，产物就躺在 build/ios/iphoneos 下。产物在就直接用，
+        # 不在（或压根没编译）才交给 xcodebuild 重编一遍，签名整套关掉。
+        application = root / 'build' / 'ios' / 'iphoneos' / 'Runner.app'
+        try:
+            run([flutter, 'build', 'ios', '--release', '--no-codesign', '--no-pub', *flutter_arguments])
+        except subprocess.CalledProcessError:
+            print('flutter build ios 未通过，改用 xcodebuild 直接编译。')
+        if not (application / 'Runner').is_file():
+            run([flutter, 'build', 'ios', '--release', '--config-only', '--no-pub', *flutter_arguments])
+            derived = root / 'build' / 'ios_dd'
+            run(['xcodebuild',
+                 '-workspace', 'Runner.xcworkspace',
+                 '-scheme', 'Runner',
+                 '-configuration', 'Release',
+                 '-sdk', 'iphoneos',
+                 '-destination', 'generic/platform=iOS',
+                 '-derivedDataPath', str(derived),
+                 'CODE_SIGNING_ALLOWED=NO',
+                 'CODE_SIGNING_REQUIRED=NO',
+                 'CODE_SIGN_IDENTITY=',
+                 'EXPANDED_CODE_SIGN_IDENTITY=',
+                 'build'], cwd=root / 'ios')
+            application = derived / 'Build' / 'Products' / 'Release-iphoneos' / 'Runner.app'
         validate_unsigned_application(application)
         symbols = subprocess.check_output(['xcrun', 'nm', '-gU', str(application / 'Runner')], text=True)
         for symbol in ['_DuanjuRequest', '_DuanjuFree']:
