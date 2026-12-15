@@ -143,15 +143,25 @@ def main():
             shutil.copy2(package, destination)
             artifacts.append(destination)
     else:
-        # 新版 Xcode 镜像上，光靠 --no-codesign 还是会去要 Development Team，
-        # 直接把签名关干净：CODE_SIGNING_ALLOWED=NO 才是 xcodebuild 的开关。
-        run([flutter, 'build', 'ios', '--release', '--no-codesign', '--no-pub', *flutter_arguments],
-            env={**os.environ,
-                 'CODE_SIGNING_ALLOWED': 'NO',
-                 'CODE_SIGNING_REQUIRED': 'NO',
-                 'CODE_SIGN_IDENTITY': '',
-                 'EXPANDED_CODE_SIGN_IDENTITY': ''})
-        application = root / 'build' / 'ios' / 'iphoneos' / 'Runner.app'
+        # 新版 Xcode 镜像上 flutter build ios 即使带 --no-codesign 也会做一次
+        # 「需要 Development Team」的校验并直接判失败（CI 没证书必然踩中）。
+        # 改成：flutter 只生成配置（--config-only，不编译不校验签名），
+        # 真正编译交给 xcodebuild，把签名整套关掉。
+        run([flutter, 'build', 'ios', '--release', '--config-only', '--no-pub', *flutter_arguments])
+        derived = root / 'build' / 'ios_dd'
+        run(['xcodebuild',
+             '-workspace', 'Runner.xcworkspace',
+             '-scheme', 'Runner',
+             '-configuration', 'Release',
+             '-sdk', 'iphoneos',
+             '-destination', 'generic/platform=iOS',
+             '-derivedDataPath', str(derived),
+             'CODE_SIGNING_ALLOWED=NO',
+             'CODE_SIGNING_REQUIRED=NO',
+             'CODE_SIGN_IDENTITY=',
+             'EXPANDED_CODE_SIGN_IDENTITY=',
+             'build'], cwd=root / 'ios')
+        application = derived / 'Build' / 'Products' / 'Release-iphoneos' / 'Runner.app'
         validate_unsigned_application(application)
         symbols = subprocess.check_output(['xcrun', 'nm', '-gU', str(application / 'Runner')], text=True)
         for symbol in ['_DuanjuRequest', '_DuanjuFree']:
