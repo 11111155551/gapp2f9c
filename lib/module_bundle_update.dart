@@ -202,6 +202,78 @@ abstract final class ModuleBundleUpdate {
   /// 三个镜像的 CDN 缓存不会同时过期（jsDelivr 边缘节点尤其），
   /// 先到先得会让 App 拿到旧清单、看着「已是最新」其实落后。
   /// 所以把能拉到的清单都拉一遍，取模块条目最多的那份。
+  /// 只拉清单、不安装：把「哪几条能更新」摊开给用户自己挑。
+  ///
+  /// 与 [sync] 的区别是它一定会装、而且一次装完；这里只返回候选，
+  /// 真正下载走 [installPicked]，用户可以只更新其中几条。
+  static Future<List<ModuleBundlePending>> pending(
+    AppRepository repository,
+  ) async {
+    final manifest = await _loadManifest();
+    List<SourceModule> installed;
+    try {
+      installed = await repository.modules();
+    } catch (_) {
+      installed = const [];
+    }
+    final versions = {
+      for (final module in installed)
+        if (module.id.isNotEmpty) module.id: module.version,
+    };
+    final out = <ModuleBundlePending>[];
+    for (final entry in manifest.entries.entries) {
+      final current = versions[entry.key];
+      final newer =
+          current == null || _compareVersion(entry.value.version, current) > 0;
+      if (!newer) continue;
+      if (entry.value.file.isEmpty) continue;
+      out.add(
+        ModuleBundlePending(
+          id: entry.key,
+          name: entry.value.name,
+          file: entry.value.file,
+          bundle: manifest.bundle,
+          localVersion: current ?? '',
+          remoteVersion: entry.value.version,
+          isNew: current == null,
+        ),
+      );
+    }
+    out.sort((a, b) {
+      if (a.isNew != b.isNew) return a.isNew ? -1 : 1;
+      return a.name.compareTo(b.name);
+    });
+    return out;
+  }
+
+  /// 只安装选中的那几条，其余模块一律不动。
+  static Future<int> installPicked(
+    AppRepository repository,
+    LocalStore store,
+    List<ModuleBundlePending> picked,
+  ) async {
+    if (picked.isEmpty) return 0;
+    final files = <String>{
+      for (final item in picked)
+        if (item.file.isNotEmpty) item.file,
+    };
+    if (files.isEmpty) return 0;
+    final manifest = ModuleBundleManifest(
+      bundle: picked.first.bundle,
+      entries: {
+        for (final item in picked)
+          item.id: ModuleBundleEntry(
+            name: item.name,
+            version: item.remoteVersion,
+            file: item.file,
+          ),
+      },
+    );
+    final installed = await _install(repository, store, manifest, files);
+    DiaryService.add('[Modules] 选择性更新：装 $installed / ${picked.length}');
+    return installed;
+  }
+
   static Future<ModuleBundleManifest> _loadManifest() async {
     Object? last;
     ModuleBundleManifest? best;
@@ -365,4 +437,32 @@ abstract final class ModuleBundleUpdate {
       .split(RegExp(r'[.+-]'))
       .where((part) => part.isNotEmpty)
       .toList();
+}
+/// 清单里一条「可以更新」的模块：本地版本 → 云端版本。
+class ModuleBundlePending {
+  const ModuleBundlePending({
+    required this.id,
+    required this.name,
+    required this.file,
+    required this.bundle,
+    required this.localVersion,
+    required this.remoteVersion,
+    required this.isNew,
+  });
+
+  final String id;
+  final String name;
+
+  /// 整包里对应的文件名。
+  final String file;
+
+  /// 整包文件名（下载地址的末段）。
+  final String bundle;
+
+  /// 本地已装版本；没装过时为空串。
+  final String localVersion;
+  final String remoteVersion;
+
+  /// 本地还没有这个模块（属于新增，不是升级）。
+  final bool isNew;
 }
