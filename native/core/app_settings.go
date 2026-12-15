@@ -146,7 +146,7 @@ func (router *proxyRouter) proxy(request *http.Request) (*url.URL, error) {
 	case "direct":
 		return nil, nil
 	case "manual":
-		if manual != nil && isLocalProxyHost(manual.Hostname()) &&
+		if manual != nil && isAppProxyAddress(manual.Hostname(), manual.Port()) &&
 			!router.localProxyAlive(manual.Host) {
 			// App 内代理没在监听（通常是重启后没自启）：这一条请求回退直连，
 			// 别让整个站源跟着一起挂。
@@ -258,13 +258,28 @@ func (engine *nativeEngine) saveResourceSettings(settings nativeResourceSettings
 	return settings, nil
 }
 
-// isLocalProxyHost 判断手动代理是不是指向本机（App 内代理）。
+// isLocalProxyHost 判断手动代理是不是指向本机。
 func isLocalProxyHost(host string) bool {
 	switch host {
 	case "127.0.0.1", "localhost", "::1":
 		return true
 	}
 	return false
+}
+
+// isAppProxyAddress 判断这个手动代理地址是不是「App 内代理」自己起的端口。
+// 只对这一段做探活回退：用户手动填的 127.0.0.1:1080 之类（别的客户端）
+// 必须原样交给它，不能因为这边连不上就当成直连。
+func isAppProxyAddress(host, port string) bool {
+	if !isLocalProxyHost(host) {
+		return false
+	}
+	number, err := strconv.Atoi(port)
+	if err != nil {
+		return false
+	}
+	// App 内代理从 31600 起，端口被占时最多往后挪 16 个。
+	return number >= proxyAgentDefaultPort && number <= proxyAgentDefaultPort+16
 }
 
 // localProxyAlive 探测本地代理端口是否真的在监听，结果缓存 2 秒，
