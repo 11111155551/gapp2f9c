@@ -288,6 +288,13 @@ func proxyBoolValue(text string) bool {
 	return false
 }
 
+func networkParam(query url.Values) string {
+	if v := strings.TrimSpace(query.Get("type")); v != "" {
+		return v
+	}
+	return strings.TrimSpace(query.Get("network"))
+}
+
 func parseVLESS(uri string) (proxyNode, error) {
 	parsed, err := url.Parse(uri)
 	if err != nil || parsed.Hostname() == "" {
@@ -301,7 +308,7 @@ func parseVLESS(uri string) (proxyNode, error) {
 		Port:     proxyPortOf(parsed),
 		UUID:     parsed.User.Username(),
 		Security: strings.ToLower(query.Get("security")),
-		Network:  strings.ToLower(query.Get("type")),
+		Network:  strings.ToLower(networkParam(query)),
 		Host:     query.Get("host"),
 		Path:     query.Get("path"),
 		SNI:      query.Get("sni"),
@@ -322,6 +329,12 @@ func parseVLESS(uri string) (proxyNode, error) {
 	if node.SNI == "" {
 		node.SNI = node.Server
 	}
+	// Vision（flow=xtls-rprx-vision）标记独立设置，不能放在下面的互斥 switch 里：
+	// 否则 reality / tls 分支先命中后跳出，vision 这条永远判不到，节点被当成普通 VLESS，
+	// 服务端强制 Vision 时会直接断开（表现为 EOF / connection reset）。
+	if strings.Contains(strings.ToLower(node.Flow), "vision") {
+		node.Vision = true
+	}
 	switch {
 	case node.UUID == "":
 		return proxyNode{}, errors.New("vless 缺少 uuid")
@@ -341,10 +354,6 @@ func parseVLESS(uri string) (proxyNode, error) {
 		node.Unsupported = "加密方式 " + node.Security + " 暂不支持"
 	case node.Network != "tcp" && node.Network != "ws":
 		node.Unsupported = strings.ToUpper(node.Network) + " 传输暂不支持"
-	case strings.Contains(strings.ToLower(node.Flow), "vision"):
-		// 服务端强制 Vision 时，不声明 flow 的普通 VLESS 会被直接断开。
-		// 这里只做标记：导入订阅时优先挑非 Vision 的节点。
-		node.Vision = true
 	}
 	node.ID = proxyNodeID(node)
 	return node, nil
@@ -363,7 +372,7 @@ func parseTrojan(uri string) (proxyNode, error) {
 		Port:     proxyPortOf(parsed),
 		Password: parsed.User.Username(),
 		Security: "tls",
-		Network:  strings.ToLower(query.Get("type")),
+		Network:  strings.ToLower(networkParam(query)),
 		Host:     query.Get("host"),
 		Path:     query.Get("path"),
 		SNI:      query.Get("sni"),
