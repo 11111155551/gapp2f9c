@@ -1,0 +1,43 @@
+workflows:
+  ios-unsigned:
+    name: iOS unsigned (小果)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      vars:
+        PACKAGE_NAME: "com.jiaguoliang.candy"
+        BUNDLED_MODULES: "bundled-modules/hongguo"
+        GOPROXY: "https://goproxy.cn,direct"
+        GOSUMDB: "off"
+        PYTHONUTF8: "1"
+        GOTOOLCHAIN: "auto"
+      flutter: "3.47.9"
+      xcode: latest
+      cocoapods: default
+    cache:
+      cache_paths:
+        - ~/.pub-cache
+        - ~/Library/Caches/CocoaPods
+    scripts:
+      - name: Prepare Go toolchain 1.26.10
+        script: |
+          set -euo pipefail
+          GO_VERSION=1.26.10
+          if ! go version 2>/dev/null | grep -q "go${GO_VERSION}"; then
+            echo "Installing Go ${GO_VERSION}..."
+            curl -fL "https://go.dev/dl/go${GO_VERSION}.darwin-arm64.tar.gz" -o /tmp/go.tgz
+            mkdir -p "$HOME/go-toolchain"
+            tar -C "$HOME/go-toolchain" -xzf /tmp/go.tgz
+          fi
+          export PATH="$HOME/go-toolchain/go/bin:$PATH"
+          go version
+          flutter --version
+          pod --version
+          python3 --version
+      - name: Build unsigned iOS package
+        script: |
+          set -euo pipefail
+          export PATH="$HOME/go-toolchain/go/bin:$PATH"
+          python3 scripts/build_ios.py
+    artifacts:
+      - dist/ios/*.ipa
