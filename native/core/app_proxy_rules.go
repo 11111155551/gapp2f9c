@@ -140,11 +140,17 @@ func (agent *proxyAgent) routeDestination(target string) bool {
 	if proxySuffixMatch(host, proxyForceProxySuffixes) {
 		return true
 	}
-	if net.ParseIP(host) != nil {
-		// 已知是公网 IP，又没有规则命中：默认走节点，避免回源暴露本机。
-		return true
+	if ip := net.ParseIP(host); ip != nil {
+		// 直接拿 IP 连的：按 IP 段判断。落在国内段就直连，
+		// 境外 IP 才进隧道——不再"公网 IP 一律走节点"。
+		return !geoipIsChina(ip)
 	}
-	// 剩下的都是规则没表态的域名。这里不再一律走节点，而是交回 dial：
-	// dial 先直连试一次，通了就直连，不通再走节点并把结论记下来。
+	// 剩下的都是规则没表态的域名：解析一次拿 IP，按 IP 段判断。
+	// 这就是小火箭 GEOIP:CN 的思路，比"看域名长相"准得多：
+	// 认不出的国内站不会再被拖进隧道，境外的也不会先白等一次直连超时。
+	if china, known := agent.geoipChinaHost(host); known {
+		return !china
+	}
+	// 解析不出来（断网/域名不存在）：交回 dial 先试直连，失败再进隧道。
 	return false
 }
