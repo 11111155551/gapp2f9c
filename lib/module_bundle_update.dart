@@ -30,13 +30,17 @@ class ModuleBundleSource {
   /// 依次尝试的 base 地址，全部以 / 结尾。
   final List<String> hosts;
 
-  /// 自己的仓库。
+  /// 自己的仓库。仓库已经从 guoapp 改名成 gapp2f9c：一来名字里没有
+/// 「guoapp」，别人那套按仓库名搜索的自动发现就命中不了；二来 GitHub 对
+/// 改名后的旧地址会 301 跳转，所以旧地址留在最后当兜底，老版本 App 也不会断。
   static const own = ModuleBundleSource(
     label: '个人仓库',
     hosts: [
-      'https://cdn.jsdelivr.net/gh/11111155551/guoapp@main/',
+      'https://cdn.jsdelivr.net/gh/11111155551/gapp2f9c@main/',
+      'https://raw.githubusercontent.com/11111155551/gapp2f9c/main/',
+      'https://gh-proxy.com/https://raw.githubusercontent.com/11111155551/gapp2f9c/main/',
       'https://raw.githubusercontent.com/11111155551/guoapp/main/',
-      'https://gh-proxy.com/https://raw.githubusercontent.com/11111155551/guoapp/main/',
+      'https://cdn.jsdelivr.net/gh/11111155551/guoapp@main/',
     ],
   );
 
@@ -191,7 +195,7 @@ abstract final class ModuleBundleUpdate {
   /// 都会被自动拉进来比对版本，用户不用记地址。
   static const autoDiscoverKey = 'moduleBundle.autoDiscover.v1';
 
-  static const _ownSlug = '11111155551/guoapp';
+  static const _ownSlug = '11111155551/gapp2f9c';
   static var _discovered = const <ModuleBundleSource>[];
   static var _discoveredAt = DateTime.fromMillisecondsSinceEpoch(0);
 
