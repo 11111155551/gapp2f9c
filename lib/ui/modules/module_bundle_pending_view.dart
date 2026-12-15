@@ -46,6 +46,7 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
   String? _error;
   List<ModuleBundlePending> _items = const [];
   List<String> _extraTexts = const [];
+  bool _auto = true;
   final _picked = <String>{};
 
   /// 本地有旧版、云端更新。
@@ -99,9 +100,14 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
         ModuleBundleUpdate.extraSourcesKey,
       );
       _extraTexts = saved ?? const [];
+      _auto = widget.store.preferences.getBool(
+            ModuleBundleUpdate.autoDiscoverKey,
+          ) ??
+          true;
       final items = await ModuleBundleUpdate.pending(
         widget.repository,
         extras: _extras,
+        autoDiscover: _auto,
       );
       if (!mounted) return;
       setState(() {
@@ -147,6 +153,28 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
     } finally {
       if (mounted) setState(() => _installing = false);
     }
+  }
+
+  Future<void> _toggleAuto() async {
+    final next = !_auto;
+    await widget.store.preferences.setBool(
+      ModuleBundleUpdate.autoDiscoverKey,
+      next,
+    );
+    if (!mounted) return;
+    setState(() => _auto = next);
+    await _load();
+    if (!mounted || !next) return;
+    final found = ModuleBundleUpdate.discovered.length;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          found == 0
+              ? tr('自动搜索已开，暂时没搜到别人的模块仓库')
+              : tr('自动搜索已开，找到 {0} 个别人的模块仓库', ['$found']),
+        ),
+      ),
+    );
   }
 
   Future<void> _manageSources() async {
@@ -197,6 +225,56 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
                               onPressed: () =>
                                   setDialogState(() => texts.remove(text)),
                             ),
+                          ),
+                      ],
+                    ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          ModuleBundleUpdate.discovered.isEmpty
+                              ? tr('自动搜索：暂时没搜到别人的模块仓库')
+                              : tr('自动搜索到 {0} 个别人的模块仓库（已并入比对）', [
+                                  '${ModuleBundleUpdate.discovered.length}',
+                                ]),
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () async {
+                          final found = await ModuleBundleUpdate.discover(
+                            force: true,
+                          );
+                          if (!mounted) return;
+                          setDialogState(() {});
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                found.isEmpty
+                                    ? tr('还是没搜到')
+                                    : tr('搜到 {0} 个', ['${found.length}']),
+                              ),
+                            ),
+                          );
+                        },
+                        child: Text(tr('重新扫描')),
+                      ),
+                    ],
+                  ),
+                  if (ModuleBundleUpdate.discovered.isNotEmpty)
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        for (final source in ModuleBundleUpdate.discovered)
+                          Chip(
+                            label: Text(
+                              source.label,
+                              style: Theme.of(context).textTheme.labelSmall,
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
                           ),
                       ],
                     ),
@@ -327,6 +405,17 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
                     Tab(text: tr('已是最新 {0}', ['${latest.length}'])),
                   ],
                 ),
+              ),
+              IconButton(
+                tooltip: _auto ? tr('自动搜索别人的仓库：开') : tr('自动搜索别人的仓库：关'),
+                icon: Icon(
+                  _auto ? Icons.travel_explore : Icons.travel_explore_outlined,
+                  size: 20,
+                  color: _auto
+                      ? theme.colorScheme.primary
+                      : theme.colorScheme.outline,
+                ),
+                onPressed: _toggleAuto,
               ),
               IconButton(
                 tooltip: tr('模块源'),
