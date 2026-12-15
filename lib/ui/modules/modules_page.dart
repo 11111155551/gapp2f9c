@@ -1482,22 +1482,11 @@ class _ModulesPageState extends State<ModulesPage>
             radius: 20,
             child: IconButton.outlined(
               visualDensity: VisualDensity.compact,
-              tooltip: tr('上移'),
-              onPressed: canManage && index > 0
-                  ? () => _moveInstalled(index, -1)
+              tooltip: tr('调整位置'),
+              onPressed: canManage && count > 1
+                  ? () => _promptMove(module, index, count)
                   : null,
-              icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 18),
-            ),
-          ),
-          FocusRing(
-            radius: 20,
-            child: IconButton.outlined(
-              visualDensity: VisualDensity.compact,
-              tooltip: tr('下移'),
-              onPressed: canManage && index < count - 1
-                  ? () => _moveInstalled(index, 1)
-                  : null,
-              icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
+              icon: const Icon(Icons.swap_vert_rounded, size: 18),
             ),
           ),
           FocusRing(
@@ -1520,18 +1509,57 @@ class _ModulesPageState extends State<ModulesPage>
     );
   }
 
-  /// 手动调整已装模块的先后顺序：上移/下移一位，写入站源顺序并刷新。
-  Future<void> _moveInstalled(int index, int delta) async {
+  /// 一次性调整到任意位次：长列表上一个一个点箭头太费事，
+  /// 直接把目标位次列出来，点一下就挪过去。
+  Future<void> _promptMove(SourceModule module, int index, int count) async {
+    final picked = await showDialog<int>(
+      context: context,
+      builder: (dialog) => SimpleDialog(
+        title: Text(tr('「{0}」移到第几位？', [module.name])),
+        children: [
+          SizedBox(
+            width: 300,
+            height: 360,
+            child: ListView.builder(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              itemCount: count,
+              itemBuilder: (item, i) {
+                final here = i == index;
+                return ListTile(
+                  dense: true,
+                  enabled: !here,
+                  selected: here,
+                  leading: Text('${i + 1}'),
+                  title: Text(
+                    here ? tr('当前位置') : tr('移到第 {0} 位', ['${i + 1}']),
+                  ),
+                  trailing: here
+                      ? const Icon(Icons.check_rounded, size: 18)
+                      : null,
+                  onTap: here ? null : () => Navigator.of(dialog).pop(i),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+    if (picked == null || picked == index) return;
+    await _moveInstalledTo(index, picked);
+  }
+
+  /// 从 from 直接挪到 to（一次写入，不逐格点）。
+  Future<void> _moveInstalledTo(int from, int to) async {
     final modules = _modules;
     if (modules == null) return;
     final installed = [
       for (final module in modules)
         if (!module.isCatvod) module,
     ];
-    final target = index + delta;
-    if (target < 0 || target >= installed.length) return;
+    if (from < 0 || from >= installed.length) return;
+    if (to < 0 || to >= installed.length || to == from) return;
     final ids = [for (final module in installed) module.id];
-    ids.insert(target, ids.removeAt(index));
+    ids.insert(to, ids.removeAt(from));
     try {
       await _store.setSourceOrder(ids);
       SourceSite.arrange(ids);
