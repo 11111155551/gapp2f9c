@@ -199,19 +199,26 @@ abstract final class ModuleBundleUpdate {
     }
   }
 
+  /// 三个镜像的 CDN 缓存不会同时过期（jsDelivr 边缘节点尤其），
+  /// 先到先得会让 App 拿到旧清单、看着「已是最新」其实落后。
+  /// 所以把能拉到的清单都拉一遍，取模块条目最多的那份。
   static Future<ModuleBundleManifest> _loadManifest() async {
     Object? last;
+    ModuleBundleManifest? best;
     for (final host in _hosts) {
       try {
         final bytes = await _get('$host$manifestPath');
         final decoded = jsonDecode(utf8.decode(bytes));
         final manifest = ModuleBundleManifest.parse(decoded);
         if (manifest == null) throw const FormatException('清单格式不认识');
-        return manifest;
+        if (best == null || manifest.entries.length > best.entries.length) {
+          best = manifest;
+        }
       } catch (error) {
         last = error;
       }
     }
+    if (best != null) return best;
     throw AppFailure(tr('模块仓库连不上：{0}', ['$last']));
   }
 
