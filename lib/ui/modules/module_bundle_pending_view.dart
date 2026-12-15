@@ -5,9 +5,9 @@ import '../../core_bridge.dart';
 import '../../local_store.dart';
 import '../../module_bundle_update.dart';
 
-/// 可更新模块清单页：把「云端一键更新」里一次装完的东西摊开，
-/// 上面一张「可更新」表、下面一张「已是最新」表，勾哪条装哪条。
-/// 另外可以挂别人的模块仓库：别人版本更高时，列表里会出现并从他那儿下载。
+/// 模块更新页：分「可更新」「新增」「已是最新」三栏。
+/// 可更新和新增默认全勾；已是最新那一栏也能勾，勾上就是强制重装
+/// （站点换域名、模块自己坏了，用它重新拉一遍）。
 class ModuleBundlePendingPage extends StatelessWidget {
   const ModuleBundlePendingPage({
     super.key,
@@ -48,11 +48,31 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
   List<String> _extraTexts = const [];
   final _picked = <String>{};
 
-  List<ModuleBundlePending> get _updatable =>
-      [for (final item in _items) if (item.hasUpdate) item];
+  /// 本地有旧版、云端更新。
+  List<ModuleBundlePending> get _upgradable => [
+    for (final item in _items)
+      if (item.hasUpdate && !item.isNew) item,
+  ];
 
-  List<ModuleBundlePending> get _latest =>
-      [for (final item in _items) if (!item.hasUpdate) item];
+  /// 本地根本没有这个模块。
+  List<ModuleBundlePending> get _fresh => [
+    for (final item in _items)
+      if (item.hasUpdate && item.isNew) item,
+  ];
+
+  /// 已经和云端一致。
+  List<ModuleBundlePending> get _latest => [
+    for (final item in _items)
+      if (!item.hasUpdate) item,
+  ];
+
+  List<ModuleBundlePending> get _pickedItems => [
+    for (final item in _items)
+      if (_picked.contains(item.id)) item,
+  ];
+
+  /// 勾了「已是最新」里的东西，说明是强制重装。
+  bool get _hasForce => _pickedItems.any((item) => !item.hasUpdate);
 
   List<ModuleBundleSource> get _extras {
     final out = <ModuleBundleSource>[];
@@ -105,10 +125,7 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
 
   Future<void> _install() async {
     if (_installing) return;
-    final picked = [
-      for (final item in _items)
-        if (item.hasUpdate && _picked.contains(item.id)) item,
-    ];
+    final picked = _pickedItems;
     if (picked.isEmpty) return;
     setState(() => _installing = true);
     try {
@@ -147,71 +164,74 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                Text(
-                  tr('个人仓库一直在用。想收别人的更新，就把对方的仓库加进来，'
-                      '同一个模块谁的版本高就用谁的。'),
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 8),
-                if (texts.isEmpty)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Text(
-                      tr('还没有添加别的源'),
-                      style: Theme.of(context).textTheme.bodySmall,
+                  Text(
+                    tr(
+                      '个人仓库一直在用。想收别人的更新，就把对方的仓库加进来，'
+                      '同一个模块谁的版本高就用谁的。',
                     ),
-                  )
-                else
-                  Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (final text in texts)
-                        ListTile(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(
-                            ModuleBundleSource.parse(text)?.label ?? text,
-                          ),
-                          subtitle: Text(text),
-                          trailing: IconButton(
-                            icon: const Icon(Icons.close, size: 18),
-                            onPressed: () => setDialogState(
-                              () => texts.remove(text),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 8),
+                  if (texts.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Text(
+                        tr('还没有添加别的源'),
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    )
+                  else
+                    Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (final text in texts)
+                          ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(
+                              ModuleBundleSource.parse(text)?.label ?? text,
+                            ),
+                            subtitle: Text(text),
+                            trailing: IconButton(
+                              icon: const Icon(Icons.close, size: 18),
+                              onPressed: () =>
+                                  setDialogState(() => texts.remove(text)),
                             ),
                           ),
-                        ),
-                    ],
+                      ],
+                    ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: controller,
+                    decoration: InputDecoration(
+                      labelText: tr('别人的仓库，如 someone/guoapp'),
+                      hintText: 'owner/repo',
+                      isDense: true,
+                    ),
                   ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: controller,
-                  decoration: InputDecoration(
-                    labelText: tr('别人的仓库，如 someone/guoapp'),
-                    hintText: 'owner/repo',
-                    isDense: true,
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton(
+                      onPressed: () {
+                        final text = controller.text.trim();
+                        if (text.isEmpty) return;
+                        if (ModuleBundleSource.parse(text) == null) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(tr('地址看不懂，填 owner/repo 或完整地址')),
+                            ),
+                          );
+                          return;
+                        }
+                        setDialogState(() {
+                          texts.add(text);
+                          controller.clear();
+                        });
+                      },
+                      child: Text(tr('添加')),
+                    ),
                   ),
-                ),
-                const SizedBox(height: 8),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton(
-                    onPressed: () {
-                      final text = controller.text.trim();
-                      if (text.isEmpty) return;
-                      if (ModuleBundleSource.parse(text) == null) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text(tr('地址看不懂，填 owner/repo 或完整地址'))),
-                        );
-                        return;
-                      }
-                      setDialogState(() {
-                        texts.add(text);
-                        controller.clear();
-                      });
-                    },
-                    child: Text(tr('添加')),
-                  ),
-                ),
                 ],
               ),
             ),
@@ -240,22 +260,20 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
   }
 
   String _subtitle(ModuleBundlePending item) {
-    final tail = item.sourceLabel == '个人仓库'
-        ? ''
-        : tr(' · 来自 {0}', [item.sourceLabel]);
-    if (item.hasUpdate) {
-      final base = item.isNew
-          ? tr('新模块 · 云端 {0}', [item.remoteVersion])
-          : tr('本地 {0} → 云端 {1}', [
-              item.localVersion,
-              item.remoteVersion,
-            ]);
-      return '$base$tail';
+    if (!item.hasUpdate) {
+      return tr('本地 {0} = 云端 {1}', [
+        item.localVersion,
+        item.remoteVersion,
+      ]);
     }
-    return tr('本地 {0} = 云端 {1}', [
-      item.localVersion,
-      item.remoteVersion,
-    ]);
+    final order = item.isNew
+        ? tr('可安装 {0}', [item.remoteVersion])
+        : tr('本地 {0} → 云端 {1}', [
+            item.localVersion,
+            item.remoteVersion,
+          ]);
+    if (item.sourceLabel == '个人仓库') return order;
+    return '$order · ${item.sourceLabel}';
   }
 
   @override
@@ -289,20 +307,23 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
       );
     }
     final theme = Theme.of(context);
-    final updatable = _updatable;
+    final upgradable = _upgradable;
+    final fresh = _fresh;
     final latest = _latest;
-    final allPicked =
-        updatable.isNotEmpty && _picked.length == updatable.length;
+    final pickedCount = _pickedItems.length;
     return DefaultTabController(
-      length: 2,
+      length: 3,
       child: Column(
         children: [
           Row(
             children: [
               Expanded(
                 child: TabBar(
+                  isScrollable: true,
+                  tabAlignment: TabAlignment.start,
                   tabs: [
-                    Tab(text: tr('可更新 {0}', ['${updatable.length}'])),
+                    Tab(text: tr('可更新 {0}', ['${upgradable.length}'])),
+                    Tab(text: tr('新增 {0}', ['${fresh.length}'])),
                     Tab(text: tr('已是最新 {0}', ['${latest.length}'])),
                   ],
                 ),
@@ -317,8 +338,25 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
           Expanded(
             child: TabBarView(
               children: [
-                _updatableList(theme, updatable, allPicked),
-                _latestList(theme, latest),
+                _checkList(
+                  theme,
+                  upgradable,
+                  tr('没有需要升级的模块'),
+                  badge: false,
+                ),
+                _checkList(
+                  theme,
+                  fresh,
+                  tr('没有可以新增的模块'),
+                  badge: true,
+                ),
+                _checkList(
+                  theme,
+                  latest,
+                  tr('没有已是最新的模块'),
+                  badge: false,
+                  forceHint: true,
+                ),
               ],
             ),
           ),
@@ -329,11 +367,13 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
               child: SizedBox(
                 width: double.infinity,
                 child: FilledButton(
-                  onPressed: _installing || _picked.isEmpty ? null : _install,
+                  onPressed: _installing || pickedCount == 0 ? null : _install,
                   child: Text(
                     _installing
                         ? tr('更新中…')
-                        : tr('更新选中的 {0} 个', ['${_picked.length}']),
+                        : _hasForce
+                        ? tr('重新安装选中的 {0} 个', ['$pickedCount'])
+                        : tr('更新选中的 {0} 个', ['$pickedCount']),
                   ),
                 ),
               ),
@@ -344,13 +384,20 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
     );
   }
 
-  Widget _updatableList(
+  Widget _checkList(
     ThemeData theme,
     List<ModuleBundlePending> items,
-    bool allPicked,
-  ) {
+    String emptyText, {
+    required bool badge,
+    bool forceHint = false,
+  }) {
+    final selected = [
+      for (final item in items)
+        if (_picked.contains(item.id)) item.id,
+    ];
+    final allPicked = items.isNotEmpty && selected.length == items.length;
     if (items.isEmpty) {
-      return Center(child: Text(tr('全部模块都是最新版，没有需要更新的')));
+      return Center(child: Text(emptyText));
     }
     return Column(
       children: [
@@ -360,10 +407,15 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
             children: [
               Expanded(
                 child: Text(
-                  tr('共 {0} 条可更新，已选 {1} 条', [
-                    '${items.length}',
-                    '${_picked.length}',
-                  ]),
+                  forceHint
+                      ? tr('共 {0} 条，已选 {1} 条 · 勾上就是强制重装', [
+                          '${items.length}',
+                          '${selected.length}',
+                        ])
+                      : tr('共 {0} 条，已选 {1} 条', [
+                          '${items.length}',
+                          '${selected.length}',
+                        ]),
                   style: theme.textTheme.bodyMedium,
                 ),
               ),
@@ -372,11 +424,9 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
                     ? null
                     : () => setState(() {
                         if (allPicked) {
-                          _picked.clear();
+                          _picked.removeAll(items.map((item) => item.id));
                         } else {
-                          _picked
-                            ..clear()
-                            ..addAll(items.map((item) => item.id));
+                          _picked.addAll(items.map((item) => item.id));
                         }
                       }),
                 child: Text(allPicked ? tr('全不选') : tr('全选')),
@@ -391,9 +441,8 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
             separatorBuilder: (context, index) => const Divider(height: 1),
             itemBuilder: (context, index) {
               final item = items[index];
-              final checked = _picked.contains(item.id);
               return CheckboxListTile(
-                value: checked,
+                value: _picked.contains(item.id),
                 onChanged: _installing
                     ? null
                     : (value) => setState(() {
@@ -405,56 +454,17 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
                       }),
                 title: Text(item.name),
                 subtitle: Text(_subtitle(item)),
-                secondary: item.isNew
+                secondary: badge && item.isNew
                     ? Chip(
-                        label: Text(tr('新增'), style: theme.textTheme.labelSmall),
+                        label: Text(
+                          tr('新增'),
+                          style: theme.textTheme.labelSmall,
+                        ),
                         visualDensity: VisualDensity.compact,
                         padding: EdgeInsets.zero,
                       )
                     : null,
                 controlAffinity: ListTileControlAffinity.leading,
-              );
-            },
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _latestList(ThemeData theme, List<ModuleBundlePending> items) {
-    if (items.isEmpty) {
-      return Center(child: Text(tr('没有已是最新的模块')));
-    }
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  tr('这 {0} 个模块和云端一致，不用更新', ['${items.length}']),
-                  style: theme.textTheme.bodyMedium,
-                ),
-              ),
-            ],
-          ),
-        ),
-        const Divider(height: 1),
-        Expanded(
-          child: ListView.separated(
-            itemCount: items.length,
-            separatorBuilder: (context, index) => const Divider(height: 1),
-            itemBuilder: (context, index) {
-              final item = items[index];
-              return ListTile(
-                title: Text(item.name),
-                subtitle: Text(_subtitle(item)),
-                trailing: Icon(
-                  Icons.check_circle_outline,
-                  size: 20,
-                  color: theme.colorScheme.outline,
-                ),
               );
             },
           ),
