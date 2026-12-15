@@ -26,6 +26,7 @@ import 'link_diagnostics_view.dart';
 import '../shell/app_shell.dart';
 import 'module_export.dart';
 import 'module_bundle.dart';
+import 'module_bundle_pending_view.dart';
 import 'module_hotload.dart';
 import 'module_install.dart';
 import 'module_probe.dart';
@@ -1225,6 +1226,21 @@ class _ModulesPageState extends State<ModulesPage>
                             : report.describe(installedNow: true),
                       );
                     })
+                  : null,
+            ),
+            SettingsTile(
+              icon: Icons.checklist_rounded,
+              title: tr('逐条挑选更新'),
+              subtitle: tr('先列出哪些需要更新、哪些已经是新版，勾哪条装哪条，不再一次全装'),
+              enabled: canManage,
+              onTap: canManage
+                  ? () => openPage<void>(
+                      context,
+                      (_) => ModuleBundlePendingPage(
+                        store: _store,
+                        repository: _repository,
+                      ),
+                    )
                   : null,
             ),
             SettingsTile(
