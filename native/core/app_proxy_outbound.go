@@ -497,8 +497,8 @@ func proxyDialTLS(ctx context.Context, node proxyNode) (net.Conn, error) {
 	if serverName == "" {
 		serverName = node.Server
 	}
-	// 用 uTLS 按 Chrome 的 ClientHello 发握手：服务端（尤其 Cloudflare）
-	// 认这个指纹，Go 原生的 TLS 指纹会被直接 403 或直接掐断。
+	// 用 uTLS 按节点指纹生成 ClientHello：服务端（尤其 Cloudflare）认浏览器指纹，
+	// Go 原生的 TLS 指纹会被直接 403 或直接掐断。指纹缺省回落到 Chrome。
 	utlsConfig := &utls.Config{
 		ServerName:         serverName,
 		InsecureSkipVerify: true,
@@ -506,7 +506,7 @@ func proxyDialTLS(ctx context.Context, node proxyNode) (net.Conn, error) {
 		NextProtos:         []string{"http/1.1"},
 		ClientSessionCache: proxyTLSSessionCache,
 	}
-	conn := utls.UClient(raw, utlsConfig, utls.HelloChrome_Auto, false, true, true)
+	conn := utls.UClient(raw, utlsConfig, proxyUTLSFingerprint(node.Fingerprint), false, true, true)
 	utlsErr := conn.HandshakeContext(ctx)
 	if utlsErr == nil {
 		return conn, nil

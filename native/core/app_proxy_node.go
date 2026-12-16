@@ -295,27 +295,72 @@ func networkParam(query url.Values) string {
 	return strings.TrimSpace(query.Get("network"))
 }
 
+// firstQuery 按别名顺序取第一个非空查询参数，兼容不同订阅器的命名差异。
+func firstQuery(query url.Values, keys ...string) string {
+	for _, key := range keys {
+		if value := strings.TrimSpace(query.Get(key)); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
 func parseVLESS(uri string) (proxyNode, error) {
 	parsed, err := url.Parse(uri)
 	if err != nil || parsed.Hostname() == "" {
 		return proxyNode{}, errors.New("vless 链接无效")
 	}
 	query := parsed.Query()
-	node := proxyNode{
-		Type:     "vless",
-		Name:     decodeURIComponent(parsed.Fragment),
-		Server:   parsed.Hostname(),
-		Port:     proxyPortOf(parsed),
-		UUID:     parsed.User.Username(),
-		Security: strings.ToLower(query.Get("security")),
-		Network:  strings.ToLower(networkParam(query)),
-		Host:     query.Get("host"),
-		Path:     query.Get("path"),
-		SNI:      query.Get("sni"),
-		Flow:     query.Get("flow"),
+
+	// 备注：标准放在 #fragment；部分订阅器放在 remarks/name/alias/tag 查询参数。
+	name := strings.TrimSpace(decodeURIComponent(parsed.Fragment))
+	if name == "" {
+		name = firstQuery(query, "remarks", "name", "alias", "tag")
 	}
-	if node.Security == "" {
-		node.Security = "none"
+
+	// 凭据：标准 vless 把 UUID 放在 userinfo 段；部分订阅器写成 user:uuid，
+	// 凭据落在密码位（同 trojan/hysteria2 习惯），密码位非空时优先取密码位。
+	uuid := strings.TrimSpace(parsed.User.Username())
+	if parsed.User != nil {
+		if password, ok := parsed.User.Password(); ok && strings.TrimSpace(password) != "" {
+			uuid = strings.TrimSpace(password)
+		}
+	}
+
+	publicKey := firstQuery(query, "pbk", "publicKey", "publickey")
+	shortID := firstQuery(query, "sid", "shortId", "shortid")
+
+	// 安全方式：显式 security 优先；带 pbk/sid 视为 Reality；否则 tls=1/true 视为普通 TLS。
+	security := strings.ToLower(strings.TrimSpace(query.Get("security")))
+	switch security {
+	case "reality", "tls", "none":
+	default:
+		switch {
+		case publicKey != "" || shortID != "":
+			security = "reality"
+		case proxyBoolValue(query.Get("tls")):
+			security = "tls"
+		default:
+			security = "none"
+		}
+	}
+
+	node := proxyNode{
+		Type:        "vless",
+		Name:        name,
+		Server:      parsed.Hostname(),
+		Port:        proxyPortOf(parsed),
+		UUID:        uuid,
+		Security:    security,
+		Network:     strings.ToLower(networkParam(query)),
+		Host:        query.Get("host"),
+		Path:        query.Get("path"),
+		SNI:         firstQuery(query, "sni", "peer", "serverName"),
+		Flow:        strings.TrimSpace(query.Get("flow")),
+		PublicKey:   publicKey,
+		ShortID:     shortID,
+		Fingerprint: firstQuery(query, "fp", "fingerprint"),
+		Insecure:    proxyBoolValue(firstQuery(query, "insecure", "allowInsecure", "allowinsecure")),
 	}
 	if node.Network == "" {
 		node.Network = "tcp"
@@ -332,18 +377,20 @@ func parseVLESS(uri string) (proxyNode, error) {
 	// Vision（flow=xtls-rprx-vision）标记独立设置，不能放在下面的互斥 switch 里：
 	// 否则 reality / tls 分支先命中后跳出，vision 这条永远判不到，节点被当成普通 VLESS，
 	// 服务端强制 Vision 时会直接断开（表现为 EOF / connection reset）。
+	// 部分订阅器用 xtls 参数（1/2）标记 XTLS 流控，等价于 vision。
 	if strings.Contains(strings.ToLower(node.Flow), "vision") {
 		node.Vision = true
+	} else if xtls := strings.TrimSpace(query.Get("xtls")); xtls != "" && xtls != "0" && xtls != "none" {
+		node.Vision = true
+		if node.Flow == "" {
+			node.Flow = "xtls-rprx-vision"
+		}
 	}
 	switch {
 	case node.UUID == "":
 		return proxyNode{}, errors.New("vless 缺少 uuid")
 	case node.Security == "reality":
 		// REALITY：只支持 TCP / WS 传输。
-		node.PublicKey = query.Get("pbk")
-		node.ShortID = query.Get("sid")
-		node.Fingerprint = query.Get("fp")
-		node.Insecure = proxyBoolValue(query.Get("insecure"))
 		switch {
 		case node.PublicKey == "":
 			node.Unsupported = "REALITY 缺少公钥"
