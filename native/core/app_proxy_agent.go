@@ -559,6 +559,20 @@ func (agent *proxyAgent) singboxEndpointFor(node proxyNode) (*singboxEndpoint, e
 	return ep, nil
 }
 
+// dropSingboxEndpoint 移除并关闭指定节点的 sing-box 实例。构造或拨号失败后调用，
+// 避免把坏实例留在缓存里，下次请求还先拿它撞一次超时才回退 xray。
+func (agent *proxyAgent) dropSingboxEndpoint(id string) {
+	agent.mu.Lock()
+	ep, ok := agent.singboxByID[id]
+	if ok {
+		delete(agent.singboxByID, id)
+	}
+	agent.mu.Unlock()
+	if ep != nil {
+		ep.close()
+	}
+}
+
 // xrayDiagnosticSink 把 xray 内核的出站握手/传输错误接到代理日志与诊断文件，
 // 避免真机上只看到首包 EOF、拿不到 Reality/VLESS 层的真实原因。
 func (agent *proxyAgent) xrayDiagnosticSink(msg string) {
@@ -584,10 +598,16 @@ func (agent *proxyAgent) dialThroughNode(ctx context.Context, node proxyNode, ta
 	switch node.Type {
 	case "vless", "trojan", "ss", "shadowsocks":
 		if singboxCoreEnabled {
-			if ep, err := agent.singboxEndpointFor(node); err == nil {
+			if ep, sErr := agent.singboxEndpointFor(node); sErr == nil {
 				if conn, dErr := ep.dial(ctx, target); dErr == nil {
 					return conn, nil
+				} else {
+					// 拨号失败：剔除坏实例，下次不再先拿它撞超时。
+					agent.dropSingboxEndpoint(node.ID)
+					agent.note("sing-box 出站失败，回退 xray：" + Truncate(dErr.Error(), 120))
 				}
+			} else {
+				agent.note("sing-box 初始化失败，回退 xray：" + Truncate(sErr.Error(), 120))
 			}
 			// sing-box 构造/拨号失败：回退 xray 出站兜底，不阻断整条链路。
 		}
