@@ -604,6 +604,14 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 				return conn, nil
 			}
 			agent.noteDirectResult(host, false)
+		} else if china, known := agent.geoipChinaHost(host); known && china {
+			// geoip 已解析出国内 IP（routeDestination 那步查过、命中缓存）：
+			// 直接直连，不再把国内陌生域名先绕一趟隧道再学回来。
+			if conn, directErr := agent.dialDirect(target); directErr == nil {
+				agent.noteDirectResult(host, true)
+				return conn, nil
+			}
+			agent.noteDirectResult(host, false)
 		} else {
 			// 从没见过的域名。这里以前是「先探一次直连、TCP 通了就当能直连」，
 			// 但 TCP 建连成功不代表拿得到数据：被挡的站 SYN 能过去、

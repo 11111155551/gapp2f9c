@@ -25,8 +25,8 @@ var chinaRouteData string
 const geoipCacheTTL = 10 * time.Minute
 
 // geoipLookupTimeout 是解析域名的上限：这一步挡在真正建连之前，
-// 不能比整条请求超时还长。
-const geoipLookupTimeout = 1500 * time.Millisecond
+// 不能比整条请求超时还长。要留够 DoH 兜底回包的时间。
+const geoipLookupTimeout = 2500 * time.Millisecond
 
 type chinaRange struct {
 	from uint32
@@ -122,16 +122,23 @@ func lookupChinaHost(host string) (bool, bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), geoipLookupTimeout)
 	defer cancel()
-	addresses, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
-	if err != nil || len(addresses) == 0 {
-		return false, false
-	}
-	// 一个域名常有多条 A 记录（CDN 混播）：只要有一条在国内就按国内处理，
-	// 因为国内 CDN 的境外节点通常也能连。
-	for _, address := range addresses {
-		if geoipIsChina(address) {
+	// 复用自研解析路径：系统 DNS + DoH 并发合并，比纯默认 resolver 在
+	// iOS 受限环境下成功率高；解析失败拿不到有效 IP 时回落 unknown。
+	ips := proxyResolveNodeHosts(ctx, host)
+	valid := false
+	for _, s := range ips {
+		ip := net.ParseIP(s)
+		if ip == nil {
+			continue
+		}
+		valid = true
+		// 一个域名常有多条 A 记录（CDN 混播）：只要有一条在国内就按国内处理。
+		if geoipIsChina(ip) {
 			return true, true
 		}
+	}
+	if !valid {
+		return false, false
 	}
 	return false, true
 }
