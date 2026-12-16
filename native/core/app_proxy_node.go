@@ -330,15 +330,6 @@ func parseVLESS(uri string) (proxyNode, error) {
 	publicKey := firstQuery(query, "pbk", "publicKey", "publickey")
 	shortID := firstQuery(query, "sid", "shortId", "shortid")
 
-	// 流控：标准 flow=xtls-rprx-vision；部分订阅用私有 xtls=1/2（或 xtls=vision）
-	// 表达同一流控。现接入 xray 成熟内核（原生实现 xtls-rprx-vision），补齐标准 flow，
-	// 避免服务端强制 Vision 时客户端未带 flow、首包即被断开（EOF / reset）。
-	flow := strings.TrimSpace(query.Get("flow"))
-	xtls := strings.ToLower(strings.TrimSpace(query.Get("xtls")))
-	if flow == "" && (xtls == "1" || xtls == "2" || strings.Contains(xtls, "vision")) {
-		flow = "xtls-rprx-vision"
-	}
-
 	// 安全方式：显式 security 优先；带 pbk/sid 视为 Reality；否则 tls=1/true 视为普通 TLS。
 	security := strings.ToLower(strings.TrimSpace(query.Get("security")))
 	switch security {
@@ -365,7 +356,7 @@ func parseVLESS(uri string) (proxyNode, error) {
 		Host:        query.Get("host"),
 		Path:        query.Get("path"),
 		SNI:         firstQuery(query, "sni", "peer", "serverName"),
-		Flow:        flow,
+		Flow:        strings.TrimSpace(query.Get("flow")),
 		PublicKey:   publicKey,
 		ShortID:     shortID,
 		Fingerprint: firstQuery(query, "fp", "fingerprint"),
@@ -383,9 +374,18 @@ func parseVLESS(uri string) (proxyNode, error) {
 	if node.SNI == "" {
 		node.SNI = node.Server
 	}
-	// Vision（flow=xtls-rprx-vision）标记独立设置：reality/tls 分支先命中也不影响
-	// 这条判定。服务端强制 Vision 而客户端未带 flow 时，首包即被断开（EOF / reset）。
-	node.Vision = strings.Contains(strings.ToLower(node.Flow), "vision")
+	// Vision（flow=xtls-rprx-vision）标记独立设置，不能放在下面的互斥 switch 里：
+	// 否则 reality / tls 分支先命中后跳出，vision 这条永远判不到，节点被当成普通 VLESS，
+	// 服务端强制 Vision 时会直接断开（表现为 EOF / connection reset）。
+	// 部分订阅器用 xtls 参数（1/2）标记 XTLS 流控，等价于 vision。
+	if strings.Contains(strings.ToLower(node.Flow), "vision") {
+		node.Vision = true
+	} else if xtls := strings.TrimSpace(query.Get("xtls")); xtls != "" && xtls != "0" && xtls != "none" {
+		node.Vision = true
+		if node.Flow == "" {
+			node.Flow = "xtls-rprx-vision"
+		}
+	}
 	switch {
 	case node.UUID == "":
 		return proxyNode{}, errors.New("vless 缺少 uuid")

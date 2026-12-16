@@ -485,23 +485,6 @@ func proxyDoHQuery(ctx context.Context, endpoint, sni, dialAddr, host string) []
 	return out
 }
 
-// probeInnerTLSHandshake 在已经隧道化的连接上完成一次到 sni 的 TLS 握手。
-// 测速专用：握手通过即代表节点能把内层 HTTPS 透传到目标站，而不是只通了
-// 一条明文隧道。服务端只做 TCP 转发、不校验指纹，用原生 TLS 即可。
-func probeInnerTLSHandshake(conn net.Conn, sni string) error {
-	tlsConn := tls.Client(conn, &tls.Config{
-		ServerName:         sni,
-		InsecureSkipVerify: true,
-		NextProtos:         []string{"http/1.1"},
-		MinVersion:         tls.VersionTLS12,
-	})
-	if err := tlsConn.Handshake(); err != nil {
-		return err
-	}
-	_ = tlsConn.Close()
-	return nil
-}
-
 var proxyTLSSessionCache = utls.NewLRUClientSessionCache(256)
 
 func proxyDialTLS(ctx context.Context, node proxyNode) (net.Conn, error) {

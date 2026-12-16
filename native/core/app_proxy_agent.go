@@ -237,9 +237,6 @@ type proxyAgent struct {
 	// webListener/webPort 是给内嵌浏览器用的 HTTP CONNECT 代理。
 	webListener net.Listener
 	webPort     int
-	// xrayByID 按节点缓存的 xray 内核实例：vless/trojan/ss 走成熟内核，
-	// 同一节点复用实例，不每条连接重建。
-	xrayByID map[string]*xrayEndpoint
 }
 
 func (engine *nativeEngine) proxyAgent() *proxyAgent {
@@ -507,56 +504,6 @@ func (conn *proxyTrafficConn) CloseWrite() error {
 	return nil
 }
 
-// xrayEndpointFor 按节点取（或新建）xray 内核实例，同一节点复用。
-func (agent *proxyAgent) xrayEndpointFor(node proxyNode) (*xrayEndpoint, error) {
-	agent.mu.Lock()
-	defer agent.mu.Unlock()
-	if agent.xrayByID == nil {
-		agent.xrayByID = map[string]*xrayEndpoint{}
-	}
-	if ep, ok := agent.xrayByID[node.ID]; ok {
-		return ep, nil
-	}
-	ep, err := newXrayEndpoint(node, agent.xrayDiagnosticSink)
-	if err != nil {
-		return nil, err
-	}
-	agent.xrayByID[node.ID] = ep
-	return ep, nil
-}
-
-// xrayDiagnosticSink 把 xray 内核的出站握手/传输错误接到代理日志与诊断文件，
-// 避免真机上只看到首包 EOF、拿不到 Reality/VLESS 层的真实原因。
-func (agent *proxyAgent) xrayDiagnosticSink(msg string) {
-	msg = strings.TrimSpace(msg)
-	if msg == "" {
-		return
-	}
-	agent.note("[xray] " + Truncate(msg, 300))
-	if agent.engine != nil && agent.engine.downloader != nil {
-		agent.engine.downloader.recordDiagnostic(diagnosticEvent{
-			Level:   "warning",
-			Source:  "xray",
-			Message: Truncate(msg, 4096),
-		})
-	}
-}
-
-// dialThroughNode 按节点类型分流：vless/trojan/ss 走 xray 成熟内核；
-// Hysteria2 等 xray 不支持的类型回退自研出站。主拨号与自愈探测共用。
-func (agent *proxyAgent) dialThroughNode(ctx context.Context, node proxyNode, target string) (net.Conn, error) {
-	switch node.Type {
-	case "vless", "trojan", "ss", "shadowsocks":
-		ep, err := agent.xrayEndpointFor(node)
-		if err != nil {
-			return nil, err
-		}
-		return ep.dial(ctx, target)
-	default:
-		return dialProxyNode(ctx, node, target)
-	}
-}
-
 func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 	host := target
 	if parsed, _, splitErr := net.SplitHostPort(target); splitErr == nil {
@@ -575,7 +522,7 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 			// 用户自己把域名填进「直连规则」：就该直连，拨不通也认了。
 			return agent.dialDirect(target)
 		}
-		if agent.directKnownGood(host) && proxySuffixMatch(host, proxyDirectSuffixes) {
+		if agent.directKnownGood(host) {
 			if conn, directErr := agent.dialDirect(target); directErr == nil {
 				return conn, nil
 			}
@@ -649,9 +596,7 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 		}
 		launched++
 		go func(index int, node proxyNode, release func()) {
-			var conn net.Conn
-			var dialErr error
-			conn, dialErr = agent.dialThroughNode(ctx, node, target)
+			conn, dialErr := dialProxyNode(ctx, node, target)
 			if dialErr != nil {
 				release()
 				release = nil
@@ -1012,7 +957,7 @@ func (agent *proxyAgent) kickNodeProbeLocked() {
 				return
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), proxyDialTimeout)
-			conn, dialErr := agent.dialThroughNode(ctx, node, proxyNodeProbeTarget)
+			conn, dialErr := dialProxyNode(ctx, node, proxyNodeProbeTarget)
 			cancel()
 			if dialErr == nil && conn != nil {
 				_ = conn.Close()
@@ -1263,10 +1208,6 @@ func (agent *proxyAgent) stopLocked() {
 		_ = agent.listener.Close()
 		agent.listener = nil
 	}
-	for _, ep := range agent.xrayByID {
-		ep.close()
-	}
-	agent.xrayByID = nil
 	agent.running = false
 	agent.settings.Enabled = false
 	agent.stopWebViewProxyLocked()
@@ -1885,8 +1826,8 @@ func proxyMeasureDelay(node proxyNode) (int, string) {
 
 const proxyMeasureTimeout = 10 * time.Second
 
-// proxyMeasureTarget 是测速时隧道内层要打通的真实 HTTPS 目标。
-const proxyMeasureTarget = "cp.cloudflare.com:443"
+// proxyMeasureTarget 只用来生成协议头，不会真的发请求。
+const proxyMeasureTarget = "cp.cloudflare.com:80"
 
 // proxyMeasureOnce 返回毫秒数与失败原因（0 表示不可用）。
 func proxyMeasureOnce(node proxyNode) (int, string) {
@@ -1904,12 +1845,19 @@ func proxyMeasureOnce(node proxyNode) (int, string) {
 		return 0, proxyMeasureReason(err)
 	}
 	defer conn.Close()
-	// 真实业务几乎都是 443：只打 80 明文会把「HTTPS 转发被切断」的节点
-	// 也测成健康。这里在隧道内层完成一次到目标站的 TLS 握手，握手通过
-	// 才说明节点能把内层 HTTPS 透传到墙外站。
+	// 握手能过不代表节点会转发：以前测到这里就 close，于是「46ms 健康」
+	// 的节点点进去一个字节都回不来。这里真发一个 HTTP 请求，
+	// 只看有没有 HTTP 状态行回来。
 	_ = conn.SetDeadline(time.Now().Add(proxyMeasureTimeout))
-	if err := probeInnerTLSHandshake(conn, "cp.cloudflare.com"); err != nil {
-		return 0, "节点不通（443 内层握手失败）"
+	if _, err := io.WriteString(conn,
+		"GET /generate_204 HTTP/1.1\r\nHost: cp.cloudflare.com\r\n"+
+			"User-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n"); err != nil {
+		return 0, "节点不转发（写入失败）"
+	}
+	reader := bufio.NewReader(io.LimitReader(conn, 512))
+	line, err := reader.ReadString('\n')
+	if err != nil || !strings.HasPrefix(line, "HTTP/") {
+		return 0, "节点不通（隧道无响应）"
 	}
 	if timing.tcpRTT > 0 {
 		return int(timing.tcpRTT), ""

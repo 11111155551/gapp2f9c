@@ -36,7 +36,7 @@ func TestParseVLESSAliasParams(t *testing.T) {
 		}
 	}
 	if !node.Vision {
-		t.Error("私有 xtls=2 应映射为 xtls-rprx-vision 流控")
+		t.Error("Vision 未按 xtls=2 标记")
 	}
 	if node.Unsupported != "" {
 		t.Errorf("Unsupported = %q", node.Unsupported)
