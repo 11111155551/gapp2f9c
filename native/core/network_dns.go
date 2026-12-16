@@ -32,6 +32,9 @@ type dnsResolver struct {
 
 func newDNSResolver(transport *http.Transport) *dnsResolver {
 	lookupTransport := transport.Clone()
+	// DNS 解析强制直连本机网络，不经过代理隧道：隧道一旦不通，不能让国内
+	// 域名（DoH 本身也被送进死隧道）连 IP 都解析不出来，把直连模块一起拖死。
+	lookupTransport.Proxy = nil
 	lookupTransport.TLSClientConfig = nil
 	lookupTransport.ResponseHeaderTimeout = 4 * time.Second
 	return &dnsResolver{
