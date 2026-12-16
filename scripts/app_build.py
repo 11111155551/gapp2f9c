@@ -50,7 +50,9 @@ class AppBuild:
 
     @property
     def go_arguments(self):
-        return ['-ldflags=' + self.linker_flags]
+        # with_utls：sing-box 的 Reality/VLESS uTLS 指纹实现只在该 tag 下编入，
+        # 不带 tag 会退化成空 stub，Reality 握手直接失败。
+        return ['-tags=with_utls', '-ldflags=' + self.linker_flags]
 
     @property
     def linker_flags(self):

@@ -55,6 +55,10 @@ const proxyDirectProbeDeadline = 5 * time.Second
 // 占满本地连接和 CPU，把同 App 里的前台直连/隧道请求一起拖慢；这里排队限流。
 const proxyMaxConcurrentProbes = 4
 
+// singboxCoreEnabled 决定 vless/trojan/ss 走哪个内核：true 优先走 sing-box 成熟
+// 出站（拨号失败自动回退 xray），false 走现有 xray。
+const singboxCoreEnabled = true
+
 // proxyDirectBadWindow 记住「这个域名直连不通」多久。
 const proxyDirectBadWindow = 10 * time.Minute
 
@@ -247,6 +251,8 @@ type proxyAgent struct {
 	// xrayByID 按节点缓存的 xray 内核实例：vless/trojan/ss 走成熟内核，
 	// 同一节点复用实例，不每条连接重建。
 	xrayByID map[string]*xrayEndpoint
+	// singboxByID 按节点缓存的 sing-box 内核实例，作为第二出站内核与 xray 并列。
+	singboxByID map[string]*singboxEndpoint
 }
 
 func (engine *nativeEngine) proxyAgent() *proxyAgent {
@@ -534,6 +540,25 @@ func (agent *proxyAgent) xrayEndpointFor(node proxyNode) (*xrayEndpoint, error) 
 	return ep, nil
 }
 
+// singboxEndpointFor 按节点取（或新建）sing-box 内核实例，同一节点复用。
+func (agent *proxyAgent) singboxEndpointFor(node proxyNode) (*singboxEndpoint, error) {
+	agent.mu.Lock()
+	defer agent.mu.Unlock()
+	if agent.singboxByID == nil {
+		agent.singboxByID = map[string]*singboxEndpoint{}
+	}
+	if ep, ok := agent.singboxByID[node.ID]; ok {
+		return ep, nil
+	}
+	resolved := resolveNodeServerForXray(node)
+	ep, err := newSingboxEndpoint(resolved, agent.xrayDiagnosticSink)
+	if err != nil {
+		return nil, err
+	}
+	agent.singboxByID[node.ID] = ep
+	return ep, nil
+}
+
 // xrayDiagnosticSink 把 xray 内核的出站握手/传输错误接到代理日志与诊断文件，
 // 避免真机上只看到首包 EOF、拿不到 Reality/VLESS 层的真实原因。
 func (agent *proxyAgent) xrayDiagnosticSink(msg string) {
@@ -558,6 +583,14 @@ func (agent *proxyAgent) xrayDiagnosticSink(msg string) {
 func (agent *proxyAgent) dialThroughNode(ctx context.Context, node proxyNode, target string) (net.Conn, error) {
 	switch node.Type {
 	case "vless", "trojan", "ss", "shadowsocks":
+		if singboxCoreEnabled {
+			if ep, err := agent.singboxEndpointFor(node); err == nil {
+				if conn, dErr := ep.dial(ctx, target); dErr == nil {
+					return conn, nil
+				}
+			}
+			// sing-box 构造/拨号失败：回退 xray 出站兜底，不阻断整条链路。
+		}
 		ep, err := agent.xrayEndpointFor(node)
 		if err != nil {
 			return nil, err
@@ -1314,6 +1347,10 @@ func (agent *proxyAgent) stopLocked() {
 		ep.close()
 	}
 	agent.xrayByID = nil
+	for _, ep := range agent.singboxByID {
+		ep.close()
+	}
+	agent.singboxByID = nil
 	agent.running = false
 	agent.settings.Enabled = false
 	agent.stopWebViewProxyLocked()
