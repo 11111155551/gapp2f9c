@@ -48,6 +48,16 @@ func (c *xrayCollector) Handle(msg clog.Message) {
 	if c.sink == nil || msg == nil {
 		return
 	}
+	// RegisterHandler 是全局注册、绕过了内核的级别过滤，这里按 Severity 再挡一道：
+	// 高频的 XTLS Vision 封帧 Debug（XtlsPadding / Unpadding / FilterTls）不进 App
+	// 日志回调，避免每条封帧都过 agent 锁、序列化并刷 UI 列表拖慢真机。
+	if gm, ok := msg.(*clog.GeneralMessage); ok {
+		// 只挡高频的 Vision 封帧 Debug；Info/Warning/Error 保留——握手失败、
+		// connection reset 这类诊断在内核里常记为 Info，不能一并滤掉。
+		if gm.Severity == clog.Severity_Debug {
+			return
+		}
+	}
 	c.sink(msg.String())
 }
 
