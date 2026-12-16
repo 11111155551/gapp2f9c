@@ -517,12 +517,29 @@ func (agent *proxyAgent) xrayEndpointFor(node proxyNode) (*xrayEndpoint, error) 
 	if ep, ok := agent.xrayByID[node.ID]; ok {
 		return ep, nil
 	}
-	ep, err := newXrayEndpoint(node)
+	ep, err := newXrayEndpoint(node, agent.xrayDiagnosticSink)
 	if err != nil {
 		return nil, err
 	}
 	agent.xrayByID[node.ID] = ep
 	return ep, nil
+}
+
+// xrayDiagnosticSink 把 xray 内核的出站握手/传输错误接到代理日志与诊断文件，
+// 避免真机上只看到首包 EOF、拿不到 Reality/VLESS 层的真实原因。
+func (agent *proxyAgent) xrayDiagnosticSink(msg string) {
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		return
+	}
+	agent.note("[xray] " + Truncate(msg, 300))
+	if agent.engine != nil && agent.engine.downloader != nil {
+		agent.engine.downloader.recordDiagnostic(diagnosticEvent{
+			Level:   "warning",
+			Source:  "xray",
+			Message: Truncate(msg, 4096),
+		})
+	}
 }
 
 // dialThroughNode 按节点类型分流：vless/trojan/ss 走 xray 成熟内核；

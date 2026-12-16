@@ -20,16 +20,46 @@ import (
 	// 缺任何一个，StartInstance 都会报「xxx is not registered」。
 	_ "github.com/xtls/xray-core/main/distro/all"
 	xnet "github.com/xtls/xray-core/common/net"
+	clog "github.com/xtls/xray-core/common/log"
+	applog "github.com/xtls/xray-core/app/log"
 )
 
 // xrayEndpoint 一个选中节点对应的内核实例。同一节点复用实例，不每条连接重建。
 type xrayEndpoint struct {
 	instance *xcore.Instance
 	node     proxyNode
+	sink     func(string)
 	once     sync.Once
 }
 
-func newXrayEndpoint(node proxyNode) (*xrayEndpoint, error) {
+// xrayCollector 把 xray 内核日志消息接到 App 诊断回调。
+type xrayCollector struct {
+	sink func(string)
+}
+
+func (c *xrayCollector) Handle(msg clog.Message) {
+	if c.sink == nil || msg == nil {
+		return
+	}
+	c.sink(msg.String())
+}
+
+// xrayMultiHandler 保留 xray 自身 logger 的同时，追加我们的收集器。
+type xrayMultiHandler struct {
+	primary clog.Handler
+	mine    clog.Handler
+}
+
+func (h *xrayMultiHandler) Handle(msg clog.Message) {
+	if h.primary != nil {
+		h.primary.Handle(msg)
+	}
+	if h.mine != nil {
+		h.mine.Handle(msg)
+	}
+}
+
+func newXrayEndpoint(node proxyNode, sink func(string)) (*xrayEndpoint, error) {
 	cfg, err := buildXrayConfig(node)
 	if err != nil {
 		return nil, err
@@ -38,7 +68,22 @@ func newXrayEndpoint(node proxyNode) (*xrayEndpoint, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &xrayEndpoint{instance: inst, node: node}, nil
+	ep := &xrayEndpoint{instance: inst, node: node, sink: sink}
+	ep.attachLogger()
+	return ep, nil
+}
+
+// attachLogger 取实例自带的 logger，包成多播后重新注册，让内核的 Reality/VLESS
+// 握手错误能进到 App 诊断日志，而不是只在首包 Read 冒一个笼统的 EOF。
+func (e *xrayEndpoint) attachLogger() {
+	collector := &xrayCollector{sink: e.sink}
+	var primary clog.Handler
+	if f := e.instance.GetFeature((*applog.Instance)(nil)); f != nil {
+		if h, ok := f.(clog.Handler); ok {
+			primary = h
+		}
+	}
+	clog.RegisterHandler(&xrayMultiHandler{primary: primary, mine: collector})
 }
 
 // dial 通过内核实例拨到 target（host:port），返回一条已打通到目标的连接。
