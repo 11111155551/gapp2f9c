@@ -377,15 +377,10 @@ func parseVLESS(uri string) (proxyNode, error) {
 	// Vision（flow=xtls-rprx-vision）标记独立设置，不能放在下面的互斥 switch 里：
 	// 否则 reality / tls 分支先命中后跳出，vision 这条永远判不到，节点被当成普通 VLESS，
 	// 服务端强制 Vision 时会直接断开（表现为 EOF / connection reset）。
-	// 部分订阅器用 xtls 参数（1/2）标记 XTLS 流控，等价于 vision。
-	if strings.Contains(strings.ToLower(node.Flow), "vision") {
-		node.Vision = true
-	} else if xtls := strings.TrimSpace(query.Get("xtls")); xtls != "" && xtls != "0" && xtls != "none" {
-		node.Vision = true
-		if node.Flow == "" {
-			node.Flow = "xtls-rprx-vision"
-		}
-	}
+	// 注意：流控的唯一标准标识是 flow=xtls-rprx-vision；链接里没有标准的 xtls 参数，
+	// 私有 xtls=1/2 不能等价于 vision，否则普通 Reality 节点会被误套封帧，业务数据被
+	// 当成帧头转给目标，TLS 握手错乱，表现为连上隧道但所有业务请求 EOF。
+	node.Vision = strings.Contains(strings.ToLower(node.Flow), "vision")
 	switch {
 	case node.UUID == "":
 		return proxyNode{}, errors.New("vless 缺少 uuid")

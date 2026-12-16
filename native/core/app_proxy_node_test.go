@@ -28,15 +28,15 @@ func TestParseVLESSAliasParams(t *testing.T) {
 		"PublicKey":   "pR8CV43xvSgvzSXPVLCVomjw-yZvNyqU32kietO2pEc",
 		"ShortID":     "a6115a2c",
 		"Network":     "tcp",
-		"Flow":        "xtls-rprx-vision",
+		"Flow":        "",
 	}
 	for key, got := range checks {
 		if got != want[key] {
 			t.Errorf("%s = %q, want %q", key, got, want[key])
 		}
 	}
-	if !node.Vision {
-		t.Error("Vision 未按 xtls=2 标记")
+	if node.Vision {
+		t.Error("私有 xtls=2 不应被误判为 Vision 流控")
 	}
 	if node.Unsupported != "" {
 		t.Errorf("Unsupported = %q", node.Unsupported)
