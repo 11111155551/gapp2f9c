@@ -808,7 +808,9 @@ func (agent *proxyAgent) dialDirect(target string) (net.Conn, error) {
 	// IPv4，表现出来就是「有网、但某些站死活打不开」。
 	ctx, cancel := context.WithTimeout(context.Background(), proxyDialTimeout)
 	defer cancel()
-	conn, err := proxyDialNetwork(ctx, "tcp4", target)
+	// 解析复用系统 DNS + DoH 兜底、多 IP 竞速：避免真机 DNS 被污染
+	// 解析到坏 IP 后，TCP 连上去却挂死等不到响应头。
+	conn, err := proxyDialTCP(ctx, target)
 	if err != nil {
 		return nil, err
 	}

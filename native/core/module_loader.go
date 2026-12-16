@@ -203,7 +203,10 @@ func parseModuleManifest(raw []byte) (ModuleManifest, map[reflect.Type]bool, err
 	for _, name := range manifest.Capabilities {
 		types, known := moduleCapabilityTypes[name]
 		if !known {
-			return manifest, nil, fmt.Errorf("未知的模块能力 %q", name)
+			// 内核暂不支持的能力名（例如云端清单新增的 reviews）：
+			// 跳过不阻断整个模块加载，模块已支持的核心功能照常可用；
+			// 等内核补上对应接口再认这个能力。
+			continue
 		}
 		for _, capability := range types {
 			capabilities[capability] = true
