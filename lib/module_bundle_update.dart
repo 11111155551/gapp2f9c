@@ -678,7 +678,7 @@ abstract final class ModuleBundleUpdate {
 }
 /// 清单里一条「可以更新」的模块：本地版本 → 云端版本。
 class ModuleBundlePending {
-  const ModuleBundlePending({
+  ModuleBundlePending({
     required this.id,
     required this.name,
     required this.file,
@@ -688,8 +688,8 @@ class ModuleBundlePending {
     required this.isNew,
     this.hasUpdate = true,
     this.sourceLabel = '个人仓库',
-    this.hosts = ModuleBundleSource.own.hosts,
-  });
+    List<String>? hosts,
+  }) : hosts = hosts ?? ModuleBundleSource.own.hosts;
 
   final String id;
   final String name;
