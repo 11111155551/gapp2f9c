@@ -561,6 +561,11 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
                       style: Theme.of(dialogContext).textTheme.bodySmall,
                     ),
                   ),
+              const SizedBox(height: 8),
+              Text(
+                tr('仅统计经本机代理端口的连接；模块直连与 CDN 分片不计入'),
+                style: Theme.of(dialogContext).textTheme.bodySmall,
+              ),
             ],
           ),
         ),

@@ -738,6 +738,13 @@ func (agent *proxyAgent) dialDirect(target string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 直连也落一条日志：避免日志里只看得到「代理隧道已建立」，
+	// 误以为所有请求都在走节点。
+	host := target
+	if parsed, _, splitErr := net.SplitHostPort(target); splitErr == nil {
+		host = parsed
+	}
+	agent.note("直连 → " + host)
 	return &proxyTrafficConn{Conn: conn, counter: agent.trafficCounter(proxyDirectTrafficKey)}, nil
 }
 
@@ -765,8 +772,18 @@ func probeDirectUsable(target, host string) bool {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(proxyDirectProbeDeadline))
 	_, portText, _ := net.SplitHostPort(target)
+	var useTLS bool
 	switch portText {
 	case "443", "8443", "2053", "2083", "2087", "2096":
+		useTLS = true
+	case "80", "8080", "8880", "2052", "2082", "2086", "2095":
+		useTLS = false
+	default:
+		// 其它端口没有通用的「活着」判据，TCP 通了就算通。
+		return true
+	}
+	var raw net.Conn = conn
+	if useTLS {
 		// #nosec G402 -- 这里只测连通性，不做任何敏感数据交换。
 		tlsConn := tls.Client(conn, &tls.Config{
 			ServerName:         host,
@@ -776,22 +793,19 @@ func probeDirectUsable(target, host string) bool {
 		if err := tlsConn.Handshake(); err != nil {
 			return false
 		}
-		if _, err := io.WriteString(tlsConn, "HEAD / HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\n\r\n"); err != nil {
-			return false
-		}
-		buf := make([]byte, 1)
-		_, err = io.ReadFull(tlsConn, buf)
-		return err == nil
-	case "80", "8080", "8880", "2052", "2082", "2086", "2095":
-		if _, err := io.WriteString(conn, "HEAD / HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\n\r\n"); err != nil {
-			return false
-		}
-		buf := make([]byte, 1)
-		_, err = io.ReadFull(conn, buf)
-		return err == nil
+		raw = tlsConn
 	}
-	// 其它端口没有通用的「活着」判据，TCP 通了就算通。
-	return true
+	if _, err := io.WriteString(raw, "HEAD / HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\n\r\n"); err != nil {
+		return false
+	}
+	// 拿到 HTTP 状态行即算站点活着：模块站根路径常返回 401/403/404/405/
+	// 301/302，不能因为没有可读 body 就误判成「直连不通」，进而长期被塞进隧道。
+	reader := bufio.NewReader(raw)
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		return false
+	}
+	return strings.HasPrefix(line, "HTTP/")
 }
 
 // noteDirectResult 记住直连结果。通的也记：下次直接直连不再试探，

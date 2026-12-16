@@ -1225,6 +1225,8 @@ const englishTexts = <String, String>{
   '用户': 'Users',
   '关于': 'About',
   '直连': 'Direct',
+  '仅统计经本机代理端口的连接；模块直连与 CDN 分片不计入':
+      'Only connections routed through the local proxy port are counted; module-direct and CDN segments are excluded',
   '手动代理': 'Manual proxy',
   '跟随全局': 'Follow global',
   '已指定 {0} / {1} 个站源，点胶囊开关是否走内核':
