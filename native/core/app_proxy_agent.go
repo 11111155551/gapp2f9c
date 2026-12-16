@@ -522,7 +522,7 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 			// 用户自己把域名填进「直连规则」：就该直连，拨不通也认了。
 			return agent.dialDirect(target)
 		}
-		if agent.directKnownGood(host) {
+		if agent.directKnownGood(host) && proxySuffixMatch(host, proxyDirectSuffixes) {
 			if conn, directErr := agent.dialDirect(target); directErr == nil {
 				return conn, nil
 			}
@@ -1826,8 +1826,8 @@ func proxyMeasureDelay(node proxyNode) (int, string) {
 
 const proxyMeasureTimeout = 10 * time.Second
 
-// proxyMeasureTarget 只用来生成协议头，不会真的发请求。
-const proxyMeasureTarget = "cp.cloudflare.com:80"
+// proxyMeasureTarget 是测速时隧道内层要打通的真实 HTTPS 目标。
+const proxyMeasureTarget = "cp.cloudflare.com:443"
 
 // proxyMeasureOnce 返回毫秒数与失败原因（0 表示不可用）。
 func proxyMeasureOnce(node proxyNode) (int, string) {
@@ -1845,19 +1845,12 @@ func proxyMeasureOnce(node proxyNode) (int, string) {
 		return 0, proxyMeasureReason(err)
 	}
 	defer conn.Close()
-	// 握手能过不代表节点会转发：以前测到这里就 close，于是「46ms 健康」
-	// 的节点点进去一个字节都回不来。这里真发一个 HTTP 请求，
-	// 只看有没有 HTTP 状态行回来。
+	// 真实业务几乎都是 443：只打 80 明文会把「HTTPS 转发被切断」的节点
+	// 也测成健康。这里在隧道内层完成一次到目标站的 TLS 握手，握手通过
+	// 才说明节点能把内层 HTTPS 透传到墙外站。
 	_ = conn.SetDeadline(time.Now().Add(proxyMeasureTimeout))
-	if _, err := io.WriteString(conn,
-		"GET /generate_204 HTTP/1.1\r\nHost: cp.cloudflare.com\r\n"+
-			"User-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n"); err != nil {
-		return 0, "节点不转发（写入失败）"
-	}
-	reader := bufio.NewReader(io.LimitReader(conn, 512))
-	line, err := reader.ReadString('\n')
-	if err != nil || !strings.HasPrefix(line, "HTTP/") {
-		return 0, "节点不通（隧道无响应）"
+	if err := probeInnerTLSHandshake(conn, "cp.cloudflare.com"); err != nil {
+		return 0, "节点不通（443 内层握手失败）"
 	}
 	if timing.tcpRTT > 0 {
 		return int(timing.tcpRTT), ""

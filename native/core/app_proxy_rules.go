@@ -39,11 +39,11 @@ var proxyDirectSuffixes = []string{
 	"myqcloud.com", "qcloudimg.com", "aliyuncs.com",
 	"qiniucdn.com", "qiniudn.com", "qbox.me", "upyun.com", "sudoimg.com",
 	"jianshu.com", "csdn.net", "cnblogs.com", "gitee.com", "oschina.net",
-	"segmentfault.com", "v2ex.com", "hifini.com",
+	"segmentfault.com", "v2ex.com",
 	// 番茄/红果这一族（短剧、小说）：用户天天看，首访就该直连，
 	// 不要先绕隧道再学回来，也别让一次隧道抖动把整站打过不开。
 	"fqnovel.com", "fanqienovel.com", "hongguoduanju.com", "novelreader.com",
-	"zijieapi.com", "snssdk.com", "byteoversea.com",
+	"zijieapi.com",
 	// 小果/半糖模块本网源：这些是自家模块的接口与静态站，必须直连，
 	// 走隧道既慢又可能被机场按域名限速。
 	"zzijzn.com", "h8h4h.com", "hebeisaixin.com",
@@ -180,5 +180,7 @@ func (agent *proxyAgent) routeDestination(target string) bool {
 	if china, known := agent.geoipChinaHost(host); known {
 		return !china
 	}
-	return false
+	// 解析不出 IP、GeoIP 也判不出：陌生域名默认走隧道。先探直连再学通
+	// 直连的老口径，会把墙外站误判成「可直连」，然后整段时间都往死路上撞。
+	return true
 }
