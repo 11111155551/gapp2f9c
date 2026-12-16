@@ -69,11 +69,14 @@ func validateProxy(mode, address string) error {
 		return errors.New("代理模式无效")
 	}
 	if mode == "manual" || address != "" {
+		address = strings.TrimSpace(address)
 		if len(address) > 2048 {
 			return errors.New("代理地址过长")
 		}
-		parsed, err := url.Parse(address)
-		if err != nil || parsed.Hostname() == "" || parsed.Fragment != "" || parsed.RawQuery != "" ||
+		// 裸 host:port / host 先补 http:// 再校验，避免用户粘贴「127.0.0.1:31600」
+		// 这种没协议头的地址被判无效。
+		parsed, err := proxyAddress(address, false)
+		if err != nil || parsed == nil || parsed.Hostname() == "" || parsed.Fragment != "" || parsed.RawQuery != "" ||
 			(parsed.Path != "" && parsed.Path != "/") ||
 			(parsed.Scheme != "http" && parsed.Scheme != "https" && parsed.Scheme != "socks5" && parsed.Scheme != "socks5h") {
 			return errors.New("请输入有效的 HTTP、HTTPS 或 SOCKS5 代理地址")
@@ -208,10 +211,10 @@ func (engine *nativeEngine) resourceSettings() nativeResourceSettings {
 
 func (engine *nativeEngine) applyResourceSettings(settings nativeResourceSettings) {
 	router := engine.downloader.proxyRouter
-	manual, _ := url.Parse(settings.ProxyURL)
+	manual, _ := proxyAddress(settings.ProxyURL, false)
 	sources := make(map[string]proxyRoute, len(settings.SourceProxies))
 	for group, proxy := range settings.SourceProxies {
-		address, _ := url.Parse(proxy.URL)
+		address, _ := proxyAddress(proxy.URL, false)
 		sources[group] = proxyRoute{mode: proxy.Mode, manual: address}
 	}
 	router.mu.Lock()
