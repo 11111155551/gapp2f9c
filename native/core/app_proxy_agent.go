@@ -237,6 +237,9 @@ type proxyAgent struct {
 	// webListener/webPort 是给内嵌浏览器用的 HTTP CONNECT 代理。
 	webListener net.Listener
 	webPort     int
+	// xrayByID 按节点缓存的 xray 内核实例：vless/trojan/ss 走成熟内核，
+	// 同一节点复用实例，不每条连接重建。
+	xrayByID map[string]*xrayEndpoint
 }
 
 func (engine *nativeEngine) proxyAgent() *proxyAgent {
@@ -504,6 +507,39 @@ func (conn *proxyTrafficConn) CloseWrite() error {
 	return nil
 }
 
+// xrayEndpointFor 按节点取（或新建）xray 内核实例，同一节点复用。
+func (agent *proxyAgent) xrayEndpointFor(node proxyNode) (*xrayEndpoint, error) {
+	agent.mu.Lock()
+	defer agent.mu.Unlock()
+	if agent.xrayByID == nil {
+		agent.xrayByID = map[string]*xrayEndpoint{}
+	}
+	if ep, ok := agent.xrayByID[node.ID]; ok {
+		return ep, nil
+	}
+	ep, err := newXrayEndpoint(node)
+	if err != nil {
+		return nil, err
+	}
+	agent.xrayByID[node.ID] = ep
+	return ep, nil
+}
+
+// dialThroughNode 按节点类型分流：vless/trojan/ss 走 xray 成熟内核；
+// Hysteria2 等 xray 不支持的类型回退自研出站。主拨号与自愈探测共用。
+func (agent *proxyAgent) dialThroughNode(ctx context.Context, node proxyNode, target string) (net.Conn, error) {
+	switch node.Type {
+	case "vless", "trojan", "ss", "shadowsocks":
+		ep, err := agent.xrayEndpointFor(node)
+		if err != nil {
+			return nil, err
+		}
+		return ep.dial(ctx, target)
+	default:
+		return dialProxyNode(ctx, node, target)
+	}
+}
+
 func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 	host := target
 	if parsed, _, splitErr := net.SplitHostPort(target); splitErr == nil {
@@ -596,7 +632,9 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 		}
 		launched++
 		go func(index int, node proxyNode, release func()) {
-			conn, dialErr := dialProxyNode(ctx, node, target)
+			var conn net.Conn
+			var dialErr error
+			conn, dialErr = agent.dialThroughNode(ctx, node, target)
 			if dialErr != nil {
 				release()
 				release = nil
@@ -957,7 +995,7 @@ func (agent *proxyAgent) kickNodeProbeLocked() {
 				return
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), proxyDialTimeout)
-			conn, dialErr := dialProxyNode(ctx, node, proxyNodeProbeTarget)
+			conn, dialErr := agent.dialThroughNode(ctx, node, proxyNodeProbeTarget)
 			cancel()
 			if dialErr == nil && conn != nil {
 				_ = conn.Close()
@@ -1208,6 +1246,10 @@ func (agent *proxyAgent) stopLocked() {
 		_ = agent.listener.Close()
 		agent.listener = nil
 	}
+	for _, ep := range agent.xrayByID {
+		ep.close()
+	}
+	agent.xrayByID = nil
 	agent.running = false
 	agent.settings.Enabled = false
 	agent.stopWebViewProxyLocked()
