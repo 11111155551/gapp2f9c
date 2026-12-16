@@ -50,6 +50,11 @@ const proxyDirectProbeTimeout = 2 * time.Second
 // proxyDirectProbeDeadline 是探针拿到连接后等握手/首字节的总时长。
 const proxyDirectProbeDeadline = 5 * time.Second
 
+// proxyMaxConcurrentProbes 后台「直连学习」探针的全局并发上限。
+// 以前只按域名去重，陌生域名一多就会并发堆一堆 TCP+TLS+HEAD 探测，
+// 占满本地连接和 CPU，把同 App 里的前台直连/隧道请求一起拖慢；这里排队限流。
+const proxyMaxConcurrentProbes = 4
+
 // proxyDirectBadWindow 记住「这个域名直连不通」多久。
 const proxyDirectBadWindow = 10 * time.Minute
 
@@ -226,6 +231,8 @@ type proxyAgent struct {
 	learnedAt    atomic.Int64
 	// directProbing 记住正在后台学「能不能直连」的域名，同一域名只探一条。
 	directProbing sync.Map
+	// probeSlots 限制后台直连探针的全局并发数，见 proxyMaxConcurrentProbes。
+	probeSlots chan struct{}
 	// nodeFailStreak / nodeDownUntil 是「选中节点当前是不是废的」。
 	// 连续拨不通几次后短时间直接快速失败，不再把每个请求都送去撞一次
 	// 八秒超时——那样一百多个隧道名额会被瞬间占满，后面所有请求排队到
@@ -815,8 +822,34 @@ func (agent *proxyAgent) learnDirectAsync(target, host string) {
 	}
 	go func() {
 		defer agent.directProbing.Delete(host)
+		// 探针名额满了就跳过本次学习：不阻塞排队、不堆挂起的 goroutine，
+		// 这个域名下次访问再补学。
+		if !agent.acquireProbeSlot() {
+			return
+		}
+		defer agent.releaseProbeSlot()
 		agent.noteDirectResult(host, probeDirectUsable(target, host))
 	}()
+}
+
+// acquireProbeSlot 非阻塞取一个后台探针名额，拿不到返回 false。
+func (agent *proxyAgent) acquireProbeSlot() bool {
+	agent.mu.Lock()
+	if agent.probeSlots == nil {
+		agent.probeSlots = make(chan struct{}, proxyMaxConcurrentProbes)
+	}
+	slots := agent.probeSlots
+	agent.mu.Unlock()
+	select {
+	case slots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (agent *proxyAgent) releaseProbeSlot() {
+	<-agent.probeSlots
 }
 
 // probeDirectUsable 判断一条直连「真能拿到数据」，而不是只看 TCP 通没通。

@@ -43,7 +43,7 @@ var proxyDirectSuffixes = []string{
 	// 番茄/红果这一族（短剧、小说）：用户天天看，首访就该直连，
 	// 不要先绕隧道再学回来，也别让一次隧道抖动把整站打过不开。
 	"fqnovel.com", "fanqienovel.com", "hongguoduanju.com", "novelreader.com",
-	"zijieapi.com", "snssdk.com", "byteoversea.com",
+	"qznovelvod.com", "zijieapi.com", "snssdk.com", "byteoversea.com",
 	// 小果/半糖模块本网源：这些是自家模块的接口与静态站，必须直连，
 	// 走隧道既慢又可能被机场按域名限速。
 	"zzijzn.com", "h8h4h.com", "hebeisaixin.com",

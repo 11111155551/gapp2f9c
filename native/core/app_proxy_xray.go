@@ -163,6 +163,12 @@ func buildXrayConfig(node proxyNode) ([]byte, error) {
 	}
 	stream := map[string]any{
 		"network": network,
+		// 显式 TCP keepalive：到节点的长连接靠保活探测防止中间 NAT/运营商
+		// 把空闲连接静默回收，也避免被服务端按空闲踢掉后回一个 RST。
+		"sockopt": map[string]any{
+			"tcpKeepAliveIdle":      15,
+			"tcpKeepAliveInterval": 15,
+		},
 	}
 	switch node.Security {
 	case "reality":
