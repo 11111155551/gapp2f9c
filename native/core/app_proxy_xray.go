@@ -31,6 +31,12 @@ type xrayEndpoint struct {
 	node     proxyNode
 	sink     func(string)
 	once     sync.Once
+	// ctx 是实例级存活上下文：xcore.Dial 是半异步（Dispatch 起 goroutine 后
+	// 立即返回，真正的出站握手在后台 goroutine 里进行），不能在 Dial 返回后
+	// 就取消拨号 ctx，否则异步出站握手会被掐断，TCP 拨号报 operation was
+	// canceled。ctx 只在实例 close() 时取消。
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 // xrayCollector 把 xray 内核日志消息接到 App 诊断回调。
@@ -69,7 +75,8 @@ func newXrayEndpoint(node proxyNode, sink func(string)) (*xrayEndpoint, error) {
 	if err != nil {
 		return nil, err
 	}
-	ep := &xrayEndpoint{instance: inst, node: node, sink: sink}
+	ctx, cancel := context.WithCancel(context.Background())
+	ep := &xrayEndpoint{instance: inst, node: node, sink: sink, ctx: ctx, cancel: cancel}
 	ep.attachLogger()
 	return ep, nil
 }
@@ -88,8 +95,8 @@ func (e *xrayEndpoint) attachLogger() {
 }
 
 // dial 通过内核实例拨到 target（host:port），返回一条已打通到目标的连接。
-// 拨号用独立的超时 ctx，不随上游请求 ctx 一起被取消：避免上游连接抖动
-// 把内核正在进行的 Reality/VLESS 握手中途掐断，表现为 lookup 阶段 canceled。
+// 用实例级 e.ctx：xcore.Dial 半异步，出站握手在后台 goroutine 进行，不能在
+// Dial 返回后取消，也不跟随上游请求 ctx（上游连接抖动不应掐断内核握手）。
 func (e *xrayEndpoint) dial(_ context.Context, target string) (net.Conn, error) {
 	host, portText, err := net.SplitHostPort(target)
 	if err != nil {
@@ -104,9 +111,7 @@ func (e *xrayEndpoint) dial(_ context.Context, target string) (net.Conn, error) 
 		return nil, err
 	}
 	dest := xnet.TCPDestination(xnet.ParseAddress(host), port)
-	dialCtx, cancel := context.WithTimeout(context.Background(), proxyDialTimeout)
-	defer cancel()
-	return xcore.Dial(dialCtx, e.instance, dest)
+	return xcore.Dial(e.ctx, e.instance, dest)
 }
 
 // resolveNodeServerForXray 把节点服务器域名先解析成 IP 填进节点副本。
@@ -133,6 +138,9 @@ func (e *xrayEndpoint) close() {
 		return
 	}
 	e.once.Do(func() {
+		if e.cancel != nil {
+			e.cancel()
+		}
 		_ = e.instance.Close()
 	})
 }
