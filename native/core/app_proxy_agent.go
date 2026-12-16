@@ -517,7 +517,9 @@ func (agent *proxyAgent) xrayEndpointFor(node proxyNode) (*xrayEndpoint, error) 
 	if ep, ok := agent.xrayByID[node.ID]; ok {
 		return ep, nil
 	}
-	ep, err := newXrayEndpoint(node, agent.xrayDiagnosticSink)
+	// 先把节点域名解析成 IP（系统 DNS + DoH 兜底），再落 xray 配置。
+	resolved := resolveNodeServerForXray(node)
+	ep, err := newXrayEndpoint(resolved, agent.xrayDiagnosticSink)
 	if err != nil {
 		return nil, err
 	}

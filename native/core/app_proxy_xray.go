@@ -14,6 +14,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"time"
 
 	xcore "github.com/xtls/xray-core/core"
 	// 注册全部组件：JSON 配置加载器、proxyman 收发件、各协议出站与传输层。
@@ -87,7 +88,9 @@ func (e *xrayEndpoint) attachLogger() {
 }
 
 // dial 通过内核实例拨到 target（host:port），返回一条已打通到目标的连接。
-func (e *xrayEndpoint) dial(ctx context.Context, target string) (net.Conn, error) {
+// 拨号用独立的超时 ctx，不随上游请求 ctx 一起被取消：避免上游连接抖动
+// 把内核正在进行的 Reality/VLESS 握手中途掐断，表现为 lookup 阶段 canceled。
+func (e *xrayEndpoint) dial(_ context.Context, target string) (net.Conn, error) {
 	host, portText, err := net.SplitHostPort(target)
 	if err != nil {
 		return nil, err
@@ -101,7 +104,28 @@ func (e *xrayEndpoint) dial(ctx context.Context, target string) (net.Conn, error
 		return nil, err
 	}
 	dest := xnet.TCPDestination(xnet.ParseAddress(host), port)
-	return xcore.Dial(ctx, e.instance, dest)
+	dialCtx, cancel := context.WithTimeout(context.Background(), proxyDialTimeout)
+	defer cancel()
+	return xcore.Dial(dialCtx, e.instance, dest)
+}
+
+// resolveNodeServerForXray 把节点服务器域名先解析成 IP 填进节点副本。
+// 真机上 xray 内部对节点域名做内联解析不稳（纯 Go resolver 在 iOS 受限环境下
+// 解析会被取消/失败），这里复用自研已验证的解析路径（系统 DNS + DoH 兜底 +
+// 5 分钟缓存），配置里直接填 IP。SNI / Reality serverName 仍是域名，握手不受影响。
+// 解析不出则原样返回，退回 xray 内部拨号。
+func resolveNodeServerForXray(node proxyNode) proxyNode {
+	if net.ParseIP(node.Server) != nil {
+		return node
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	ips := proxyResolveNodeHosts(ctx, node.Server)
+	if len(ips) == 0 {
+		return node
+	}
+	node.Server = ips[0]
+	return node
 }
 
 func (e *xrayEndpoint) close() {
