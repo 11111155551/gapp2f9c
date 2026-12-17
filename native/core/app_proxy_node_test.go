@@ -82,3 +82,18 @@ func TestParseVLESSTLSWebSocket(t *testing.T) {
 		t.Errorf("Unsupported = %q", node.Unsupported)
 	}
 }
+
+func TestNormalizeIDNHost(t *testing.T) {
+	cases := map[string]string{
+		"dasho.赔钱.com":        "dasho.xn--cp3a08l.com",
+		"dasho.xn--cp3a08l.com": "dasho.xn--cp3a08l.com",
+		"pq.aws53.yydjc.top":    "pq.aws53.yydjc.top",
+		"1.2.3.4":              "1.2.3.4",
+		"":                     "",
+	}
+	for in, want := range cases {
+		if got := normalizeIDNHost(in); got != want {
+			t.Errorf("normalizeIDNHost(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

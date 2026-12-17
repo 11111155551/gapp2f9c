@@ -31,7 +31,26 @@ import (
 
 	"golang.org/x/crypto/chacha20poly1305"
 	"golang.org/x/crypto/hkdf"
+	"golang.org/x/net/idna"
 )
+
+// normalizeIDNHost 把中文/国际化域名归一化为 ASCII punycode。
+// Go 的 resolver、TLS SNI、拨号 host 都要求 ASCII；Safari 会自动做 IDN
+// 转换，App 侧不转就会在系统 DNS 查询 / SNI 阶段失败，表现为拉订阅超时。
+// 已是 ASCII（含 punycode、纯 IP）时原样返回。
+func normalizeIDNHost(host string) string {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return host
+	}
+	if net.ParseIP(host) != nil {
+		return host
+	}
+	if ascii, err := idna.Lookup.ToASCII(host); err == nil && ascii != "" {
+		return ascii
+	}
+	return host
+}
 
 // proxyDialTimeout 单次拨号上限。12 秒太长：节点半死时每个请求都要干等，
 // 页面上就是「一直转圈」。8 秒足够跨洋握手，失败也能更快换下一条。
@@ -295,6 +314,7 @@ func proxyDialFastest(ctx context.Context, hosts []string, port string) (net.Con
 // 系统 DNS 对机场域名有时只给一台、甚至给一台绕路的机器，
 // 而 DoH 那边往往是另一批地址；两边合并后并发拨，才能落到最快入口。
 func proxyResolveNodeHosts(ctx context.Context, host string) []string {
+	host = normalizeIDNHost(host)
 	if ip := net.ParseIP(host); ip != nil {
 		return []string{host}
 	}

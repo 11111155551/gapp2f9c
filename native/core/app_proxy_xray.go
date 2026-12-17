@@ -130,6 +130,7 @@ func (e *xrayEndpoint) dial(_ context.Context, target string) (net.Conn, error) 
 // 5 分钟缓存），配置里直接填 IP。SNI / Reality serverName 仍是域名，握手不受影响。
 // 解析不出则原样返回，退回 xray 内部拨号。
 func resolveNodeServerForXray(node proxyNode) proxyNode {
+	node.Server = normalizeIDNHost(node.Server)
 	if net.ParseIP(node.Server) != nil {
 		return node
 	}

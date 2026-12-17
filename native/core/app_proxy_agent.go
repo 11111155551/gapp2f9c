@@ -1450,8 +1450,16 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 	// 先用现成的「系统 DNS + 国内 DoH 竞速」解析出 IP，拨号直接落到 IP；原域名
 	// 仍作为 TLS SNI 和 Host 头，避免 CDN/证书按 IP 拒绝。DoH 端点本身直连 IP、
 	// 不依赖系统 DNS，系统解析挂掉时仍能拿到地址。解析失败则回退默认拨号。
-	subHost := parsed.Hostname()
+	subHost := normalizeIDNHost(parsed.Hostname())
 	subPort := parsed.Port()
+	// 中文域名先归一化成 punycode 再拼请求地址：Go 的拨号、TLS SNI、Host 头都
+	// 要求 ASCII，Safari 会自动做 IDN 转换，App 侧不转就会卡在解析/SNI 阶段。
+	reqURL := address
+	if subHost != "" && parsed.Host != "" {
+		rebuilt := *parsed
+		rebuilt.Host = net.JoinHostPort(subHost, subPort)
+		reqURL = rebuilt.String()
+	}
 	subResolveCtx, subResolveCancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer subResolveCancel()
 	subIP := ""
@@ -1483,7 +1491,7 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 	// 机场常按 UA 或拉取频次判重：先按小火箭 UA 拉，被 4xx 挡掉再换默认 UA 重试一次。
 	// 两次都失败时把实际请求地址和响应开头一起写进提示，便于判断是链接写错还是服务端拒绝。
 	fetch := func(ua string) (int, []byte, error) {
-		request, err := http.NewRequest(http.MethodGet, address, nil)
+		request, err := http.NewRequest(http.MethodGet, reqURL, nil)
 		if err != nil {
 			return 0, nil, err
 		}
