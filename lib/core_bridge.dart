@@ -1290,6 +1290,7 @@ class NativeRepository extends AppRepository {
   }
 
   Future<Map<String, dynamic>> _call(Map<String, dynamic> input) async {
+    final stopwatch = Stopwatch()..start();
     try {
       final action = input['action'] as String;
       final unrestricted =
@@ -1366,7 +1367,7 @@ class NativeRepository extends AppRepository {
         );
       }
       if (!_inputIncognito(input)) {
-        DiaryService.add('[Core] ${input['action']} 超时');
+        DiaryService.add('[Core] ${input['action']} 超时（耗时 ${stopwatch.elapsed.inSeconds}s）');
       }
       throw AppFailure(
         _sourceTimeoutActions.contains(input['action'])
@@ -1375,7 +1376,7 @@ class NativeRepository extends AppRepository {
       );
     } catch (error) {
       if (!_inputIncognito(input)) {
-        DiaryService.add('[Core] ${input['action']} 调用异常：$error');
+        DiaryService.add('[Core] ${input['action']} 调用异常（耗时 ${stopwatch.elapsed.inSeconds}s）：$error');
       }
       final text = '$error';
       throw AppFailure(

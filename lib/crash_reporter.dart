@@ -8,6 +8,8 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
+import 'diary_service.dart';
+
 /// 崩溃上报：本机先落盘，下次启动静默上报。
 ///
 /// 只报最小信息：应用版本、平台、错误类型、脱敏后的堆栈前若干行、时间。
@@ -98,6 +100,10 @@ abstract final class CrashReporter {
         'fingerprint': _fingerprint(type, frames),
         'time': DateTime.now().toUtc().toIso8601String(),
       };
+      // 崩溃同时并进可复制的全局日记，避免只留在独立 crash 目录看不到。
+      final stackHead = (stack?.toString() ?? '').split('\n').first.trim();
+      DiaryService.add('[Crash] $source · $type: $message'
+          '${stackHead.isEmpty ? '' : '｜$stackHead'}');
       if (_dir == null) {
         if (_buffered.length < _maxPending) _buffered.add(payload);
         unawaited(_resolveDir());

@@ -386,6 +386,19 @@ func (agent *proxyAgent) note(message string) {
 	}
 }
 
+// diagRaw 只把事件写进原生诊断日志（app.log），不碰 agent.mu，可在持锁
+// 路径上安全调用；diag 在其之外再进内存代理日记。level 用 info/warning/error。
+func (agent *proxyAgent) diagRaw(level, eventName, host, message string) {
+	if agent.engine != nil && agent.engine.downloader != nil {
+		agent.engine.downloader.recordDiagnostic(diagnosticEvent{
+			Level:   level,
+			Event:   eventName,
+			Host:    host,
+			Message: Truncate(message, 4096),
+		})
+	}
+}
+
 // diag 记一条代理诊断事件：同时进代理日记和原生诊断日志（两者都会进
 // 可复制的「播放调试日记」）。level 用 info/warning/error。
 func (agent *proxyAgent) diag(level, eventName, host, message string) {
@@ -397,14 +410,7 @@ func (agent *proxyAgent) diag(level, eventName, host, message string) {
 	agent.mu.Lock()
 	agent.note(line)
 	agent.mu.Unlock()
-	if agent.engine != nil && agent.engine.downloader != nil {
-		agent.engine.downloader.recordDiagnostic(diagnosticEvent{
-			Level:   level,
-			Event:   eventName,
-			Host:    host,
-			Message: Truncate(message, 4096),
-		})
-	}
+	agent.diagRaw(level, eventName, host, message)
 }
 
 // nodeBrief 生成一条不带 uuid/密钥的节点摘要，用于代理日志定位用了哪个节点。
@@ -438,6 +444,7 @@ func (engine *nativeEngine) resumeProxyAgent() {
 		agent.note("恢复代理失败：" + err.Error())
 		agent.saveLocked()
 		agent.mu.Unlock()
+		agent.diagRaw("error", "proxy.boot", "", "自启代理失败："+Truncate(err.Error(), 300))
 	}
 }
 
@@ -555,9 +562,11 @@ func (agent *proxyAgent) xrayEndpointFor(node proxyNode) (*xrayEndpoint, error) 
 	resolved := resolveNodeServerForXray(node)
 	ep, err := newXrayEndpoint(resolved, agent.xrayDiagnosticSink)
 	if err != nil {
+		agent.diagRaw("error", "proxy.dial", node.Server, "xray 实例构造失败："+nodeBrief(node)+"｜"+Truncate(err.Error(), 200))
 		return nil, err
 	}
 	agent.xrayByID[node.ID] = ep
+	agent.diagRaw("info", "proxy.dial", node.Server, "xray 实例就绪："+nodeBrief(node))
 	return ep, nil
 }
 
@@ -578,9 +587,11 @@ func (agent *proxyAgent) singboxEndpointFor(node proxyNode) (*singboxEndpoint, e
 	}
 	ep, err := newSingboxEndpoint(resolved, cacheDir, agent.xrayDiagnosticSink)
 	if err != nil {
+		agent.diagRaw("error", "proxy.dial", node.Server, "sing-box 实例构造失败："+nodeBrief(node)+"｜"+Truncate(err.Error(), 200))
 		return nil, err
 	}
 	agent.singboxByID[node.ID] = ep
+	agent.diagRaw("info", "proxy.dial", node.Server, "sing-box 实例就绪："+nodeBrief(node))
 	return ep, nil
 }
 
@@ -623,6 +634,7 @@ func (agent *proxyAgent) dialThroughNode(ctx context.Context, node proxyNode, ta
 	switch node.Type {
 	case "vless", "trojan", "ss", "shadowsocks":
 		if singboxCoreEnabled {
+			agent.diagRaw("info", "proxy.dial", node.Server, "拨号：sing-box 优先，节点 "+nodeBrief(node))
 			if ep, sErr := agent.singboxEndpointFor(node); sErr == nil {
 				if conn, dErr := ep.dial(ctx, target); dErr == nil {
 					return conn, nil
@@ -630,9 +642,11 @@ func (agent *proxyAgent) dialThroughNode(ctx context.Context, node proxyNode, ta
 					// 拨号失败：剔除坏实例，下次不再先拿它撞超时。
 					agent.dropSingboxEndpoint(node.ID)
 					agent.note("sing-box 出站失败，回退 xray：" + Truncate(dErr.Error(), 120))
+					agent.diagRaw("warning", "proxy.dial", node.Server, "sing-box 拨号失败，回退 xray："+Truncate(dErr.Error(), 200))
 				}
 			} else {
 				agent.note("sing-box 初始化失败，回退 xray：" + Truncate(sErr.Error(), 120))
+				agent.diagRaw("warning", "proxy.dial", node.Server, "sing-box 初始化失败，回退 xray："+Truncate(sErr.Error(), 200))
 			}
 			// sing-box 构造/拨号失败：回退 xray 出站兜底，不阻断整条链路。
 		}
@@ -1468,6 +1482,7 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 		agent.importing = false
 		agent.mu.Unlock()
 	}()
+	agent.diagRaw("info", "proxy.sub", parsed.Hostname(), "导入命令已到达内核（地址已接收，准备拉取订阅）")
 
 	// 订阅域名（常是中文域名的 punycode）在 iOS 系统 DNS 上会解析 i/o timeout。
 	// 先用现成的「系统 DNS + 国内 DoH 竞速」解析出 IP，拨号直接落到 IP；原域名

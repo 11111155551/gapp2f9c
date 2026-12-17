@@ -14,6 +14,7 @@ import '../background_downloads.dart';
 import '../background_playback.dart';
 import '../content_translation.dart';
 import '../core_bridge.dart';
+import '../diary_service.dart';
 import '../local_store.dart';
 import '../models.dart';
 import '../remote/remote_server.dart';
@@ -60,6 +61,7 @@ final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
 
 class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
   final _navigator = appNavigatorKey;
+  final _diaryObserver = _DiaryRouteObserver();
   final _traversalPolicy = ReadingOrderTraversalPolicy(
     requestFocusCallback: revealFocus,
   );
@@ -105,6 +107,9 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed || state == AppLifecycleState.paused) {
+      DiaryService.add('[Life] ${state == AppLifecycleState.resumed ? '回到前台' : '进入后台'}');
+    }
     _backgroundPlayback.syncAppLifecycle(state);
     if (state == AppLifecycleState.resumed) {
       _loadSystemColor();
@@ -468,6 +473,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     }
     return MaterialApp(
       navigatorKey: _navigator,
+      navigatorObservers: [_diaryObserver],
       title: appName,
       debugShowCheckedModeBanner: false,
       scrollBehavior: const FocusOutlineScrollBehavior(),
@@ -604,5 +610,24 @@ class _BootScreen extends StatelessWidget {
               ),
             ),
     );
+  }
+}
+
+/// 记录页面进出，落到全局日记，方便复现“点进哪个页面后卡死/报错”。
+class _DiaryRouteObserver extends NavigatorObserver {
+  String _name(Route<dynamic> route) {
+    final name = route.settings.name;
+    if (name != null && name.isNotEmpty) return name;
+    return route.runtimeType.toString();
+  }
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previous) {
+    DiaryService.add('[Route] 打开 ${_name(route)}');
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previous) {
+    DiaryService.add('[Route] 返回 ${_name(route)}');
   }
 }
