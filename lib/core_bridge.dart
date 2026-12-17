@@ -1291,8 +1291,11 @@ class NativeRepository extends AppRepository {
 
   Future<Map<String, dynamic>> _call(Map<String, dynamic> input) async {
     final stopwatch = Stopwatch()..start();
+    final action = input['action'] as String;
+    // 子命令（proxyAgent 的 enable/import/speedtest/select…）记进超时/异常日志，
+    // 否则只看到 action=proxyAgent，定位不到具体挂在哪条命令。
+    final subCommand = input['command'] ?? input['source'] ?? '';
     try {
-      final action = input['action'] as String;
       final unrestricted =
           _unrestrictedActions.contains(action) ||
           action == 'workLease' && input['command'] == 'end' ||
@@ -1367,7 +1370,8 @@ class NativeRepository extends AppRepository {
         );
       }
       if (!_inputIncognito(input)) {
-        DiaryService.add('[Core] ${input['action']} 超时（耗时 ${stopwatch.elapsed.inSeconds}s）');
+        final tag = subCommand == '' ? action : '$action($subCommand)';
+        DiaryService.add('[Core] $tag 超时（耗时 ${stopwatch.elapsed.inSeconds}s）');
       }
       throw AppFailure(
         _sourceTimeoutActions.contains(input['action'])
@@ -1376,7 +1380,8 @@ class NativeRepository extends AppRepository {
       );
     } catch (error) {
       if (!_inputIncognito(input)) {
-        DiaryService.add('[Core] ${input['action']} 调用异常（耗时 ${stopwatch.elapsed.inSeconds}s）：$error');
+        final tag = subCommand == '' ? action : '$action($subCommand)';
+        DiaryService.add('[Core] $tag 调用异常（耗时 ${stopwatch.elapsed.inSeconds}s）：$error');
       }
       final text = '$error';
       throw AppFailure(

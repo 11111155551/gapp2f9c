@@ -191,9 +191,15 @@ func newSingboxEndpoint(node proxyNode, cacheDir string, sink func(string)) (*si
 	if err != nil {
 		return nil, err
 	}
+	if sink != nil {
+		sink("sing-box: box.New 完成")
+	}
 	if err := b.Start(); err != nil {
 		_ = b.Close()
 		return nil, err
+	}
+	if sink != nil {
+		sink("sing-box: b.Start 完成")
 	}
 	sbCtx, cancel := context.WithCancel(context.Background())
 	return &singboxEndpoint{

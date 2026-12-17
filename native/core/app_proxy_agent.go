@@ -59,6 +59,10 @@ const proxyMaxConcurrentProbes = 4
 // 出站（拨号失败自动回退 xray），false 走现有 xray。
 const singboxCoreEnabled = true
 
+// singboxBuildTimeout 给 sing-box 实例构造/启动的上限；超时即判失败回退 xray，
+// 避免真机上内核起不来时整条拨号挂到前端 70s 兜底。
+const singboxBuildTimeout = 10 * time.Second
+
 // proxyDirectBadWindow 记住「这个域名直连不通」多久。
 const proxyDirectBadWindow = 10 * time.Minute
 
@@ -585,14 +589,31 @@ func (agent *proxyAgent) singboxEndpointFor(node proxyNode) (*singboxEndpoint, e
 	if agent.engine != nil {
 		cacheDir = agent.engine.directory
 	}
-	ep, err := newSingboxEndpoint(resolved, cacheDir, agent.xrayDiagnosticSink)
-	if err != nil {
-		agent.diagRaw("error", "proxy.dial", node.Server, "sing-box 实例构造失败："+nodeBrief(node)+"｜"+Truncate(err.Error(), 200))
-		return nil, err
+	// 构造/启动放进 goroutine 并套超时：真机上若 box.New 或 b.Start 阻塞，
+	// 超时即判失败回退 xray，不让整条拨号挂到前端 70s 兜底。超时后那个
+	// 半启动实例不缓存，下次拨号重新构造；诊断阶段允许一次性 goroutine 残留。
+	type buildResult struct {
+		ep  *singboxEndpoint
+		err error
 	}
-	agent.singboxByID[node.ID] = ep
-	agent.diagRaw("info", "proxy.dial", node.Server, "sing-box 实例就绪："+nodeBrief(node))
-	return ep, nil
+	ch := make(chan buildResult, 1)
+	go func() {
+		ep, err := newSingboxEndpoint(resolved, cacheDir, agent.xrayDiagnosticSink)
+		ch <- buildResult{ep, err}
+	}()
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			agent.diagRaw("error", "proxy.dial", node.Server, "sing-box 实例构造失败："+nodeBrief(node)+"｜"+Truncate(r.err.Error(), 200))
+			return nil, r.err
+		}
+		agent.singboxByID[node.ID] = r.ep
+		agent.diagRaw("info", "proxy.dial", node.Server, "sing-box 实例就绪："+nodeBrief(node))
+		return r.ep, nil
+	case <-time.After(singboxBuildTimeout):
+		agent.diagRaw("error", "proxy.dial", node.Server, "sing-box 构造/启动超时（"+nodeBrief(node)+"），回退 xray")
+		return nil, errors.New("sing-box 内核启动超时，回退 xray")
+	}
 }
 
 // dropSingboxEndpoint 移除并关闭指定节点的 sing-box 实例。构造或拨号失败后调用，
@@ -609,20 +630,19 @@ func (agent *proxyAgent) dropSingboxEndpoint(id string) {
 	}
 }
 
-// xrayDiagnosticSink 把 xray 内核的出站握手/传输错误接到代理日志与诊断文件，
+// xrayDiagnosticSink 把 xray/sing-box 内核的出站握手/传输错误接到诊断文件，
 // 避免真机上只看到首包 EOF、拿不到 Reality/VLESS 层的真实原因。
+// 注意：内核回调可能发生在持锁构造/拨号路径上，这里只写诊断文件、不碰
+// agent.mu，否则回调再抢同一把锁会死锁。内存代理日记由上层 diagRaw 补关键节点。
 func (agent *proxyAgent) xrayDiagnosticSink(msg string) {
 	msg = strings.TrimSpace(msg)
 	if msg == "" {
 		return
 	}
-	agent.mu.Lock()
-	agent.note("[xray] " + Truncate(msg, 300))
-	agent.mu.Unlock()
 	if agent.engine != nil && agent.engine.downloader != nil {
 		agent.engine.downloader.recordDiagnostic(diagnosticEvent{
 			Level:   "warning",
-			Source:  "xray",
+			Source:  "proxy",
 			Message: Truncate(msg, 4096),
 		})
 	}

@@ -84,6 +84,9 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
           _busyLabel = '';
         });
       }
+      // 异常/超时后后端真实状态可能和界面残留不一致，强制回刷一次，
+      // 避免卡片一直停在忙碌或旧的开关态导致整页点不动。
+      if (mounted) _reload();
     }
   }
 
@@ -219,6 +222,7 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
           _busyLabel = '';
         });
       }
+      if (mounted) _reload();
     }
   }
 
