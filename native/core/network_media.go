@@ -88,16 +88,41 @@ func (d *Downloader) fetchMediaPlaylist(ctx context.Context, address, referer st
 	if err != nil || len(body) > 4<<20 {
 		return "", "", errors.New("播放列表过大或读取失败")
 	}
+	mediaType := response.Header.Get("content-type")
 	if response.StatusCode != http.StatusOK || catalogResponseBlockReason(response, body) != "" {
+		d.recordDiagnostic(diagnosticEvent{
+			Level:        "error",
+			Event:        "playlist.status",
+			Host:         request.URL.Host,
+			HTTPStatus:   response.StatusCode,
+			ResponseType: mediaType,
+			Message:      fmt.Sprintf("m3u8 首响应非 200/被拦：referer=%s type=%s 片段=%q", referer, mediaType, Truncate(string(body), 80)),
+		})
 		return "", "", d.catalogResponseError(request, response, body)
 	}
 	text := strings.TrimSpace(strings.TrimPrefix(string(body), "\ufeff"))
 	if !strings.HasPrefix(text, "#EXTM3U") {
+		d.recordDiagnostic(diagnosticEvent{
+			Level:        "error",
+			Event:        "playlist.parse",
+			Host:         request.URL.Host,
+			HTTPStatus:   response.StatusCode,
+			ResponseType: mediaType,
+			Message:      fmt.Sprintf("m3u8 非 #EXTM3U：referer=%s type=%s 片段=%q", referer, mediaType, Truncate(string(body), 80)),
+		})
 		return "", "", &PlaylistError{Body: body}
 	}
 	finalURL := address
 	if response.Request != nil && response.Request.URL != nil {
 		finalURL = response.Request.URL.String()
 	}
+	d.recordDiagnostic(diagnosticEvent{
+		Level:        "info",
+		Event:        "playlist.ok",
+		Host:         request.URL.Host,
+		HTTPStatus:   response.StatusCode,
+		ResponseType: mediaType,
+		Message:      fmt.Sprintf("m3u8 正常 %d 字节", len(body)),
+	})
 	return text, finalURL, nil
 }

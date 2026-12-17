@@ -2192,17 +2192,16 @@ func proxyMeasureOnce(node proxyNode) (int, string) {
 	// 提前取消会让「握手成功」的节点立刻失效。
 	defer cancel()
 	ctx = context.WithValue(ctx, proxyProbeKey{}, timing)
-	// 端到端耗时：从拨号发起算到收到探测响应首行，含解析 + 握手 + 等首行，
-	// 比只记 TCP 建连 RTT 更贴近真实体感。
-	start := time.Now()
+	// 延迟口径与小火箭 TCP 测速一致：只记本机↔节点的 TCP 建连往返
+	// （timing.tcpRTT，拨号层在握手完成时记录），不含 DNS、不含 TLS 握手、
+	// 不含「节点→探测站→回来」的应用层往返。
 	conn, err := dialProxyNode(ctx, node, proxyMeasureTarget)
 	if err != nil {
 		return 0, proxyMeasureReason(err)
 	}
 	defer conn.Close()
-	// 握手能过不代表节点会转发：以前测到这里就 close，于是「46ms 健康」
-	// 的节点点进去一个字节都回不来。这里真发一个 HTTP 请求，
-	// 只看有没有 HTTP 状态行回来。
+	// 握手能过不代表节点会转发：这里再发一个探测请求，只用于判定节点
+	// 到底能不能真正转发（结果置不可用/标原因），探测站往返不计入延迟数字。
 	_ = conn.SetDeadline(time.Now().Add(proxyMeasureTimeout))
 	if _, err := io.WriteString(conn,
 		"GET /generate_204 HTTP/1.1\r\nHost: cp.cloudflare.com\r\n"+
@@ -2214,11 +2213,11 @@ func proxyMeasureOnce(node proxyNode) (int, string) {
 	if err != nil || !strings.HasPrefix(line, "HTTP/") {
 		return 0, "节点不通（隧道无响应）"
 	}
-	elapsed := int(time.Since(start).Milliseconds())
-	if elapsed <= 0 {
-		elapsed = 1
+	delay := int(timing.tcpRTT)
+	if delay <= 0 {
+		delay = 1
 	}
-	return elapsed, ""
+	return delay, ""
 }
 
 // proxyMeasureReason 把底层错误压成一句人话。
