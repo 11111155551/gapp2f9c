@@ -19,6 +19,7 @@ import 'local_store.dart';
 import 'media_controls.dart';
 import 'module_auth.dart';
 import 'models.dart';
+import 'proxy_agent.dart';
 import 'playback_loader.dart';
 import 'playback_preferences.dart';
 import 'playback_preloader.dart';
@@ -190,6 +191,7 @@ class PlaybackSession extends ChangeNotifier {
             unawaited(_logVideoOutput(player.state.videoParams));
           }
         }
+        _checkFirstFrame();
         _sync();
       }),
       stream.playing.listen((playing) {
@@ -197,6 +199,7 @@ class PlaybackSession extends ChangeNotifier {
           endBoost();
           _networkSpeed = 0;
         }
+        _checkFirstFrame();
         _sync();
       }),
       stream.buffering.listen((buffering) {
@@ -234,6 +237,15 @@ class PlaybackSession extends ChangeNotifier {
   bool _speedReading = false;
   Duration? _speedResumeAt;
   DateTime? _speedResumeDeadline;
+
+  // 起播诊断：点播放到首个画面帧的耗时、路由标签、流量采样。
+  DateTime? _playStartedAt;
+  DateTime? _firstFrameAt;
+  String _diagRouteLabel = '';
+  String _diagProxyNode = '';
+  int? _lastProxyUp, _lastProxyDown, _lastDirectUp, _lastDirectDown;
+  DateTime? _lastTrafficAt;
+  String _diagTrafficLine = '';
 
   void _holdNetworkSpeed() {
     _speedResumeAt = player.state.position;
@@ -695,7 +707,12 @@ class PlaybackSession extends ChangeNotifier {
     final position = state.position.inMilliseconds;
     final duration = state.duration.inMilliseconds;
     final buffer = state.buffer.inMilliseconds;
-    unawaited(
+    final address = current?.decryptedUrl.isNotEmpty == true
+        ? current!.decryptedUrl
+        : current?.url ?? '';
+    unawaited(() async {
+      final speed = await networkSpeed();
+      await _refreshProxyDiag();
       _recordVideoDiagnostic(
         'heartbeat 位置=${position}ms 时长=${duration}ms 缓冲=${buffer}ms '
         '剩余=${duration > 0 ? (duration - position) ~/ 1000 : 0}s '
@@ -703,9 +720,11 @@ class PlaybackSession extends ChangeNotifier {
         '前台=$_foreground 引擎=${_engineFellBack ? "队列" : "mpv"} '
         '速度=${_rate.toStringAsFixed(2)}x 集=${_index + 1} '
         '线路=${(current?.routeIndex ?? 0) + 1}/${current?.routeCount ?? 0} '
+        'host=${_diagHost(address)} 路由=$_diagRouteLabel 节点=$_diagProxyNode '
+        '网速=${_fmtSpeed(speed)} ${_diagTrafficLine} '
         '错误=${_error ?? "none"}',
-      ),
-    );
+      );
+    }());
   }
 
   void _syncHealthTimer() {
@@ -1758,6 +1777,7 @@ class PlaybackSession extends ChangeNotifier {
         proxyOn ? 'http://127.0.0.1:${proxy.port}' : '',
       );
     } catch (_) {}
+    await _refreshProxyDiag();
     final decoder = store.playbackPreferences.televisionDecoder;
     final hwdec = switch (decoder) {
       TelevisionDecoder.software => 'no',
@@ -2020,6 +2040,14 @@ class PlaybackSession extends ChangeNotifier {
     _resumePosition = position;
     _seekAllowDropUntil = null;
     _openedAt = position;
+    // 起播诊断计时起点：本次点播放/换集/换线开始记。
+    _playStartedAt = DateTime.now();
+    _firstFrameAt = null;
+    _diagRouteLabel = '';
+    _diagProxyNode = '';
+    _diagTrafficLine = '';
+    _lastProxyUp = _lastProxyDown = _lastDirectUp = _lastDirectDown = null;
+    _lastTrafficAt = null;
     _outroResumeCheckPending = position > 0;
     _index = index;
     _audioDetected = false;
@@ -2607,6 +2635,102 @@ class PlaybackSession extends ChangeNotifier {
     } finally {
       _speedReading = false;
     }
+  }
+
+  /// 从播放地址里提取主机名，供诊断日志对照直连/代理结论。
+  String _diagHost(String? address) {
+    if (address == null || address.isEmpty) return 'unknown';
+    final uri = Uri.tryParse(address);
+    if (uri == null) return 'unknown';
+    return uri.host.isEmpty ? address : uri.host;
+  }
+
+  /// 字节/秒格式化成 KB/s 或 MB/s。
+  String _fmtSpeed(int? bytesPerSec) {
+    if (bytesPerSec == null) return '—';
+    if (bytesPerSec < 1024) return '${bytesPerSec}B/s';
+    if (bytesPerSec < 1024 * 1024) {
+      return '${(bytesPerSec / 1024).toStringAsFixed(1)}KB/s';
+    }
+    return '${(bytesPerSec / (1024 * 1024)).toStringAsFixed(2)}MB/s';
+  }
+
+  /// 读取代理状态，刷新路由标签/节点名，并算两桶流量增量速度。
+  Future<void> _refreshProxyDiag() async {
+    ProxyAgentState proxy;
+    try {
+      proxy = await repository.proxyAgentStatus();
+    } catch (_) {
+      return;
+    }
+    _diagProxyNode = proxy.selectedName;
+    final on = proxy.enabled && proxy.running && proxy.port > 0;
+    if (!proxy.enabled) {
+      _diagRouteLabel = '直连(代理关闭)';
+    } else if (!on) {
+      _diagRouteLabel = '直连(代理未监听)';
+    } else {
+      switch (proxy.mode) {
+        case 'direct':
+          _diagRouteLabel = '直连(规则直连)';
+        case 'global':
+          _diagRouteLabel = '代理(全局→节点)';
+        default:
+          _diagRouteLabel = '代理(规则分流)';
+      }
+    }
+    final now = DateTime.now();
+    final last = _lastTrafficAt;
+    if (last != null) {
+      final seconds = now.difference(last).inMilliseconds / 1000;
+      if (seconds > 0.5 &&
+          _lastProxyUp != null &&
+          _lastProxyDown != null &&
+          _lastDirectUp != null &&
+          _lastDirectDown != null) {
+        final pUpS = ((proxy.proxyUp - _lastProxyUp!) / seconds).round();
+        final pDownS = ((proxy.proxyDown - _lastProxyDown!) / seconds).round();
+        final dUpS = ((proxy.directUp - _lastDirectUp!) / seconds).round();
+        final dDownS = ((proxy.directDown - _lastDirectDown!) / seconds).round();
+        _diagTrafficLine =
+            '代理↑${_fmtSpeed(pUpS)}↓${_fmtSpeed(pDownS)} '
+            '直连↑${_fmtSpeed(dUpS)}↓${_fmtSpeed(dDownS)}';
+      }
+    }
+    _lastProxyUp = proxy.proxyUp;
+    _lastProxyDown = proxy.proxyDown;
+    _lastDirectUp = proxy.directUp;
+    _lastDirectDown = proxy.directDown;
+    _lastTrafficAt = now;
+  }
+
+  /// 首个画面帧：记起播耗时并落一条起播诊断。
+  void _checkFirstFrame() {
+    if (_closed || _firstFrameAt != null) return;
+    final state = player.state;
+    if (!state.playing || state.buffering || state.position <= Duration.zero) {
+      return;
+    }
+    _firstFrameAt = DateTime.now();
+    final started = _playStartedAt;
+    final elapsed = started == null
+        ? null
+        : _firstFrameAt!.difference(started).inMilliseconds / 1000;
+    final plan = _plan;
+    final address = plan?.decryptedUrl.isNotEmpty == true
+        ? plan!.decryptedUrl
+        : plan?.url ?? '';
+    unawaited(() async {
+      final speed = await networkSpeed();
+      await _refreshProxyDiag();
+      _recordVideoDiagnostic(
+        '起播 耗时=${elapsed == null ? "?" : "${elapsed.toStringAsFixed(2)}s"} '
+        '集=${_index + 1} '
+        '线路=${(plan?.routeIndex ?? 0) + 1}/${plan?.routeCount ?? 1} '
+        'host=${_diagHost(address)} 路由=$_diagRouteLabel 节点=$_diagProxyNode '
+        '首速=${_fmtSpeed(speed)}',
+      );
+    }());
   }
 
   Future<void> _selectAudio(Player target, bool enabled) async {
