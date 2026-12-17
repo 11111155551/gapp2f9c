@@ -67,7 +67,7 @@ const _backupFlagDefaults = {
   'crashReports': true,
   'followNotifications': true,
   'hongguoAutoUpdate': true,
-  'moduleAutoUpdate': true,
+  'moduleAutoUpdate': false,
   'v3Ui': true,
 };
 String get _blocked => tr('本地用户配置损坏，已锁定访问。原始记录已保留，请重新读取或从备份恢复。');

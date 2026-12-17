@@ -28,7 +28,8 @@ abstract final class ModuleAutoUpdate {
     bool force = false,
   }) async {
     if (_running) return 0;
-    if (!store.moduleAutoUpdate) return 0;
+    // 手动强制（force）不受"自动更新"开关限制；只有后台静默路径才看开关。
+    if (!force && !store.moduleAutoUpdate) return 0;
     // 先取仓库再进 async：后面不能再跨异步间隙碰 context
     final repository = AppScope.of(context).repository;
     final preferences = store.preferences;

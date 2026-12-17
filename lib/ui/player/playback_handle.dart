@@ -36,7 +36,7 @@ void ensureMediaKitInitialized() {
 Player _mpvPlayer() {
   ensureMediaKitInitialized();
   final configuration = PlayerConfiguration(
-    bufferSize: 32 * 1024 * 1024,
+    bufferSize: 64 * 1024 * 1024,
     logLevel: Platform.isIOS && !kReleaseMode
         ? MPVLogLevel.v
         : MPVLogLevel.error,

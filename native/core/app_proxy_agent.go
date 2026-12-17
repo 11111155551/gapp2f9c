@@ -710,7 +710,16 @@ func (agent *proxyAgent) dialThroughNode(ctx context.Context, node proxyNode, ta
 		agent.note("[proxy.dial] " + node.Server + " " + dialMsg)
 		return conn, nil
 	default:
-		return dialProxyNode(ctx, node, target)
+		conn, err := dialProxyNode(ctx, node, target)
+		if err != nil {
+			return nil, err
+		}
+		return &proxyTrafficConn{
+			Conn:    conn,
+			counter: agent.trafficCounter(node.ID),
+			agent:   agent,
+			nodeID:  node.ID,
+		}, nil
 	}
 }
 
@@ -2156,6 +2165,9 @@ func proxyMeasureOnce(node proxyNode) (int, string) {
 	// 提前取消会让「握手成功」的节点立刻失效。
 	defer cancel()
 	ctx = context.WithValue(ctx, proxyProbeKey{}, timing)
+	// 端到端耗时：从拨号发起算到收到探测响应首行，含解析 + 握手 + 等首行，
+	// 比只记 TCP 建连 RTT 更贴近真实体感。
+	start := time.Now()
 	conn, err := dialProxyNode(ctx, node, proxyMeasureTarget)
 	if err != nil {
 		return 0, proxyMeasureReason(err)
@@ -2175,10 +2187,11 @@ func proxyMeasureOnce(node proxyNode) (int, string) {
 	if err != nil || !strings.HasPrefix(line, "HTTP/") {
 		return 0, "节点不通（隧道无响应）"
 	}
-	if timing.tcpRTT > 0 {
-		return int(timing.tcpRTT), ""
+	elapsed := int(time.Since(start).Milliseconds())
+	if elapsed <= 0 {
+		elapsed = 1
 	}
-	return 1, ""
+	return elapsed, ""
 }
 
 // proxyMeasureReason 把底层错误压成一句人话。

@@ -30,9 +30,7 @@ import '../ranking/ranking_page.dart';
 import '../swipe/swipe_feed_page.dart';
 import '../player/docked_playback_bar.dart';
 import '../update_prompt.dart';
-import '../../module_auto_update.dart';
 import '../../module_auth.dart';
-import '../../module_bundle_update.dart';
 import '../modules/module_install.dart';
 import '../widgets/bar_button.dart';
 import '../theme/app_skin.dart';
@@ -160,7 +158,6 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   FocusNode? _lastFocus;
   Timer? _exitWindow;
   Timer? _startupTimer;
-  Timer? _moduleUpdateTimer;
   DownloadOverview? _downloads;
   DownloadConverter? _converter;
   MergeQueue? _merges;
@@ -193,23 +190,6 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
         if (!mounted) return;
         unawaited(runStartupChecks(context, widget.store));
         unawaited(_restoreModuleAuth());
-      });
-      // 静默更新已装模块：等启动的站源/封面请求跑完再连仓库，不抢带宽。
-      _moduleUpdateTimer = Timer(const Duration(seconds: 20), () {
-        if (!mounted) return;
-        // 先跑整包更新：一次拉一个包，比逐个模块拉索引省一半往返。
-        final repository = AppScope.of(context).repository;
-        final store = widget.store;
-        // 两路都要跑：整包管自己那 156 个，在线索引管别人仓库里的模块。
-        // 整包这次真装过就顺便把索引那路强制跑一遍，别等 6 小时节流。
-        unawaited(
-          ModuleBundleUpdate.autoStart(repository, store).then((count) {
-            if (!mounted) return;
-            unawaited(
-              ModuleAutoUpdate.start(context, store, force: count > 0),
-            );
-          }),
-        );
       });
     });
   }
@@ -289,7 +269,6 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     _barsShown.dispose();
     _exitWindow?.cancel();
     _startupTimer?.cancel();
-    _moduleUpdateTimer?.cancel();
     _converter?.dispose();
     _merges?.dispose();
     _downloads?.dispose();

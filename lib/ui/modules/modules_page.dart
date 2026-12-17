@@ -1198,7 +1198,7 @@ class _ModulesPageState extends State<ModulesPage>
               icon: Icons.cloud_download_rounded,
               title: tr('云端一键更新'),
               subtitle: tr(
-                '从个人仓库拉模块清单，比对版本后整包更新；启动后也会按 6 小时静默检查',
+                '从个人仓库拉模块清单，比对版本后整包更新；仅在手动点击时拉取',
               ),
               enabled: canManage,
               onTap: canManage

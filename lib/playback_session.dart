@@ -1748,6 +1748,16 @@ class PlaybackSession extends ChangeNotifier {
   Future<void> _configure(Player target, PlaybackPlan plan) async {
     final platform = target.platform;
     if (platform is! NativePlayer) return;
+    // 代理链路：代理开启且本地端口在监听时，mpv 取流也走本地代理，墙外源
+    // 经内核出站；代理关闭/未监听则清空代理直连，不留死代理把源站堵死。
+    try {
+      final proxy = await repository.proxyAgentStatus();
+      final proxyOn = proxy.enabled && proxy.running && proxy.port > 0;
+      await platform.setProperty(
+        'http-proxy',
+        proxyOn ? 'http://127.0.0.1:${proxy.port}' : '',
+      );
+    } catch (_) {}
     final decoder = store.playbackPreferences.televisionDecoder;
     final hwdec = switch (decoder) {
       TelevisionDecoder.software => 'no',
@@ -1876,8 +1886,8 @@ class PlaybackSession extends ChangeNotifier {
               'demuxer-max-back-bytes': '128MiB',
               'demuxer-readahead-secs': '120',
               'demuxer-thread': 'yes',
-              'demuxer-lavf-buffersize': '2097152',
-              'stream-buffer-size': '8388608',
+              'demuxer-lavf-buffersize': '4194304',
+              'stream-buffer-size': '33554432',
               'demuxer-seekable-cache': 'yes',
               'http-reconnect': 'yes',
               'network-timeout': '20',
@@ -1909,8 +1919,8 @@ class PlaybackSession extends ChangeNotifier {
               'demuxer-readahead-secs': '30',
               'demuxer-thread': 'yes',
               // ffmpeg 单次读取块，默认 32KiB 是拉不快的元凶之一
-              'demuxer-lavf-buffersize': '1048576',
-              'stream-buffer-size': '4194304',
+              'demuxer-lavf-buffersize': '2097152',
+              'stream-buffer-size': '16777216',
               // seek 后不要丢掉已缓冲的分片；断流由 http 层自己重连
               'demuxer-seekable-cache': 'yes',
               'http-reconnect': 'yes',
@@ -2550,9 +2560,11 @@ class PlaybackSession extends ChangeNotifier {
   Future<void> _limitCache(Player target, bool limited) async {
     final platform = target.platform;
     if (platform is! NativePlayer) return;
+    // 待机预播限 16MiB 防双路占内存；正式接管后放到 128MiB，配合 large
+    // 档 120 秒预读，快进/换段有库存可顶，不至于一卡一卡。
     await platform.setProperty(
       'demuxer-max-bytes',
-      '${(limited ? 4 : 32) * 1024 * 1024}',
+      '${(limited ? 16 : 128) * 1024 * 1024}',
     );
   }
 
