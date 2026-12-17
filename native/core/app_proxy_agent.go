@@ -1442,12 +1442,34 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 		agent.mu.Unlock()
 	}()
 
-	// 拉订阅用独立、严格超时的直连传输：拨号/DNS、TLS 握手、响应头各带短超时，
-	// 并显式禁用环境/系统代理，避免在 iOS 受限网络里整条请求挂起到 70s 桥接兜底。
+	// 订阅域名（常是中文域名的 punycode）在 iOS 系统 DNS 上会解析 i/o timeout。
+	// 先用现成的「系统 DNS + 国内 DoH 竞速」解析出 IP，拨号直接落到 IP；原域名
+	// 仍作为 TLS SNI 和 Host 头，避免 CDN/证书按 IP 拒绝。DoH 端点本身直连 IP、
+	// 不依赖系统 DNS，系统解析挂掉时仍能拿到地址。解析失败则回退默认拨号。
+	subHost := parsed.Hostname()
+	subPort := parsed.Port()
+	subResolveCtx, subResolveCancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer subResolveCancel()
+	subIP := ""
+	if subHost != "" && net.ParseIP(subHost) == nil {
+		if ips := proxyResolveNodeHosts(subResolveCtx, subHost); len(ips) > 0 && net.ParseIP(ips[0]) != nil {
+			subIP = ips[0]
+		}
+	}
 	subDialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}
 	subTransport := &http.Transport{
-		DialContext:           subDialer.DialContext,
-		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if subIP == "" {
+				return subDialer.DialContext(ctx, network, addr)
+			}
+			if _, port, err := net.SplitHostPort(addr); err == nil {
+				addr = net.JoinHostPort(subIP, port)
+			} else {
+				addr = net.JoinHostPort(subIP, subPort)
+			}
+			return subDialer.DialContext(ctx, network, addr)
+		},
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, ServerName: subHost},
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 20 * time.Second,
 		IdleConnTimeout:      30 * time.Second,
@@ -1463,6 +1485,9 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 		}
 		if ua != "" {
 			request.Header.Set("User-Agent", ua)
+		}
+		if subHost != "" {
+			request.Host = subHost
 		}
 		request.Header.Set("Accept", "*/*")
 		response, err := client.Do(request)
