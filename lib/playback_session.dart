@@ -1842,7 +1842,8 @@ class PlaybackSession extends ChangeNotifier {
           // 网络流断流自动重连，直播掉线不用手动点
           'reconnect=1',
           'reconnect_streamed=1',
-          liveStream ? 'reconnect_delay_max=2' : 'reconnect_delay_max=5',
+          // 点播断流后最多等 3s 就重试（原 5s 干等，弱网下容易一直卡在 0 缓冲）
+          liveStream ? 'reconnect_delay_max=2' : 'reconnect_delay_max=3',
         ],
         if (liveStream) ...[
           // 直播不探测尾部、不扫全流：探太深就起播慢，抖一下还要重来
@@ -1857,7 +1858,9 @@ class PlaybackSession extends ChangeNotifier {
           'decryption_key=${plan.decryptionKey}',
       ].join(','),
     );
-    await platform.setProperty('network-timeout', liveStream ? '8' : '20');
+    // 点播弱网首帧偏慢：超时从 20s 放宽到 30s，避免第一分片还没到就被误判失败；
+    // 直播维持 8s 保低延迟。
+    await platform.setProperty('network-timeout', liveStream ? '8' : '30');
     // 有些源站的 m3u8 分片必须带 Referer 才给下一片，
     // 少这一个头就是“能播一两秒、拖一下就又有一两秒”那种怪现象。
     if (!plan.local) {
@@ -1910,7 +1913,7 @@ class PlaybackSession extends ChangeNotifier {
               'stream-buffer-size': '33554432',
               'demuxer-seekable-cache': 'yes',
               'http-reconnect': 'yes',
-              'network-timeout': '20',
+              'network-timeout': '30',
             },
             // 低延迟：能播就行，拖动/换集后立刻响应，代价是抗抖动差。
             BufferMode.lowLatency => const {
@@ -1938,9 +1941,11 @@ class PlaybackSession extends ChangeNotifier {
               'demuxer-max-back-bytes': '64MiB',
               'demuxer-readahead-secs': '30',
               'demuxer-thread': 'yes',
-              // ffmpeg 单次读取块，默认 32KiB 是拉不快的元凶之一
-              'demuxer-lavf-buffersize': '2097152',
-              'stream-buffer-size': '16777216',
+              // ffmpeg 单次读取块，默认 32KiB 是拉不快的元凶之一；弱网下
+              // 读到 4MB 一批，减少分片反复握手次数
+              'demuxer-lavf-buffersize': '4194304',
+              // 流缓冲 24MB，弱网/抖动时靠已缓存分片顶过去
+              'stream-buffer-size': '25165824',
               // seek 后不要丢掉已缓冲的分片；断流由 http 层自己重连
               'demuxer-seekable-cache': 'yes',
               'http-reconnect': 'yes',
