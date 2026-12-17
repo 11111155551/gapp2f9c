@@ -164,7 +164,7 @@ class DiaryService {
       if (!await file.exists()) return;
       final length = await file.length();
       if (length == 0) return;
-      final start = length > 128 * 1024 ? length - 128 * 1024 : 0;
+      final start = length > 1024 * 1024 ? length - 1024 * 1024 : 0;
       handle = await file.open();
       await handle.setPosition(start);
       final text = utf8.decode(
@@ -200,7 +200,7 @@ class DiaryService {
       try {
         file = await File(name).open();
         final size = await file.length();
-        final start = size > 128 * 1024 ? size - 128 * 1024 : 0;
+        final start = size > 1024 * 1024 ? size - 1024 * 1024 : 0;
         await file.setPosition(start);
         final text = utf8.decode(
           await file.read(size - start),
@@ -241,7 +241,7 @@ class DiaryService {
     }
     if (clears != _clears) return;
     _nativeText = lines
-        .skip(lines.length > 1200 ? lines.length - 1200 : 0)
+        .skip(lines.length > 4000 ? lines.length - 4000 : 0)
         .join('\n');
   }
 

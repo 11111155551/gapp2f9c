@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const diagnosticLogBytes = 10 * 1024 * 1024
+const diagnosticLogBytes = 30 * 1024 * 1024
 
 type diagnosticEvent struct {
 	HTTPStatus   int       `json:"httpStatus,omitempty"`

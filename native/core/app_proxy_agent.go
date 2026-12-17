@@ -386,8 +386,8 @@ func (agent *proxyAgent) saveLocked() {
 
 func (agent *proxyAgent) note(message string) {
 	agent.logs = append(agent.logs, time.Now().Format("15:04:05")+" "+message)
-	if len(agent.logs) > 200 {
-		agent.logs = agent.logs[len(agent.logs)-200:]
+	if len(agent.logs) > 500 {
+		agent.logs = agent.logs[len(agent.logs)-500:]
 	}
 }
 
@@ -565,17 +565,22 @@ func (agent *proxyAgent) xrayEndpointFor(node proxyNode) (*xrayEndpoint, error) 
 	}
 	// 先把节点域名解析成 IP（系统 DNS + DoH 兜底），再落 xray 配置。
 	resolved := resolveNodeServerForXray(node)
-	agent.diagRaw("info", "proxy.dial", resolved.Server,
-		fmt.Sprintf("xray 出站参数：sec=%s net=%s flow=%s fp=%s sni=%s pbk=%s sid=%s",
-			resolved.Security, resolved.Network, resolved.Flow, resolved.Fingerprint,
-			resolved.SNI, Truncate(resolved.PublicKey, 10), resolved.ShortID))
+	paramMsg := fmt.Sprintf("xray 出站参数：sec=%s net=%s flow=%s fp=%s sni=%s pbk=%s sid=%s",
+		resolved.Security, resolved.Network, resolved.Flow, resolved.Fingerprint,
+		resolved.SNI, Truncate(resolved.PublicKey, 10), resolved.ShortID)
+	agent.diagRaw("info", "proxy.dial", resolved.Server, paramMsg)
+	agent.note("[proxy.dial] " + resolved.Server + " " + paramMsg)
 	ep, err := newXrayEndpoint(resolved, agent.xrayDiagnosticSink)
 	if err != nil {
-		agent.diagRaw("error", "proxy.dial", node.Server, "xray 实例构造失败："+nodeBrief(node)+"｜"+Truncate(err.Error(), 200))
+		msg := "xray 实例构造失败：" + nodeBrief(node) + "｜" + Truncate(err.Error(), 200)
+		agent.diagRaw("error", "proxy.dial", node.Server, msg)
+		agent.note("[proxy.dial] " + node.Server + " " + msg)
 		return nil, err
 	}
 	agent.xrayByID[node.ID] = ep
-	agent.diagRaw("info", "proxy.dial", node.Server, "xray 实例就绪："+nodeBrief(node))
+	readyMsg := "xray 实例就绪：" + nodeBrief(node)
+	agent.diagRaw("info", "proxy.dial", node.Server, readyMsg)
+	agent.note("[proxy.dial] " + node.Server + " " + readyMsg)
 	return ep, nil
 }
 
@@ -647,6 +652,7 @@ func (agent *proxyAgent) xrayDiagnosticSink(msg string) {
 	if agent.engine != nil && agent.engine.downloader != nil {
 		agent.engine.downloader.recordDiagnostic(diagnosticEvent{
 			Level:   "warning",
+			Event:   "proxy.kernel",
 			Source:  "proxy",
 			Message: Truncate(msg, 4096),
 		})
@@ -681,12 +687,15 @@ func (agent *proxyAgent) dialThroughNode(ctx context.Context, node proxyNode, ta
 		}
 		conn, dErr := ep.dial(ctx, target)
 		if dErr != nil {
-			agent.diagRaw("warning", "proxy.dial", node.Server, "xray 拨号失败："+Truncate(dErr.Error(), 200))
+			msg := "xray 拨号失败：" + Truncate(dErr.Error(), 200)
+			agent.diagRaw("warning", "proxy.dial", node.Server, msg)
+			agent.note("[proxy.dial] " + node.Server + " " + msg)
 			return nil, dErr
 		}
-		agent.diagRaw("info", "proxy.dial", node.Server,
-			fmt.Sprintf("xray 拨号返回 conn 非空：local=%v remote=%v",
-				conn.LocalAddr(), conn.RemoteAddr()))
+		dialMsg := fmt.Sprintf("xray 拨号返回 conn 非空：local=%v remote=%v",
+			conn.LocalAddr(), conn.RemoteAddr())
+		agent.diagRaw("info", "proxy.dial", node.Server, dialMsg)
+		agent.note("[proxy.dial] " + node.Server + " " + dialMsg)
 		return conn, nil
 	default:
 		return dialProxyNode(ctx, node, target)
