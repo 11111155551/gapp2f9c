@@ -58,8 +58,9 @@ const proxyMaxConcurrentProbes = 4
 // singboxCoreEnabled 决定 vless/trojan/ss 走哪个内核：true 优先走 sing-box 出站
 // （拨号失败自动回退 xray），false 走 xray。真机对照阶段：同一节点换 sing-box
 // 成熟内核跑一遍，区分是 xray 侧问题还是公共接线问题；两条内核就绪/握手/失败
-// 日志都会落盘。
-const singboxCoreEnabled = true
+// 日志都会落盘。真机对照：xray 优先可稳定读到目标首包，sing-box 在同节点上连接
+// 挂住/被 RST，先回退 xray 兜底，避免每个请求先撞一层挂住再回退带来的卡顿。
+const singboxCoreEnabled = false
 
 // singboxBuildTimeout 给 sing-box 实例构造/启动的上限；超时即判失败回退 xray，
 // 避免真机上内核起不来时整条拨号挂到前端 70s 兜底。
