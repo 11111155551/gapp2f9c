@@ -56,9 +56,10 @@ const proxyDirectProbeDeadline = 5 * time.Second
 const proxyMaxConcurrentProbes = 4
 
 // singboxCoreEnabled 决定 vless/trojan/ss 走哪个内核：true 优先走 sing-box 出站
-// （拨号失败自动回退 xray），false 走现有 xray。真机对照阶段默认 false，先验证
-// 成熟 xray 内核在 Reality/VLESS 上的握手与下行是否稳定。
-const singboxCoreEnabled = false
+// （拨号失败自动回退 xray），false 走 xray。真机对照阶段：同一节点换 sing-box
+// 成熟内核跑一遍，区分是 xray 侧问题还是公共接线问题；两条内核就绪/握手/失败
+// 日志都会落盘。
+const singboxCoreEnabled = true
 
 // singboxBuildTimeout 给 sing-box 实例构造/启动的上限；超时即判失败回退 xray，
 // 避免真机上内核起不来时整条拨号挂到前端 70s 兜底。
