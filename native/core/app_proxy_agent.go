@@ -1442,7 +1442,18 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 		agent.mu.Unlock()
 	}()
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	// 拉订阅用独立、严格超时的直连传输：拨号/DNS、TLS 握手、响应头各带短超时，
+	// 并显式禁用环境/系统代理，避免在 iOS 受限网络里整条请求挂起到 70s 桥接兜底。
+	subDialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}
+	subTransport := &http.Transport{
+		DialContext:           subDialer.DialContext,
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 20 * time.Second,
+		IdleConnTimeout:      30 * time.Second,
+		Proxy:                nil,
+	}
+	client := &http.Client{Transport: subTransport, Timeout: 30 * time.Second}
 	// 机场常按 UA 或拉取频次判重：先按小火箭 UA 拉，被 4xx 挡掉再换默认 UA 重试一次。
 	// 两次都失败时把实际请求地址和响应开头一起写进提示，便于判断是链接写错还是服务端拒绝。
 	fetch := func(ua string) (int, []byte, error) {
