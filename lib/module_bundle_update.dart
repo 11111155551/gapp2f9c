@@ -107,7 +107,7 @@ class ModuleBundleSource {
 }
 
 /// 模块清单形态：bundle 为整包清单（candy-module-pack），index 为逐模块索引。
-enum ModuleSourceKind { bundle, index }
+enum ModuleSourceKind { bundle, indexed }
 
 class ModuleBundleManifest {
   const ModuleBundleManifest({
@@ -345,7 +345,7 @@ abstract final class ModuleBundleUpdate {
     final best = <String, ModuleBundlePending>{};
     for (final source in sources) {
       // 逐模块索引来源：拉 index.json 条目，安装走索引那条路。
-      if (source.kind == ModuleSourceKind.index && source.indexUrl.isNotEmpty) {
+      if (source.kind == ModuleSourceKind.indexed && source.indexUrl.isNotEmpty) {
         ModuleStore index = const ModuleStore([]);
         try {
           index = await repository.moduleIndex(url: source.indexUrl);
@@ -509,7 +509,7 @@ abstract final class ModuleBundleUpdate {
         try {
           final index = await repository.moduleIndex(url: url);
           if (index.entries.isNotEmpty) {
-            return source.copyWith(indexUrl: url, kind: ModuleSourceKind.index);
+            return source.copyWith(indexUrl: url, kind: ModuleSourceKind.indexed);
           }
         } catch (_) {
           // 该路径拉不到就试下一条
