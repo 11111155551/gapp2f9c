@@ -434,6 +434,15 @@ func nodeBrief(node proxyNode) string {
 	return strings.Join(parts, "/") + " " + node.address()
 }
 
+// nodeParamMsg 汇总出站参数供真机诊断核对：UUID 只记长度不落明文，Reality 公钥
+// 截断展示并附长度（正常 pbk 为 43 位 base64url、sid 为 0~16 位 hex、uuidLen 36/32）。
+func nodeParamMsg(node proxyNode) string {
+	return fmt.Sprintf("sec=%s net=%s flow=%s fp=%s sni=%s pbk=%s(pbkLen=%d) sid=%s(sidLen=%d) uuidLen=%d",
+		node.Security, node.Network, node.Flow, node.Fingerprint,
+		node.SNI, Truncate(node.PublicKey, 10), len(node.PublicKey),
+		node.ShortID, len(node.ShortID), len(node.UUID))
+}
+
 // resume 在 App 启动时恢复上次开启状态；失败则退回直连，避免全部请求打空端口。
 func (engine *nativeEngine) resumeProxyAgent() {
 	agent := engine.proxyAgent()
@@ -566,9 +575,7 @@ func (agent *proxyAgent) xrayEndpointFor(node proxyNode) (*xrayEndpoint, error) 
 	}
 	// 先把节点域名解析成 IP（系统 DNS + DoH 兜底），再落 xray 配置。
 	resolved := resolveNodeServerForXray(node)
-	paramMsg := fmt.Sprintf("xray 出站参数：sec=%s net=%s flow=%s fp=%s sni=%s pbk=%s sid=%s",
-		resolved.Security, resolved.Network, resolved.Flow, resolved.Fingerprint,
-		resolved.SNI, Truncate(resolved.PublicKey, 10), resolved.ShortID)
+	paramMsg := "xray 出站参数：" + nodeParamMsg(resolved)
 	agent.diagRaw("info", "proxy.dial", resolved.Server, paramMsg)
 	agent.note("[proxy.dial] " + resolved.Server + " " + paramMsg)
 	ep, err := newXrayEndpoint(resolved, agent.xrayDiagnosticSink)
@@ -619,7 +626,10 @@ func (agent *proxyAgent) singboxEndpointFor(node proxyNode) (*singboxEndpoint, e
 			return nil, r.err
 		}
 		agent.singboxByID[node.ID] = r.ep
+		sbParam := "sing-box 出站参数：" + nodeParamMsg(resolved)
 		agent.diagRaw("info", "proxy.dial", node.Server, "sing-box 实例就绪："+nodeBrief(node))
+		agent.diagRaw("info", "proxy.dial", node.Server, sbParam)
+		agent.note("[proxy.dial] " + node.Server + " " + sbParam)
 		return r.ep, nil
 	case <-time.After(singboxBuildTimeout):
 		agent.diagRaw("error", "proxy.dial", node.Server, "sing-box 构造/启动超时（"+nodeBrief(node)+"），回退 xray")
