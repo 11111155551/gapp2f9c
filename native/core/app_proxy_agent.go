@@ -386,6 +386,27 @@ func (agent *proxyAgent) note(message string) {
 	}
 }
 
+// diag 记一条代理诊断事件：同时进代理日记和原生诊断日志（两者都会进
+// 可复制的「播放调试日记」）。level 用 info/warning/error。
+func (agent *proxyAgent) diag(level, eventName, host, message string) {
+	line := "[" + eventName + "]"
+	if host != "" {
+		line += " " + host
+	}
+	line += " " + message
+	agent.mu.Lock()
+	agent.note(line)
+	agent.mu.Unlock()
+	if agent.engine != nil && agent.engine.downloader != nil {
+		agent.engine.downloader.recordDiagnostic(diagnosticEvent{
+			Level:   level,
+			Event:   eventName,
+			Host:    host,
+			Message: Truncate(message, 4096),
+		})
+	}
+}
+
 // nodeBrief 生成一条不带 uuid/密钥的节点摘要，用于代理日志定位用了哪个节点。
 func nodeBrief(node proxyNode) string {
 	parts := []string{node.displayName(), node.Type}
@@ -808,7 +829,9 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 			engine.downloader.recordDiagnostic(diagnosticEvent{
 				Level:   "error",
 				Event:   "proxy.dial",
-				Message: target + "：" + PublicError(lastErr).Error(),
+				Host:    host,
+				Message: fmt.Sprintf("隧道失败：%s｜节点 %s｜%s",
+					proxyMeasureReason(lastErr), nodeLabel, PublicError(lastErr).Error()),
 			})
 		}
 		// 节点全不通时退回直连：国内能直连的站照常可用，
@@ -1468,6 +1491,13 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 			subIP = ips[0]
 		}
 	}
+	if subHost == "" {
+		agent.diag("info", "proxy.sub", "", "开始导入订阅（链接直连拉取）")
+	} else if subIP == "" {
+		agent.diag("warning", "proxy.sub", subHost, "域名未解析到 IP，回退系统 DNS 拨号")
+	} else {
+		agent.diag("info", "proxy.sub", subHost, "解析到 IP "+subIP)
+	}
 	subDialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}
 	subTransport := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -1515,6 +1545,8 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 	}
 	statusCode, body, err := fetch("Shadowrocket/2.2.30")
 	if err != nil {
+		reason := proxyMeasureReason(err)
+		agent.diag("error", "proxy.sub", subHost, "拉取失败："+reason+"｜"+Truncate(err.Error(), 300))
 		agent.mu.Lock()
 		agent.lastError = "订阅拉取失败：" + err.Error()
 		agent.mu.Unlock()
@@ -1529,6 +1561,8 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 			if retryErr != nil {
 				detail = retryErr.Error()
 			}
+			agent.diag("error", "proxy.sub", subHost,
+				fmt.Sprintf("订阅返回 HTTP %d｜响应开头：%s", statusCode, Truncate(detail, 200)))
 			agent.mu.Lock()
 			agent.lastError = fmt.Sprintf("订阅返回 HTTP %d（GET %s，响应开头：%s）", statusCode, address, detail)
 			agent.mu.Unlock()
@@ -1538,11 +1572,13 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 	subscriptionName := parsed.Host
 	nodes, err := parseProxySubscription(string(body))
 	if err != nil {
+		agent.diag("error", "proxy.sub", subHost, "解析节点列表失败："+Truncate(err.Error(), 200))
 		agent.mu.Lock()
 		agent.lastError = err.Error()
 		agent.mu.Unlock()
 		return agent.status(), err
 	}
+	agent.diag("info", "proxy.sub", subHost, fmt.Sprintf("解析成功，共 %d 个节点", len(nodes)))
 	agent.mu.Lock()
 	previous := agent.settings.SelectedID
 	previousName := ""

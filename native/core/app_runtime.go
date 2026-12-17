@@ -329,6 +329,20 @@ func newNativeEngine(directory, cache, downloads string) (*nativeEngine, error) 
 	d.loadModules()
 	engine.loadResourceSettings()
 	engine.mihomoAutoStart()
+	// 启动快照：记下持久化的连接方式、代理地址和代理状态，方便在调试日记里
+	// 判断是不是残留了死本地代理路由（旧版本被后台杀掉后容易留下 manual 死端口）。
+	if agent := engine.proxyAgent(); agent != nil {
+		agent.mu.Lock()
+		enabled := agent.settings.Enabled
+		port := agent.settings.Port
+		nodeCount := len(agent.settings.Nodes)
+		agent.mu.Unlock()
+		d.recordDiagnostic(diagnosticEvent{
+			Level: "info", Event: "proxy.boot",
+			Message: fmt.Sprintf("连接方式=%s 代理地址=%s 代理开关=%v 端口=%d 节点数=%d",
+				engine.settings.ProxyMode, engine.settings.ProxyURL, enabled, port, nodeCount),
+		})
+	}
 	go engine.resumeProxyAgent()
 	engine.covers = newNativeCoverCache(cache, d)
 	var initGroup sync.WaitGroup

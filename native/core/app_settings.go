@@ -129,6 +129,30 @@ type proxyRouter struct {
 	probeHost  string
 	probeAlive bool
 	probeAt    time.Time
+
+	// 路由出口事件节流：每个 host 10 秒内只记一条，避免逐请求刷屏。
+	routeThrottle map[string]time.Time
+}
+
+// recordRoute 记录一条路由出口诊断事件（节流后落原生诊断日志）。
+func (router *proxyRouter) recordRoute(level, host, message string) {
+	if router.record == nil {
+		return
+	}
+	now := time.Now()
+	router.mu.Lock()
+	if router.routeThrottle == nil {
+		router.routeThrottle = map[string]time.Time{}
+	}
+	if last, ok := router.routeThrottle[host]; ok && now.Sub(last) < 10*time.Second {
+		router.mu.Unlock()
+		return
+	}
+	router.routeThrottle[host] = now
+	router.mu.Unlock()
+	router.record(diagnosticEvent{
+		Level: level, Event: "proxy.route", Host: host, Message: message,
+	})
 }
 
 func (router *proxyRouter) proxy(request *http.Request) (*url.URL, error) {
@@ -153,7 +177,12 @@ func (router *proxyRouter) proxy(request *http.Request) (*url.URL, error) {
 			!router.localProxyAlive(manual.Host) {
 			// App 内代理没在监听（通常是重启后没自启）：这一条请求回退直连，
 			// 别让整个站源跟着一起挂。
+			router.recordRoute("warning", request.URL.Hostname(),
+				"本地代理 "+manual.Host+" 未监听，回退直连")
 			return nil, nil
+		}
+		if manual != nil {
+			router.recordRoute("info", request.URL.Hostname(), "走本地代理 "+manual.Host)
 		}
 		return manual, nil
 	case "mihomo":
