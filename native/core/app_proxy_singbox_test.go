@@ -70,7 +70,7 @@ func TestSingboxEndpointConstruct(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ep, err := newSingboxEndpoint(tc.node, func(string) {})
+			ep, err := newSingboxEndpoint(tc.node, "", func(string) {})
 			if err != nil {
 				t.Fatalf("newSingboxEndpoint: %v", err)
 			}

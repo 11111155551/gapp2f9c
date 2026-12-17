@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -163,16 +164,29 @@ func buildSingboxTLS(node proxyNode) *option.OutboundTLSOptions {
 	return tlsOpt
 }
 
-func newSingboxEndpoint(node proxyNode, sink func(string)) (*singboxEndpoint, error) {
+func newSingboxEndpoint(node proxyNode, cacheDir string, sink func(string)) (*singboxEndpoint, error) {
 	out, err := buildSingboxOutbound(node)
 	if err != nil {
 		return nil, err
 	}
 	ctx := singboxContext(context.Background())
+	options := option.Options{Outbounds: []option.Outbound{out}}
+	// box 因挂载 PlatformLogWriter 会强制初始化 cache-file；默认路径是相对当前
+	// 目录的 cache.db，iOS 沙盒的 bundle 目录只读，打开报 operation not
+	// permitted。这里把缓存文件落到 App 可写数据目录（与 proxy-agent.json
+	// 同目录），按节点一个独立 db，避免 bbolt 排他锁互相阻塞。
+	if cacheDir != "" {
+		options.Experimental = &option.ExperimentalOptions{
+			CacheFile: &option.CacheFileOptions{
+				Enabled: true,
+				Path:    filepath.Join(cacheDir, "singbox-"+node.ID+".db"),
+			},
+		}
+	}
 	b, err := box.New(box.Options{
 		Context:          ctx,
 		PlatformLogWriter: &singboxPlatformWriter{sink: sink},
-		Options:          option.Options{Outbounds: []option.Outbound{out}},
+		Options:          options,
 	})
 	if err != nil {
 		return nil, err

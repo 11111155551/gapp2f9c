@@ -551,7 +551,11 @@ func (agent *proxyAgent) singboxEndpointFor(node proxyNode) (*singboxEndpoint, e
 		return ep, nil
 	}
 	resolved := resolveNodeServerForXray(node)
-	ep, err := newSingboxEndpoint(resolved, agent.xrayDiagnosticSink)
+	cacheDir := ""
+	if agent.engine != nil {
+		cacheDir = agent.engine.directory
+	}
+	ep, err := newSingboxEndpoint(resolved, cacheDir, agent.xrayDiagnosticSink)
 	if err != nil {
 		return nil, err
 	}
