@@ -55,9 +55,10 @@ const proxyDirectProbeDeadline = 5 * time.Second
 // 占满本地连接和 CPU，把同 App 里的前台直连/隧道请求一起拖慢；这里排队限流。
 const proxyMaxConcurrentProbes = 4
 
-// singboxCoreEnabled 决定 vless/trojan/ss 走哪个内核：true 优先走 sing-box 成熟
-// 出站（拨号失败自动回退 xray），false 走现有 xray。
-const singboxCoreEnabled = true
+// singboxCoreEnabled 决定 vless/trojan/ss 走哪个内核：true 优先走 sing-box 出站
+// （拨号失败自动回退 xray），false 走现有 xray。真机对照阶段默认 false，先验证
+// 成熟 xray 内核在 Reality/VLESS 上的握手与下行是否稳定。
+const singboxCoreEnabled = false
 
 // singboxBuildTimeout 给 sing-box 实例构造/启动的上限；超时即判失败回退 xray，
 // 避免真机上内核起不来时整条拨号挂到前端 70s 兜底。
