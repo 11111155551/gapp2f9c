@@ -1897,20 +1897,20 @@ class PlaybackSession extends ChangeNotifier {
             'stream-buffer-size': '2097152',
           }
         : switch (bufferMode) {
-            // 大缓冲：预读两分钟、内存上限 512MiB。源站抖一下、换段慢一点
-            // 都靠缓存顶过去，是弱网最稳的一档。
+            // 大缓冲：预读三分钟、内存上限 512MiB。源站抖一下、换段慢一点
+            // 都靠缓存顶过去，是弱网最稳的一档；代价是首帧与拖动响应略慢。
             BufferMode.large => const {
               'cache': 'yes',
               'cache-pause': 'no',
               'cache-pause-initial': 'no',
-              'cache-secs': '120',
+              'cache-secs': '180',
               'cache-on-disk': 'no',
               'demuxer-max-bytes': '512MiB',
-              'demuxer-max-back-bytes': '128MiB',
-              'demuxer-readahead-secs': '120',
+              'demuxer-max-back-bytes': '256MiB',
+              'demuxer-readahead-secs': '180',
               'demuxer-thread': 'yes',
               'demuxer-lavf-buffersize': '4194304',
-              'stream-buffer-size': '33554432',
+              'stream-buffer-size': '50331648',
               'demuxer-seekable-cache': 'yes',
               'http-reconnect': 'yes',
               'network-timeout': '30',

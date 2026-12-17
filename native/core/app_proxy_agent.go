@@ -399,6 +399,9 @@ func (agent *proxyAgent) saveLocked() {
 }
 
 func (agent *proxyAgent) note(message string) {
+	if agent.engine != nil && agent.engine.downloader != nil && !agent.engine.downloader.loggingOn() {
+		return
+	}
 	agent.logs = append(agent.logs, time.Now().Format("15:04:05")+" "+message)
 	if len(agent.logs) > 500 {
 		agent.logs = agent.logs[len(agent.logs)-500:]

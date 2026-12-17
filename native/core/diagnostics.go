@@ -90,6 +90,9 @@ func (downloader *Downloader) recordDiagnostic(event diagnosticEvent) {
 	if downloader == nil || downloader.diagnostics == nil {
 		return
 	}
+	if !downloader.loggingOn() {
+		return
+	}
 	if downloader.incognitoMode() == "all" ||
 		(event.Source != "" && downloader.isIncognito(event.Source)) ||
 		(event.DramaID != "" && downloader.isIncognito(nativeDramaSource(event.DramaID))) {

@@ -192,6 +192,7 @@ class PlaybackPreferences {
     this.volumeBoost = false,
     this.videoFit = VideoFit.auto,
     this.desktopBindings = const DesktopPlayerBindings(),
+    this.diagnosticLogging = true,
   });
 
   final double speed;
@@ -247,6 +248,9 @@ class PlaybackPreferences {
   final VideoFit videoFit;
   final DesktopPlayerBindings desktopBindings;
 
+  /// 诊断/代理日志总开关：关闭后内核不写 app.log、不记代理内存日志。
+  final bool diagnosticLogging;
+
   bool preopens({required bool television}) => preopen ?? !television;
 
   PlaybackPreferences copyWith({
@@ -291,6 +295,7 @@ class PlaybackPreferences {
     bool? volumeBoost,
     VideoFit? videoFit,
     DesktopPlayerBindings? desktopBindings,
+    bool? diagnosticLogging,
   }) => PlaybackPreferences(
     speed: speed ?? this.speed,
     quality: quality ?? this.quality,
@@ -333,6 +338,7 @@ class PlaybackPreferences {
     volumeBoost: volumeBoost ?? this.volumeBoost,
     videoFit: videoFit ?? this.videoFit,
     desktopBindings: desktopBindings ?? this.desktopBindings,
+    diagnosticLogging: diagnosticLogging ?? this.diagnosticLogging,
   );
 
   Map<String, dynamic> toJson() => {
@@ -377,6 +383,7 @@ class PlaybackPreferences {
     if (skipIntroSeconds > 0) 'skipIntroSeconds': skipIntroSeconds,
     if (skipOutroSeconds > 0) 'skipOutroSeconds': skipOutroSeconds,
     if (volumeBoost) 'volumeBoost': volumeBoost,
+    if (!diagnosticLogging) 'diagnosticLogging': diagnosticLogging,
     'videoFit': videoFit.name,
     if (!desktopBindings.isDefault) 'desktopBindings': desktopBindings.toJson(),
   };
@@ -480,6 +487,7 @@ class PlaybackPreferences {
             : null,
       ),
       volumeBoost: boolOr('volumeBoost', false),
+      diagnosticLogging: boolOr('diagnosticLogging', true),
       videoFit: VideoFit.values.asNameMap()[value['videoFit']] ?? VideoFit.auto,
       desktopBindings: DesktopPlayerBindings.fromJson(value['desktopBindings']),
     );

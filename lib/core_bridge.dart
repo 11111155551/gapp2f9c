@@ -1327,6 +1327,9 @@ class NativeRepository extends AppRepository {
       if (!input.containsKey('incognito') && access != null) {
         input['incognito'] = access!.locked ? 'off' : access!.incognitoBrowse;
       }
+      if (access != null) {
+        input['logging'] = access!.playbackPreferences.diagnosticLogging;
+      }
       final body = jsonEncode(input);
       final response = await (nativeRequest ?? _NativeWorkers.request)(body).timeout(
         Duration(

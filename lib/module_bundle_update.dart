@@ -22,7 +22,12 @@ import 'ui/modules/module_install.dart';
 /// 一个模块来源。默认是用户自己的仓库，也可以额外挂别人的仓库：
 /// 别人的版本更高时，「可更新」列表里就会出现它，并且从那个仓库下载。
 class ModuleBundleSource {
-  const ModuleBundleSource({required this.label, required this.hosts});
+  const ModuleBundleSource({
+    required this.label,
+    required this.hosts,
+    this.indexUrl = '',
+    this.kind = ModuleSourceKind.bundle,
+  });
 
   /// 显示在列表上的来源名，例如「个人仓库」或「someone/guoapp」。
   final String label;
@@ -30,9 +35,28 @@ class ModuleBundleSource {
   /// 依次尝试的 base 地址，全部以 / 结尾。
   final List<String> hosts;
 
+  /// 命中的逐模块索引地址（index 型）；bundle 型为空。
+  final String indexUrl;
+
+  /// 该来源识别到的清单形态。
+  final ModuleSourceKind kind;
+
+  ModuleBundleSource copyWith({
+    String? label,
+    List<String>? hosts,
+    String? indexUrl,
+    ModuleSourceKind? kind,
+  }) =>
+      ModuleBundleSource(
+        label: label ?? this.label,
+        hosts: hosts ?? this.hosts,
+        indexUrl: indexUrl ?? this.indexUrl,
+        kind: kind ?? this.kind,
+      );
+
   /// 自己的仓库。仓库已经从 guoapp 改名成 gapp2f9c：一来名字里没有
-/// 「guoapp」，别人那套按仓库名搜索的自动发现就命中不了；二来 GitHub 对
-/// 改名后的旧地址会 301 跳转，所以旧地址留在最后当兜底，老版本 App 也不会断。
+  /// 「guoapp」，别人那套按仓库名搜索的自动发现就命中不了；二来 GitHub 对
+  /// 改名后的旧地址会 301 跳转，所以旧地址留在最后当兜底，老版本 App 也不会断。
   static const own = ModuleBundleSource(
     label: '个人仓库',
     hosts: [
@@ -81,6 +105,9 @@ class ModuleBundleSource {
     );
   }
 }
+
+/// 模块清单形态：bundle 为整包清单（candy-module-pack），index 为逐模块索引。
+enum ModuleSourceKind { bundle, index }
 
 class ModuleBundleManifest {
   const ModuleBundleManifest({
@@ -203,6 +230,11 @@ abstract final class ModuleBundleUpdate {
   static List<ModuleBundleSource> get discovered => _discovered;
 
   static const manifestPath = 'modules-latest.json';
+  static const _indexPaths = [
+    'module-store/index.json',
+    'modules/index.json',
+    'index.json',
+  ];
   static const _lastRunKey = 'moduleBundleUpdate.lastRun.v1';
   static const _interval = Duration(hours: 6);
   static const _maxBytes = 64 * 1024 * 1024;
@@ -296,7 +328,7 @@ abstract final class ModuleBundleUpdate {
     final sources = <ModuleBundleSource>[
       ModuleBundleSource.own,
       ...extras,
-      if (autoDiscover) ...await discover(),
+      if (autoDiscover) ...await discover(repository),
     ];
     List<SourceModule> installed;
     try {
@@ -312,6 +344,42 @@ abstract final class ModuleBundleUpdate {
     // 也就是自己的仓库优先）。
     final best = <String, ModuleBundlePending>{};
     for (final source in sources) {
+      // 逐模块索引来源：拉 index.json 条目，安装走索引那条路。
+      if (source.kind == ModuleSourceKind.index && source.indexUrl.isNotEmpty) {
+        ModuleStore index = const ModuleStore([]);
+        try {
+          index = await repository.moduleIndex(url: source.indexUrl);
+        } catch (_) {
+          continue;
+        }
+        for (final entry in index.entries) {
+          final current = versions[entry.id];
+          final candidate = ModuleBundlePending(
+            id: entry.id,
+            name: entry.name,
+            file: '',
+            bundle: source.indexUrl,
+            localVersion: current ?? '',
+            remoteVersion: entry.version,
+            isNew: current == null,
+            hasUpdate:
+                current == null ||
+                _compareVersion(entry.version, current) > 0,
+            sourceLabel: source.label,
+            hosts: source.hosts,
+            entry: entry,
+            indexUrl: source.indexUrl,
+          );
+          final previous = best[entry.id];
+          if (previous == null ||
+              _compareVersion(candidate.remoteVersion, previous.remoteVersion) >
+                  0) {
+            best[entry.id] = candidate;
+          }
+        }
+        continue;
+      }
+      // 整包清单来源（candy-module-pack）。
       final manifest = await _tryLoadManifest(source);
       if (manifest == null) continue;
       for (final entry in manifest.entries.entries) {
@@ -358,7 +426,10 @@ abstract final class ModuleBundleUpdate {
   ///    （独立仓库不会出现在 fork 列表里，只能靠搜）；
   /// ③ 逐个探测根目录有没有 modules-latest.json，只留真有清单的。
   /// 未认证的 GitHub API 每小时 60 次（搜索 10 次/分钟），所以结果缓存半小时。
-  static Future<List<ModuleBundleSource>> discover({bool force = false}) async {
+  static Future<List<ModuleBundleSource>> discover(
+    AppRepository repository, {
+    bool force = false,
+  }) async {
     if (!force &&
         DateTime.now().difference(_discoveredAt) <
             const Duration(minutes: 30)) {
@@ -386,6 +457,9 @@ abstract final class ModuleBundleUpdate {
     for (final query in const [
       'guoapp in:name',
       '"candy-module-pack" in:readme',
+      'module-store in:name',
+      'candy in:name',
+      'xg-modules in:readme',
     ]) {
       try {
         final decoded = jsonDecode(
@@ -411,18 +485,40 @@ abstract final class ModuleBundleUpdate {
     await Future.wait([
       for (final slug in candidates.take(12))
         () async {
-          final source = ModuleBundleSource.parse(slug);
-          if (source == null) return;
-          final manifest = await _tryLoadManifest(source);
-          if (manifest != null && manifest.entries.isNotEmpty) {
-            found.add(source);
-          }
+          final probed = await _probeSource(repository, slug);
+          if (probed != null) found.add(probed);
         }(),
     ]);
     found.sort((a, b) => a.label.compareTo(b.label));
     _discovered = found;
     _discoveredAt = DateTime.now();
     return found;
+  }
+
+  /// 探测一个候选仓库：先找逐模块索引（多个常见路径），再找整包清单。
+  /// 命中任一即返回带来源标记的 source；都没有返回 null。
+  static Future<ModuleBundleSource?> _probeSource(
+    AppRepository repository,
+    String slug,
+  ) async {
+    final source = ModuleBundleSource.parse(slug);
+    if (source == null) return null;
+    for (final host in source.hosts) {
+      for (final path in _indexPaths) {
+        final url = '$host$path';
+        try {
+          final index = await repository.moduleIndex(url: url);
+          if (index.entries.isNotEmpty) {
+            return source.copyWith(indexUrl: url, kind: ModuleSourceKind.index);
+          }
+        } catch (_) {
+          // 该路径拉不到就试下一条
+        }
+      }
+    }
+    final manifest = await _tryLoadManifest(source);
+    if (manifest != null && manifest.entries.isNotEmpty) return source;
+    return null;
   }
 
   /// 从 GitHub 的仓库对象里取 owner/repo/默认分支。
@@ -445,24 +541,49 @@ abstract final class ModuleBundleUpdate {
     List<ModuleBundlePending> picked,
   ) async {
     if (picked.isEmpty) return 0;
-    final files = <String>{
-      for (final item in picked)
-        if (item.file.isNotEmpty) item.file,
-    };
-    if (files.isEmpty) return 0;
-    final installed = await _install(
-      repository,
-      store,
-      files,
-      {
-        for (final item in picked)
-          if (item.file.isNotEmpty) item.file: item.hosts,
-      },
-      {
-        for (final item in picked)
-          if (item.file.isNotEmpty) item.file: item.bundle,
-      },
-    );
+
+    // 逐模块索引条目：按索引地址分组，走索引安装那条路。
+    final indexedByUrl = <String, List<ModuleIndexEntry>>{};
+    final bundlePicked = <ModuleBundlePending>[];
+    for (final item in picked) {
+      if (item.file.isEmpty && item.entry != null) {
+        indexedByUrl.putIfAbsent(item.indexUrl, () => []).add(item.entry!);
+      } else {
+        bundlePicked.add(item);
+      }
+    }
+
+    var installed = 0;
+    for (final entry in indexedByUrl.entries) {
+      final result = await installIndexedModules(
+        repository,
+        store,
+        entry.value,
+        indexUrl: entry.key,
+      );
+      installed += result.succeeded;
+    }
+
+    if (bundlePicked.isNotEmpty) {
+      final files = <String>{
+        for (final item in bundlePicked)
+          if (item.file.isNotEmpty) item.file,
+      };
+      installed += await _install(
+        repository,
+        store,
+        files,
+        {
+          for (final item in bundlePicked)
+            if (item.file.isNotEmpty) item.file: item.hosts,
+        },
+        {
+          for (final item in bundlePicked)
+            if (item.file.isNotEmpty) item.file: item.bundle,
+        },
+      );
+    }
+
     DiaryService.add('[Modules] 选择性更新：装 $installed / ${picked.length}');
     return installed;
   }
@@ -688,6 +809,8 @@ class ModuleBundlePending {
     required this.isNew,
     this.hasUpdate = true,
     this.sourceLabel = '个人仓库',
+    this.entry,
+    this.indexUrl = '',
     List<String>? hosts,
   }) : hosts = hosts ?? ModuleBundleSource.own.hosts;
 
@@ -697,7 +820,7 @@ class ModuleBundlePending {
   /// 整包里对应的文件名。
   final String file;
 
-  /// 整包文件名（下载地址的末段）。
+  /// 整包文件名（下载地址的末段）；index 型条目存索引地址。
   final String bundle;
 
   /// 本地已装版本；没装过时为空串。
@@ -715,4 +838,10 @@ class ModuleBundlePending {
 
   /// 下载这个模块要用的镜像地址（以 / 结尾）。
   final List<String> hosts;
+
+  /// 逐模块索引条目；bundle 型条目为 null。
+  final ModuleIndexEntry? entry;
+
+  /// 逐模块索引地址（index 型）。
+  final String indexUrl;
 }

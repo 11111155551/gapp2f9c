@@ -1427,6 +1427,17 @@ class SettingsSection extends StatelessWidget {
             subtitle: tr('版本、平台、日志导出、播放诊断、引擎状态与崩溃记录'),
             onTap: () => open(tr('诊断'), (_) => DiagnosticsView(store: store)),
           ),
+          SwitchTile(
+            title: tr('记录诊断日志'),
+            subtitle: tr('关闭后不再写运行、播放与代理诊断日志，减少存储占用；排查问题时建议打开'),
+            value: store.playbackPreferences.diagnosticLogging,
+            onChanged: (value) => saveSetting(
+              context,
+              () => store.setPlaybackPreferences(
+                store.playbackPreferences.copyWith(diagnosticLogging: value),
+              ),
+            ),
+          ),
         ],
       ),
       SettingsCard(

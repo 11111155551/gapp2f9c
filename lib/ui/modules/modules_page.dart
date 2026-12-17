@@ -1697,6 +1697,11 @@ class _ModulesPageState extends State<ModulesPage>
           missing.containsKey(b.id) ? 0 : 1,
         ),
       );
+    // 按内容细分分组：在线仓库与内置页都按这套类目归并展示。
+    final byCategory = <String, List<ModuleIndexEntry>>{};
+    for (final entry in entries) {
+      byCategory.putIfAbsent(moduleCategoryOf(entry), () => []).add(entry);
+    }
     return _list([
       if (!bundled) ...[
         GroupCard(
@@ -1778,14 +1783,24 @@ class _ModulesPageState extends State<ModulesPage>
       else if (entries.isEmpty && listed.isNotEmpty)
         _Note(tr('这里的模块都需登录，已隐藏；打开上面的开关可查看。'))
       else
-        for (final entry in entries)
-          _IndexCard(
-            entry: entry,
-            records: missing[entry.id],
-            installedVersion: installedVersions[entry.id],
-            onInstall: enabled ? () => _installIndexed(entry) : null,
-            onDownload: enabled ? () => _download(entry) : null,
-          ),
+        for (final category in moduleCategories) ...[
+          if ((byCategory[category] ?? const []).isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+              child: Text(
+                tr('{0}（{1}）', [category, byCategory[category]!.length]),
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+          for (final entry in byCategory[category] ?? const [])
+            _IndexCard(
+              entry: entry,
+              records: missing[entry.id],
+              installedVersion: installedVersions[entry.id],
+              onInstall: enabled ? () => _installIndexed(entry) : null,
+              onDownload: enabled ? () => _download(entry) : null,
+            ),
+        ],
     ]);
   }
 
@@ -2504,6 +2519,43 @@ class _ModuleCard extends StatelessWidget {
   _ => (settingsIconFor(name), settingsIconColor(name)),
 };
 
+/// 在线仓库模块分组顺序（按名称/描述/成人标记细分归类）。
+const List<String> moduleCategories = [
+  '影视点播',
+  'AI 短剧',
+  '日系AV',
+  '欧美综合',
+  '国产成人',
+  '动漫番剧',
+  '综合成人',
+  '其他',
+];
+
+/// 按模块名称、描述与成人标记细分归类，无法归入既有类目的落到「其他」。
+String moduleCategoryOf(ModuleIndexEntry entry) {
+  final text = '${entry.name} ${entry.description}'.toLowerCase();
+  bool has(List<String> kws) => kws.any(text.contains);
+  if (has(['动漫', '番剧', 'hanime', '动画', '漫画'])) return '动漫番剧';
+  if (has(['2048', 'ai', '智能'])) return 'AI 短剧';
+  if (has([
+    '日系', '日本', 'jable', 'missav', 'abjav', '321', '591', '素人',
+    '女优', '无码', 'jav', '免验证日系', '无码日系',
+  ])) return '日系AV';
+  if (has(['欧美', 'onlyfans', '白种', '拉丁', '黑人', '西语'])) {
+    return '欧美综合';
+  }
+  if (has([
+    '国产', '中文', '少妇', '91', '6chua', '肉视频', '熟女', '大妈',
+    '台湾', '香港', '国产成人',
+  ])) return '国产成人';
+  if (has([
+    '短剧', '影视', '影院', '点播', '4k', '花都', '黄果', '红果', '绿果',
+    '芽果', '橙果', '爱果', '果', 'tv', '电影',
+  ])) return '影视点播';
+  if (entry.adult) return '综合成人';
+  return '其他';
+}
+
 ButtonStyle _cardButton(ColorScheme colors, {bool primary = false}) =>
     FilledButton.styleFrom(
       visualDensity: VisualDensity.compact,
@@ -3047,10 +3099,7 @@ class _CompareDialogState extends State<_CompareDialog> {
   @override
   void initState() {
     super.initState();
-    // 差异化安装：默认只勾本地没有的，已安装的一律不勾。
-    for (final entry in widget.added) {
-      _selectedOnline.add(entry.id);
-    }
+    // 默认全部不勾，由用户自己逐条打钩；需要批量时再用「只勾未安装」。
   }
 
   List<ModuleIndexEntry> _online(
@@ -3148,7 +3197,7 @@ class _CompareDialogState extends State<_CompareDialog> {
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
             Text(
-              tr('默认只勾还没安装的模块；冲突和「在线已移除」不会自动处理，勾选后才写盘。'),
+              tr('默认全部不勾，自行勾选要安装/下载的模块；冲突和「在线已移除」不会自动处理，勾选后才写盘。'),
               style: Theme.of(context).textTheme.bodySmall,
             ),
             Text(

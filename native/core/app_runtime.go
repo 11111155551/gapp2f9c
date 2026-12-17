@@ -47,10 +47,23 @@ type Downloader struct {
 	diagnostics        *diagnosticLog
 	disableHLSAdFilter atomic.Bool
 	incognito          atomic.Value
+	// 诊断/代理日志总开关，默认开；关闭后不写 app.log、不记代理内存日志。
+	loggingEnabled atomic.Bool
 }
 
 func (d *Downloader) filterHLSAdsEnabled() bool {
 	return d == nil || !d.disableHLSAdFilter.Load()
+}
+
+func (d *Downloader) loggingOn() bool {
+	return d == nil || d.loggingEnabled.Load()
+}
+
+func (d *Downloader) setLogging(on bool) {
+	if d == nil {
+		return
+	}
+	d.loggingEnabled.Store(on)
 }
 
 func DefaultConfig() Config { return Config{MaxPagesPerSort: 50, PageSize: 30, Retries: 2} }
@@ -112,6 +125,7 @@ type nativeInput struct {
 	URL             string                  `json:"url"`
 	Token           string                  `json:"token"`
 	Incognito       string                  `json:"incognito"`
+	Logging         *bool                   `json:"logging"`
 	ProxyDirect     []string                `json:"proxyDirect"`
 	ProxyProxy      []string                `json:"proxyProxy"`
 	ProxyScene      string                  `json:"proxyScene"`
@@ -308,6 +322,7 @@ func newNativeEngine(directory, cache, downloads string) (*nativeEngine, error) 
 	router := &proxyRouter{}
 	d := &Downloader{cfg: cfg, providerHosts: map[string]string{}, proxyRouter: router,
 		limiter: newRequestLimiter(3, 0), diagnostics: newDiagnosticLog(directory)}
+	d.loggingEnabled.Store(true)
 	router.record = d.recordDiagnostic
 	transport := newCoreTransport(router.proxy, cfg.InsecureTLS)
 	cdn := newCDNTransport(transport, newDNSResolver(transport))
@@ -477,10 +492,16 @@ func nativeDispatch(input nativeInput) (any, error) {
 	if validIncognitoMode(input.Incognito) {
 		engine.syncIncognito(input.Incognito, input.Action == "setIncognito" && input.Clear)
 	}
+	if engine.downloader != nil && input.Logging != nil {
+		engine.downloader.setLogging(*input.Logging)
+	}
 	if input.Action == "setIncognito" {
 		if !validIncognitoMode(input.Incognito) {
 			return nil, errors.New("无痕模式无效")
 		}
+		return true, nil
+	}
+	if input.Action == "setLogging" {
 		return true, nil
 	}
 	duration := 60 * time.Second
@@ -508,6 +529,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 	switch input.Action {
 	case "recordVideoDiagnostic":
 		if engine.downloader == nil || engine.downloader.diagnostics == nil ||
+			!engine.downloader.loggingOn() ||
 			engine.downloader.incognitoMode() == "all" ||
 			(input.Source != "" && engine.downloader.isIncognito(input.Source)) {
 			return true, nil

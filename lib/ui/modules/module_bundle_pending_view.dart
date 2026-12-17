@@ -244,6 +244,7 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
                       TextButton(
                         onPressed: () async {
                           final found = await ModuleBundleUpdate.discover(
+                            widget.repository,
                             force: true,
                           );
                           if (!mounted) return;
