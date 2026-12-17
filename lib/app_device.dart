@@ -28,7 +28,10 @@ class AppDevice {
     if (defaultTargetPlatform != TargetPlatform.android) {
       try {
         final info = await PackageInfo.fromPlatform();
-        return AppDevice(version: info.version);
+        final build = info.buildNumber.trim();
+        return AppDevice(
+          version: build.isEmpty ? info.version : '${info.version}+$build',
+        );
       } catch (_) {
         return fallback;
       }
