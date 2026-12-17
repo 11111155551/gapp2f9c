@@ -2665,12 +2665,73 @@ class PlaybackSession extends ChangeNotifier {
     }
     _diagProxyNode = proxy.selectedName;
     final on = proxy.enabled && proxy.running && proxy.port > 0;
+
+    // 先算两桶流量增量：计数器在会话切换/重置时会清零，出现负值说明
+    // 基线已失效，本次放弃差值速度、只刷新基线，避免日记里出现负速度。
+    final now = DateTime.now();
+    final last = _lastTrafficAt;
+    int? pDownS, dDownS;
+    bool baselineReset = false;
+    if (last != null) {
+      final seconds = now.difference(last).inMilliseconds / 1000;
+      if (seconds > 0.5 &&
+          _lastProxyUp != null &&
+          _lastProxyDown != null &&
+          _lastDirectUp != null &&
+          _lastDirectDown != null) {
+        final pUp = proxy.proxyUp - _lastProxyUp!;
+        final pDn = proxy.proxyDown - _lastProxyDown!;
+        final dUp = proxy.directUp - _lastDirectUp!;
+        final dDn = proxy.directDown - _lastDirectDown!;
+        if (pUp < 0 || pDn < 0 || dUp < 0 || dDn < 0) {
+          baselineReset = true;
+        } else {
+          final pUpS = (pUp / seconds).round();
+          pDownS = (pDn / seconds).round();
+          final dUpS = (dUp / seconds).round();
+          dDownS = (dDn / seconds).round();
+          _diagTrafficLine =
+              '代理↑${_fmtSpeed(pUpS)}↓${_fmtSpeed(pDownS)} '
+              '直连↑${_fmtSpeed(dUpS)}↓${_fmtSpeed(dDownS)}';
+        }
+      }
+    }
+
     if (!proxy.enabled) {
       _diagRouteLabel = '直连(代理关闭)';
     } else if (!on) {
       _diagRouteLabel = '直连(代理未监听)';
-    } else if (proxy.lastRouteVia == 'direct') {
-      // 内核最近一条连接最终走了本地直连，按实标注，不再一刀切写代理。
+    } else {
+      // 标签优先按当前播放窗口两桶下行增量占比判定（哪桶在喂这块片子），
+      // 避免全局最近一条连接把直连的片子误标成代理；增量太小或两桶接近时，
+      // 再退回内核最近分流结论与模式口径。
+      final pDn = pDownS ?? 0;
+      final dDn = dDownS ?? 0;
+      if (pDn + dDn < 64) {
+        _labelFromLastRouteOrMode(proxy);
+      } else if (pDn > dDn * 2) {
+        _diagRouteLabel = '代理(节点)';
+        if (proxy.lastRouteNode.isNotEmpty) {
+          _diagProxyNode = proxy.lastRouteNode;
+        }
+      } else if (dDn > pDn * 2) {
+        _diagRouteLabel = '直连(本地直连)';
+      } else {
+        _labelFromLastRouteOrMode(proxy);
+      }
+    }
+
+    _lastProxyUp = proxy.proxyUp;
+    _lastProxyDown = proxy.proxyDown;
+    _lastDirectUp = proxy.directUp;
+    _lastDirectDown = proxy.directDown;
+    _lastTrafficAt = now;
+    if (baselineReset) _diagTrafficLine = '';
+  }
+
+  /// 增量不足以判定主桶时，按内核最近分流结论，再退回连接模式口径。
+  void _labelFromLastRouteOrMode(ProxyAgentState proxy) {
+    if (proxy.lastRouteVia == 'direct') {
       _diagRouteLabel = '直连(本地直连)';
     } else if (proxy.lastRouteVia == 'proxy') {
       _diagRouteLabel = '代理(节点)';
@@ -2687,29 +2748,6 @@ class PlaybackSession extends ChangeNotifier {
           _diagRouteLabel = '代理(规则分流)';
       }
     }
-    final now = DateTime.now();
-    final last = _lastTrafficAt;
-    if (last != null) {
-      final seconds = now.difference(last).inMilliseconds / 1000;
-      if (seconds > 0.5 &&
-          _lastProxyUp != null &&
-          _lastProxyDown != null &&
-          _lastDirectUp != null &&
-          _lastDirectDown != null) {
-        final pUpS = ((proxy.proxyUp - _lastProxyUp!) / seconds).round();
-        final pDownS = ((proxy.proxyDown - _lastProxyDown!) / seconds).round();
-        final dUpS = ((proxy.directUp - _lastDirectUp!) / seconds).round();
-        final dDownS = ((proxy.directDown - _lastDirectDown!) / seconds).round();
-        _diagTrafficLine =
-            '代理↑${_fmtSpeed(pUpS)}↓${_fmtSpeed(pDownS)} '
-            '直连↑${_fmtSpeed(dUpS)}↓${_fmtSpeed(dDownS)}';
-      }
-    }
-    _lastProxyUp = proxy.proxyUp;
-    _lastProxyDown = proxy.proxyDown;
-    _lastDirectUp = proxy.directUp;
-    _lastDirectDown = proxy.directDown;
-    _lastTrafficAt = now;
   }
 
   /// 首个画面帧：记起播耗时并落一条起播诊断。
