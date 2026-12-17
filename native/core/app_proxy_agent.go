@@ -565,6 +565,10 @@ func (agent *proxyAgent) xrayEndpointFor(node proxyNode) (*xrayEndpoint, error) 
 	}
 	// 先把节点域名解析成 IP（系统 DNS + DoH 兜底），再落 xray 配置。
 	resolved := resolveNodeServerForXray(node)
+	agent.diagRaw("info", "proxy.dial", resolved.Server,
+		fmt.Sprintf("xray 出站参数：sec=%s net=%s flow=%s fp=%s sni=%s pbk=%s sid=%s",
+			resolved.Security, resolved.Network, resolved.Flow, resolved.Fingerprint,
+			resolved.SNI, Truncate(resolved.PublicKey, 10), resolved.ShortID))
 	ep, err := newXrayEndpoint(resolved, agent.xrayDiagnosticSink)
 	if err != nil {
 		agent.diagRaw("error", "proxy.dial", node.Server, "xray 实例构造失败："+nodeBrief(node)+"｜"+Truncate(err.Error(), 200))
@@ -675,7 +679,15 @@ func (agent *proxyAgent) dialThroughNode(ctx context.Context, node proxyNode, ta
 		if err != nil {
 			return nil, err
 		}
-		return ep.dial(ctx, target)
+		conn, dErr := ep.dial(ctx, target)
+		if dErr != nil {
+			agent.diagRaw("warning", "proxy.dial", node.Server, "xray 拨号失败："+Truncate(dErr.Error(), 200))
+			return nil, dErr
+		}
+		agent.diagRaw("info", "proxy.dial", node.Server,
+			fmt.Sprintf("xray 拨号返回 conn 非空：local=%v remote=%v",
+				conn.LocalAddr(), conn.RemoteAddr()))
+		return conn, nil
 	default:
 		return dialProxyNode(ctx, node, target)
 	}

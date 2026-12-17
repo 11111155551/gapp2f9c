@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"strconv"
 	"sync"
@@ -121,7 +122,31 @@ func (e *xrayEndpoint) dial(_ context.Context, target string) (net.Conn, error) 
 		return nil, err
 	}
 	dest := xnet.TCPDestination(xnet.ParseAddress(host), port)
-	return xcore.Dial(e.ctx, e.instance, dest)
+	conn, err := xcore.Dial(e.ctx, e.instance, dest)
+	if err != nil {
+		return nil, err
+	}
+	return &xrayWatchConn{Conn: conn, sink: e.sink, target: target}, nil
+}
+
+// xrayWatchConn 记录首包读取情况：xcore.Dial 半异步，握手在后台，拨号返回
+// 不代表隧道已通；真机上常是首包 Read 0 字节 / EOF，这里把首包字节与错误落
+// 诊断日志，区分「拨号层失败」和「握手后转发层失败」。
+type xrayWatchConn struct {
+	net.Conn
+	sink      func(string)
+	target    string
+	firstOnce sync.Once
+}
+
+func (c *xrayWatchConn) Read(buffer []byte) (int, error) {
+	n, err := c.Conn.Read(buffer)
+	c.firstOnce.Do(func() {
+		if c.sink != nil {
+			c.sink(fmt.Sprintf("xray 首包 Read %d 字节（目标 %s），err=%v", n, c.target, err))
+		}
+	})
+	return n, err
 }
 
 // resolveNodeServerForXray 把节点服务器域名先解析成 IP 填进节点副本。
@@ -244,7 +269,9 @@ func buildXrayConfig(node proxyNode) ([]byte, error) {
 	}
 
 	cfg := map[string]any{
-		"log": map[string]any{"loglevel": "warning"},
+		// 诊断阶段用 info：Reality/VLESS 握手失败在内核里常记为 Info，
+		// warning 级别会把这些真实原因滤掉，真机上只剩首包 EOF。
+		"log": map[string]any{"loglevel": "info"},
 		"outbounds": []map[string]any{{
 			"protocol":      protocol,
 			"settings":      settings,
