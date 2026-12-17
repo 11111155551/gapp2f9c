@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	moduleInstanceLimit = 4
+	moduleInstanceLimit = 3
 	moduleCallTimeout   = 60 * time.Second
 	moduleQuickTimeout  = 5 * time.Second
 	moduleRedirectLimit = 512
@@ -562,7 +562,7 @@ func (p *jsProvider) hostObject(instance *jsInstance) *goja.Object {
 				return instance.vm.ToValue(resolved)
 			}
 			var wait sync.WaitGroup
-			limit := make(chan struct{}, 8)
+			limit := make(chan struct{}, 4)
 			for index := range list {
 				select {
 				case limit <- struct{}{}:

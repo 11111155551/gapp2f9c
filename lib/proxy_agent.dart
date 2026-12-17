@@ -87,6 +87,9 @@ class ProxyAgentState {
     this.proxyDown = 0,
     this.directUp = 0,
     this.directDown = 0,
+    this.lastRouteVia = '',
+    this.lastRouteHost = '',
+    this.lastRouteNode = '',
   });
 
   const ProxyAgentState.empty()
@@ -110,7 +113,10 @@ class ProxyAgentState {
       proxyUp = 0,
       proxyDown = 0,
       directUp = 0,
-      directDown = 0;
+      directDown = 0,
+      lastRouteVia = '',
+      lastRouteHost = '',
+      lastRouteNode = '';
 
   final bool running;
   final bool enabled;
@@ -139,6 +145,11 @@ class ProxyAgentState {
   /// 累计直连流量（没走节点的部分，用的是手机自己的网络）。
   final int directUp;
   final int directDown;
+
+  /// 最近一条连接的最终分流结论：direct / proxy，对应内核 dial 的实际去向。
+  final String lastRouteVia;
+  final String lastRouteHost;
+  final String lastRouteNode;
 
   int get proxyTotal => proxyUp + proxyDown;
   int get directTotal => directUp + directDown;
@@ -178,6 +189,9 @@ class ProxyAgentState {
         proxyDown: (json['proxyDown'] as num?)?.toInt() ?? 0,
         directUp: (json['directUp'] as num?)?.toInt() ?? 0,
         directDown: (json['directDown'] as num?)?.toInt() ?? 0,
+        lastRouteVia: (json['lastRoute']?['via'] as String?) ?? '',
+        lastRouteHost: (json['lastRoute']?['host'] as String?) ?? '',
+        lastRouteNode: (json['lastRoute']?['node'] as String?) ?? '',
         error: json['error'] as String? ?? '',
         logs: [
           for (final item in (json['logs'] as List? ?? const []))

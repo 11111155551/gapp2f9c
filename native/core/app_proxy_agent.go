@@ -177,6 +177,15 @@ type proxyAgentNode struct {
 	TrafficAll  int64  `json:"trafficTotal"`
 }
 
+// proxyLastRoute 记录最近一条连接最终走了本地直连还是节点隧道，
+// 供前端把诊断标签标准（避免规则分流模式下一刀切写「代理」）。
+type proxyLastRoute struct {
+	Via  string `json:"via"` // direct | proxy
+	Host string `json:"host"`
+	Node string `json:"node"`
+	At   int64  `json:"at"`
+}
+
 type proxyAgentStatus struct {
 	Running          bool             `json:"running"`
 	Enabled          bool             `json:"enabled"`
@@ -198,6 +207,7 @@ type proxyAgentStatus struct {
 	ProxyDown        int64            `json:"proxyDown"`
 	DirectUp         int64            `json:"directUp"`
 	DirectDown       int64            `json:"directDown"`
+	LastRoute        *proxyLastRoute  `json:"lastRoute,omitempty"`
 	Error            string           `json:"error,omitempty"`
 	Logs             []string         `json:"logs,omitempty"`
 }
@@ -255,6 +265,8 @@ type proxyAgent struct {
 	// webListener/webPort 是给内嵌浏览器用的 HTTP CONNECT 代理。
 	webListener net.Listener
 	webPort     int
+	// lastRoute 最近一条连接的最终分流结论：本地直连还是节点隧道。
+	lastRoute proxyLastRoute
 	// xrayByID 按节点缓存的 xray 内核实例：vless/trojan/ss 走成熟内核，
 	// 同一节点复用实例，不每条连接重建。
 	xrayByID map[string]*xrayEndpoint
@@ -391,6 +403,13 @@ func (agent *proxyAgent) note(message string) {
 	if len(agent.logs) > 500 {
 		agent.logs = agent.logs[len(agent.logs)-500:]
 	}
+}
+
+// recordRoute 记一条最终分流结论：via=direct 本地直连，via=proxy 走节点隧道。
+func (agent *proxyAgent) recordRoute(via, host, node string) {
+	agent.mu.Lock()
+	agent.lastRoute = proxyLastRoute{Via: via, Host: host, Node: node, At: time.Now().Unix()}
+	agent.mu.Unlock()
 }
 
 // diagRaw 只把事件写进原生诊断日志（app.log），不碰 agent.mu，可在持锁
@@ -787,6 +806,7 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 			conn, directErr := proxyDialNetwork(quickCtx, "tcp4", target)
 			quickCancel()
 			if directErr == nil {
+				agent.recordRoute("direct", host, "")
 				return &proxyTrafficConn{Conn: conn, counter: agent.trafficCounter(proxyDirectTrafficKey)}, nil
 			}
 		}
@@ -853,6 +873,7 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 			}(pending - 1)
 			agent.noteDialResult(result.node.ID, true)
 			agent.note("代理隧道已建立 → " + host + "（" + nodeBrief(result.node) + "）")
+			agent.recordRoute("proxy", host, nodeBrief(result.node))
 			// 竞速里「另一个节点先通了」不构成换节点的理由：每个请求都这么
 			// 判一次，选中节点就会来回漂，连接散到不同出口 IP 上，播放和
 			// 下载都更容易被机场限速。只有选中节点确实连续拨不通才换。
@@ -915,6 +936,7 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 		// 不至于开了代理整个 App 都转圈。
 		dialer := &net.Dialer{Timeout: 6 * time.Second, KeepAlive: 30 * time.Second}
 		if conn, directErr := dialer.Dial("tcp", target); directErr == nil {
+			agent.recordRoute("direct", host, "")
 			return &proxyTrafficConn{
 				Conn:    conn,
 				counter: agent.trafficCounter(proxyDirectTrafficKey),
@@ -978,6 +1000,7 @@ func (agent *proxyAgent) dialDirect(target string) (net.Conn, error) {
 		host = parsed
 	}
 	agent.note("直连 → " + host)
+	agent.recordRoute("direct", host, "")
 	return &proxyTrafficConn{Conn: conn, counter: agent.trafficCounter(proxyDirectTrafficKey)}, nil
 }
 
@@ -1354,6 +1377,10 @@ func (agent *proxyAgent) statusLocked() proxyAgentStatus {
 		status.Nodes = append(status.Nodes, view)
 	}
 	status.DirectUp, status.DirectDown = agent.trafficOfLocked(proxyDirectTrafficKey)
+	if agent.lastRoute.Via != "" {
+		route := agent.lastRoute
+		status.LastRoute = &route
+	}
 	if status.Nodes == nil {
 		status.Nodes = []proxyAgentNode{}
 	}

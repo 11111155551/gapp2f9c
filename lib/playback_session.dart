@@ -2669,6 +2669,14 @@ class PlaybackSession extends ChangeNotifier {
       _diagRouteLabel = '直连(代理关闭)';
     } else if (!on) {
       _diagRouteLabel = '直连(代理未监听)';
+    } else if (proxy.lastRouteVia == 'direct') {
+      // 内核最近一条连接最终走了本地直连，按实标注，不再一刀切写代理。
+      _diagRouteLabel = '直连(本地直连)';
+    } else if (proxy.lastRouteVia == 'proxy') {
+      _diagRouteLabel = '代理(节点)';
+      if (proxy.lastRouteNode.isNotEmpty) {
+        _diagProxyNode = proxy.lastRouteNode;
+      }
     } else {
       switch (proxy.mode) {
         case 'direct':
