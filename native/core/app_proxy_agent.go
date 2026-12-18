@@ -100,7 +100,7 @@ const (
 	proxyAgentDefaultPort = 31600
 	proxyAgentMaxNodes    = 2000
 	proxyAgentMaxBody     = 8 << 20
-	proxyAgentSpeedLimit  = 3
+	proxyAgentSpeedLimit  = 5
 )
 
 type proxyAgentSettings struct {
