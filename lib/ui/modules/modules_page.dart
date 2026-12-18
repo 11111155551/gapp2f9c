@@ -28,6 +28,7 @@ import '../shell/app_shell.dart';
 import 'module_export.dart';
 import 'module_bundle.dart';
 import 'module_bundle_pending_view.dart';
+import 'category_filter_bar.dart';
 import 'module_hotload.dart';
 import 'module_install.dart';
 import 'module_probe.dart';
@@ -93,6 +94,9 @@ class _ModulesPageState extends State<ModulesPage>
   ModuleDirectories? _directories;
   bool _scanningArchives = false;
   final _archiveSelected = <String>{};
+
+  /// 顶部分类横条当前选中；null 表示全部。
+  String? _categoryFilter;
 
   /// 批量模式：已安装页多选卸载。
   bool _batchInstalled = false;
@@ -1710,7 +1714,15 @@ class _ModulesPageState extends State<ModulesPage>
         () => [],
       ).add(entry);
     }
+    final categoryCounts = <String, int>{
+      for (final e in byCategory.entries) e.key: e.value.length,
+    };
     return _list([
+      CategoryFilterBar(
+        selected: _categoryFilter,
+        counts: categoryCounts,
+        onSelect: (category) => setState(() => _categoryFilter = category),
+      ),
       if (!bundled) ...[
         GroupCard(
           children: [
@@ -1792,6 +1804,7 @@ class _ModulesPageState extends State<ModulesPage>
         _Note(tr('这里的模块都需登录，已隐藏；打开上面的开关可查看。'))
       else
         for (final category in moduleCategories) ...[
+          if (_categoryFilter != null && category != _categoryFilter) continue;
           if ((byCategory[category] ?? const []).isNotEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),

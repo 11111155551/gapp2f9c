@@ -5,6 +5,7 @@ import '../../core_bridge.dart';
 import '../../local_store.dart';
 import '../../module_bundle_update.dart';
 import '../../module_category.dart';
+import 'category_filter_bar.dart';
 
 /// 模块更新页：分「可更新」「新增」「已是最新」三栏。
 /// 可更新和新增默认全勾；已是最新那一栏也能勾，勾上就是强制重装
@@ -49,6 +50,9 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
   List<String> _extraTexts = const [];
   bool _auto = true;
   final _picked = <String>{};
+
+  /// 顶部分类横条当前选中；null 表示全部。
+  String? _categoryFilter;
 
   /// 本地有旧版、云端更新。
   List<ModuleBundlePending> get _upgradable => [
@@ -482,16 +486,31 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
     required bool badge,
     bool forceHint = false,
   }) {
+    final counts = <String, int>{};
+    for (final item in items) {
+      counts[item.category] = (counts[item.category] ?? 0) + 1;
+    }
+    final filtered = _categoryFilter == null
+        ? items
+        : [
+            for (final item in items)
+              if (item.category == _categoryFilter) item,
+          ];
     final selected = [
-      for (final item in items)
+      for (final item in filtered)
         if (_picked.contains(item.id)) item.id,
     ];
-    final allPicked = items.isNotEmpty && selected.length == items.length;
+    final allPicked = filtered.isNotEmpty && selected.length == filtered.length;
     if (items.isEmpty) {
       return Center(child: Text(emptyText));
     }
     return Column(
       children: [
+        CategoryFilterBar(
+          selected: _categoryFilter,
+          counts: counts,
+          onSelect: (category) => setState(() => _categoryFilter = category),
+        ),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
           child: Row(
@@ -500,11 +519,11 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
                 child: Text(
                   forceHint
                       ? tr('共 {0} 条，已选 {1} 条 · 勾上就是强制重装', [
-                          '${items.length}',
+                          '${filtered.length}',
                           '${selected.length}',
                         ])
                       : tr('共 {0} 条，已选 {1} 条', [
-                          '${items.length}',
+                          '${filtered.length}',
                           '${selected.length}',
                         ]),
                   style: theme.textTheme.bodyMedium,
@@ -515,9 +534,9 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
                     ? null
                     : () => setState(() {
                         if (allPicked) {
-                          _picked.removeAll(items.map((item) => item.id));
+                          _picked.removeAll(filtered.map((item) => item.id));
                         } else {
-                          _picked.addAll(items.map((item) => item.id));
+                          _picked.addAll(filtered.map((item) => item.id));
                         }
                       }),
                 child: Text(allPicked ? tr('全不选') : tr('全选')),
@@ -527,7 +546,7 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
         ),
         const Divider(height: 1),
         Expanded(
-          child: ListView(children: _groupedTiles(theme, items, badge)),
+          child: ListView(children: _groupedTiles(theme, filtered, badge)),
         ),
       ],
     );
