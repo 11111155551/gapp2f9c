@@ -186,13 +186,52 @@ class _ChoicePanel<T> extends StatefulWidget {
 
 class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
   String? _group;
+  final _controller = ScrollController();
+  bool _didScroll = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  double get _spacing =>
+      widget.form == FormFactor.television ? V3.chipGapTv : V3.chipGap;
+
+  double get _itemExtent => switch ((widget.form, widget.twoLine)) {
+    (FormFactor.phone, false) => 36,
+    (FormFactor.phone, true) => 50,
+    (FormFactor.pad || FormFactor.window, false) => 34,
+    (FormFactor.pad || FormFactor.window, true) => 48,
+    (FormFactor.television, false) => 42,
+    (FormFactor.television, true) => 56,
+  };
+
+  List<ChoiceOption<T>> get _visibleOptions => _group == null
+      ? widget.options
+      : [for (final option in widget.options) if (option.group == _group) option];
+
+  /// 打开面板（或切换分组）后把列表滚到当前选中项，让它居中可见，
+  /// 不用手动翻到末尾去找。
+  void _scrollToSelected() {
+    if (!_controller.hasClients) return;
+    final index = _visibleOptions.indexWhere(
+      (option) => option.value == widget.selected,
+    );
+    if (index < 0) return;
+    final row = index ~/ widget.columns;
+    final step = _itemExtent + _spacing;
+    final viewport = _controller.position.viewportDimension;
+    final target = row * step + _itemExtent / 2 - viewport / 2;
+    final max = _controller.position.maxScrollExtent;
+    _controller.jumpTo(target.clamp(0.0, max));
+  }
 
   @override
   Widget build(BuildContext context) {
     final form = widget.form;
     final title = widget.title;
     final selected = widget.selected;
-    final twoLine = widget.twoLine;
     final columns = widget.columns;
     final action = widget.action;
     final groups = <String>{
@@ -200,16 +239,11 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
       for (final option in widget.options)
         if (option.group != null) option.group!,
     }.toList();
-    final options = _group == null
-        ? widget.options
-        : [
-            for (final option in widget.options)
-              if (option.group == _group) option,
-          ];
+    final options = _visibleOptions;
     final text = Theme.of(context).textTheme;
     final colors = Theme.of(context).colorScheme;
     final television = form == FormFactor.television;
-    final spacing = television ? V3.chipGapTv : V3.chipGap;
+    final spacing = _spacing;
     final header = Row(
       children: [
         Expanded(
@@ -239,6 +273,10 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
           ),
       ],
     );
+    if (!_didScroll) {
+      _didScroll = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToSelected());
+    }
     return Padding(
       padding: switch (form) {
         FormFactor.phone => const EdgeInsets.fromLTRB(16, 0, 4, 20),
@@ -266,7 +304,10 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
                           ? PillStyle.primary
                           : PillStyle.secondary,
                       dense: true,
-                      onPressed: () => setState(() => _group = group),
+                      onPressed: () => setState(() {
+                        _group = group;
+                        _didScroll = false;
+                      }),
                     ),
                   ),
               ],
@@ -279,6 +320,7 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
                 right: form == FormFactor.phone ? 12 : 0,
               ),
               child: GridView.builder(
+                controller: _controller,
                 shrinkWrap: true,
                 padding: EdgeInsets.all(television ? 12 : 6),
                 itemCount: options.length,
@@ -286,14 +328,7 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
                   crossAxisCount: columns,
                   mainAxisSpacing: spacing,
                   crossAxisSpacing: spacing,
-                  mainAxisExtent: switch ((form, twoLine)) {
-                    (FormFactor.phone, false) => 36,
-                    (FormFactor.phone, true) => 50,
-                    (FormFactor.pad || FormFactor.window, false) => 34,
-                    (FormFactor.pad || FormFactor.window, true) => 48,
-                    (FormFactor.television, false) => 42,
-                    (FormFactor.television, true) => 56,
-                  },
+                  mainAxisExtent: _itemExtent,
                 ),
                 itemBuilder: (context, index) => _ChoiceCell<T>(
                   option: options[index],
