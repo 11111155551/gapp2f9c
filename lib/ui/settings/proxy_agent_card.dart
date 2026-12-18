@@ -106,6 +106,17 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
     }
   }
 
+  Future<void> _refreshSubscription() async {
+    if (_state.subscriptionUrl.isEmpty) return;
+    await _run(
+      (repository) => repository.proxyAgentRefresh(),
+      label: tr('正在更新订阅…'),
+    );
+    if (mounted && _state.nodes.isNotEmpty) {
+      setState(() => _expanded = true);
+    }
+  }
+
   Future<void> _toggle(bool enabled) async {
     await _run(
       (repository) => repository.proxyAgentEnable(enabled),
@@ -280,8 +291,16 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
   }
 
   Future<void> _select(ProxyAgentNode node) async {
-    if (node.selected) return;
-    await _run((repository) => repository.proxyAgentSelect(node.id));
+    if (node.selected || !node.supported) return;
+    // 切主用节点不抢占测速的忙碌态：测速是后台探测，切换节点是独立操作，
+    // 测速进行中也允许选，避免整列表被 busy 锁住点不动。
+    try {
+      final state = await _repository.proxyAgentSelect(node.id);
+      syncAppProxy(state);
+      if (mounted) setState(() => _state = state);
+    } catch (failure) {
+      if (mounted) setState(() => _error = '$failure');
+    }
   }
 
   String get _statusText {
@@ -319,9 +338,30 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
           subtitle: _state.summary.isEmpty
               ? tr('支持小火箭 / Clash 分享链接订阅，仅存本机')
               : '${_state.summary} · ${tr('更新于')} ${_formatTime(_state.updatedAt)}',
-          value: _state.subscriptionUrl.isEmpty ? tr('未设置') : tr('已导入'),
           enabled: widget.editable && !_busy,
           onTap: widget.editable && !_busy ? _editSubscription : null,
+          trailing: widget.editable
+              ? Row(
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: 4,
+                  children: [
+                    Text(
+                      _state.subscriptionUrl.isEmpty ? tr('未设置') : tr('已导入'),
+                      style: TextStyle(
+                          fontSize: 14,
+                          color: theme.colorScheme.onSurfaceVariant),
+                    ),
+                    IconButton(
+                      tooltip: tr('更新订阅'),
+                      onPressed: !_busy && _state.subscriptionUrl.isNotEmpty
+                          ? _refreshSubscription
+                          : null,
+                      icon: const Icon(Icons.refresh_rounded, size: 20),
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ],
+                )
+              : null,
         ),
         ValueTile<String>(
           title: tr('连接模式'),
@@ -526,7 +566,7 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
     final colors = theme.colorScheme;
     final selected = node.id == _state.selectedId;
     return InkWell(
-      onTap: node.supported && widget.editable && !_busy
+      onTap: node.supported && widget.editable
           ? () => _select(node)
           : null,
       child: Padding(

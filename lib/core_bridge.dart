@@ -218,6 +218,8 @@ abstract class AppRepository {
       const ProxyAgentState.empty();
   Future<ProxyAgentState> proxyAgentImport(String url) async =>
       throw AppFailure(tr('当前环境不支持 App 内代理'));
+  Future<ProxyAgentState> proxyAgentRefresh() async =>
+      throw AppFailure(tr('当前环境不支持 App 内代理'));
   Future<ProxyAgentState> proxyAgentSelect(String id) async =>
       throw AppFailure(tr('当前环境不支持 App 内代理'));
   Future<ProxyAgentState> proxyAgentEnable(bool enabled) async =>
@@ -514,6 +516,10 @@ class NativeRepository extends AppRepository {
   @override
   Future<ProxyAgentState> proxyAgentImport(String url) =>
       _proxyAgent({'command': 'import', 'url': url});
+
+  @override
+  Future<ProxyAgentState> proxyAgentRefresh() =>
+      _proxyAgent({'command': 'refresh'});
 
   @override
   Future<ProxyAgentState> proxyAgentSelect(String id) =>
