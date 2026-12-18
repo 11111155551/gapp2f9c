@@ -223,6 +223,7 @@ func buildXrayConfig(node proxyNode) ([]byte, error) {
 			wsSettings["path"] = node.Path
 		}
 		if node.Host != "" {
+			wsSettings["host"] = node.Host
 			wsSettings["headers"] = map[string]any{"Host": node.Host}
 		}
 		stream["wsSettings"] = wsSettings
