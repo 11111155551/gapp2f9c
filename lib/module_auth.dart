@@ -192,6 +192,18 @@ class ModuleAuthStore {
 
   String cookieFor(String host) => _cookies[host] ?? '';
 
+  /// Cookie 串里是否拿到了 Cloudflare 的过关凭证 cf_clearance。
+  /// 只回收了普通会话 Cookie 不算过了人机验证，不能据此标「已验证」，
+  /// 否则界面显示已验证、播放页照样被挡，就是假阳性。
+  static bool hasCfClearance(String cookie) {
+    if (cookie.trim().isEmpty) return false;
+    for (final part in cookie.split(';')) {
+      final name = part.trim().split('=').first.trim().toLowerCase();
+      if (name == 'cf_clearance') return true;
+    }
+    return false;
+  }
+
   Future<void> mark(String source, ModuleAuthKind kind, {DateTime? at}) async {
     final stamp = at ?? DateTime.now();
     final current = recordOf(source);

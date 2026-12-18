@@ -1,9 +1,9 @@
 import Flutter
 import UIKit
 import WebKit
+import Network
 import DuanjuCore
 import CFNetwork
-import ObjectiveC
 import AVFoundation
 import MediaPlayer
 
@@ -322,94 +322,54 @@ func currentSystemProxyInfo() -> [String: Any] {
 }
 
 func applyWebViewProxy(_ address: String) -> [String: Any] {
-  var report: [String: Any] = ["address": address, "applied": false]
+  var report: [String: Any] = [
+    "address": address,
+    "applied": false,
+    "os": UIDevice.current.systemVersion,
+  ]
   let store = WKWebsiteDataStore.default()
-  let setter = NSSelectorFromString("setProxyConfigurations:")
-  let hasSetter = store.responds(to: setter)
-  report["hasSetter"] = hasSetter
-  guard hasSetter else { return report }
-  if address.isEmpty {
-    _ = store.perform(setter, with: [Any]())
+  if #available(iOS 17.0, *) {
+    if address.isEmpty {
+      store.proxyConfigurations = []
+      report["applied"] = true
+      report["api"] = "public"
+      return report
+    }
+    let parts = address.split(separator: ":")
+    let host = parts.isEmpty ? "127.0.0.1" : String(parts[0])
+    let port = parts.count > 1 ? (Int(parts[1]) ?? 31600) : 31600
+    report["endpoint"] = "\(host):\(port)"
+    guard let configuration = makeConnectProxyConfiguration(host: host, port: port, report: &report) else {
+      return report
+    }
+    store.proxyConfigurations = [configuration]
     report["applied"] = true
+    report["api"] = "public"
     return report
   }
-  let parts = address.split(separator: ":")
-  let host = parts.isEmpty ? "127.0.0.1" : String(parts[0])
-  let port = parts.count > 1 ? (Int(parts[1]) ?? 31600) : 31600
-  report["endpoint"] = "\(host):\(port)"
-  guard let configuration = makeConnectProxyConfiguration(host: host, port: port, report: &report) else {
-    return report
-  }
-  _ = store.perform(setter, with: [configuration])
-  report["applied"] = true
+  // iOS 16 及以下没有 WebKit 代理 API，内嵌浏览器只能走系统网络。
+  report["api"] = "unsupported"
   return report
 }
 
-func makeConnectProxyConfiguration(host: String, port: Int, report: inout [String: Any]) -> AnyObject? {
-  let endpointNames = [
-    "WKProxyConfigurationEndpoint",
-    "WKProxyConfigurationEndPoint",
-    "WKProxyEndpoint",
-    "WKProxyConfigurationEndpointConfig",
-  ]
-  var endpoint: AnyObject?
-  var endpointClass = ""
-  for name in endpointNames {
-    if endpoint != nil { break }
-    guard let cls = NSClassFromString(name) else { continue }
-    if let value = callHostPort(cls, "endpointWithHost:port:", host, port) {
-      endpoint = value
-      endpointClass = name
-    } else if let value = callHostPortTLS(cls, "endpointWithHost:port:tls:", host, port, true) {
-      endpoint = value
-      endpointClass = name + "(tls)"
-    }
+@available(iOS 17.0, *)
+func makeConnectProxyConfiguration(
+  host: String,
+  port: Int,
+  report: inout [String: Any]
+) -> ProxyConfiguration? {
+  let rawPort = UInt16(clamping: port)
+  guard rawPort > 0 else {
+    report["configClass"] = "port-invalid"
+    return nil
   }
-  report["endpointClass"] = endpointClass
-  guard endpoint != nil else { return nil }
-  for name in ["WKProxyConfiguration", "ProxyConfiguration", "WKProxyConfig"] {
-    guard let cls = NSClassFromString(name) else { continue }
-    if let value = callOneObject(cls, "proxyConfigurationWithHTTPCONNECTProxy:", endpoint!) {
-      report["configClass"] = name
-      return value
-    }
-    if let value = callObjectTLS(cls, "proxyConfigurationWithHTTPCONNECTProxy:tls:", endpoint!, true) {
-      report["configClass"] = name + "(tls)"
-      return value
-    }
-  }
-  return nil
+  let endpoint = NWEndpoint.hostPort(
+    host: NWEndpoint.Host(host),
+    port: NWEndpoint.Port(rawPort),
+  )
+  let config = ProxyConfiguration(httpCONNECTProxy: endpoint)
+  report["endpointClass"] = "NWEndpoint"
+  report["configClass"] = "ProxyConfiguration"
+  return config
 }
 
-typealias HostPortFn = @convention(c) (AnyClass, Selector, NSString, Int) -> AnyObject?
-typealias HostPortTLSFn = @convention(c) (AnyClass, Selector, NSString, Int, Bool) -> AnyObject?
-typealias OneObjectFn = @convention(c) (AnyClass, Selector, AnyObject) -> AnyObject?
-typealias ObjectTLSFn = @convention(c) (AnyClass, Selector, AnyObject, Bool) -> AnyObject?
-
-func callHostPort(_ cls: AnyClass, _ name: String, _ host: String, _ port: Int) -> AnyObject? {
-  let selector = NSSelectorFromString(name)
-  guard let method = class_getClassMethod(cls, selector) else { return nil }
-  let call = unsafeBitCast(method_getImplementation(method), to: HostPortFn.self)
-  return call(cls, selector, host as NSString, port)
-}
-
-func callHostPortTLS(_ cls: AnyClass, _ name: String, _ host: String, _ port: Int, _ tls: Bool) -> AnyObject? {
-  let selector = NSSelectorFromString(name)
-  guard let method = class_getClassMethod(cls, selector) else { return nil }
-  let call = unsafeBitCast(method_getImplementation(method), to: HostPortTLSFn.self)
-  return call(cls, selector, host as NSString, port, tls)
-}
-
-func callOneObject(_ cls: AnyClass, _ name: String, _ argument: AnyObject) -> AnyObject? {
-  let selector = NSSelectorFromString(name)
-  guard let method = class_getClassMethod(cls, selector) else { return nil }
-  let call = unsafeBitCast(method_getImplementation(method), to: OneObjectFn.self)
-  return call(cls, selector, argument)
-}
-
-func callObjectTLS(_ cls: AnyClass, _ name: String, _ argument: AnyObject, _ tls: Bool) -> AnyObject? {
-  let selector = NSSelectorFromString(name)
-  guard let method = class_getClassMethod(cls, selector) else { return nil }
-  let call = unsafeBitCast(method_getImplementation(method), to: ObjectTLSFn.self)
-  return call(cls, selector, argument, tls)
-}

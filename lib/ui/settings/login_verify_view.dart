@@ -196,9 +196,11 @@ class _LoginVerifyViewState extends State<LoginVerifyView> {
       final normalized = ModuleAuthStore.normalizeHost(host);
       if (normalized.isEmpty) continue;
       final cookie = store.cookieFor(normalized);
-      if (cookie.isNotEmpty) return true;
+      // 必须真的拿到 cf_clearance 才算过了人机验证；只剩普通会话 Cookie
+      // 或只有一条验证时间戳时，不能显示「已验证」，避免假阳性。
+      if (ModuleAuthStore.hasCfClearance(cookie)) return true;
     }
-    return store.latest(module.id, ModuleAuthKind.verify) != null;
+    return false;
   }
 
   String _statusText(SourceModule module, ModuleAuthKind kind) {
@@ -284,28 +286,36 @@ class _LoginVerifyViewState extends State<LoginVerifyView> {
         await store.mark(module.id, ModuleAuthKind.login);
         if (mounted) setState(() => _auth[module.id] = account);
       } else {
-        // 验证 Cookie 存本机并按域名交给内核，模块请求时自动带上。
-        // 父域也存一份：内核按 www.x.com → x.com 逐级回退查找。
-        final host = result.host.isNotEmpty
-            ? result.host
-            : ModuleAuthStore.normalizeHost(
-                module.hosts.isEmpty ? '' : module.hosts.first,
-              );
-        if (host.isNotEmpty) {
-          final bare = host.startsWith('www.') ? host.substring(4) : host;
-          await store.saveCookies({
-            host: result.cookie,
-            bare: result.cookie,
-          });
-          // cf_clearance 跟 UA 绑死：验证时用的这套 UA 也得记住，
-          // 模块发请求时内核会把它对齐，否则 cookie 直接作废。
+        // 人机验证必须真的拿到 cf_clearance：只剩普通会话 Cookie 时，模块请求
+        // 照样被挡，界面标「已验证」就是假阳性。
+        if (!ModuleAuthStore.hasCfClearance(result.cookie)) {
+          setState(() => _error = tr(
+            '未拿到人机验证凭证（cf_clearance）：请在页面上等到挑战完全通过后再点完成',
+          ));
+          return;
+        }
+        // 把 Cookie / UA 写到模块 manifest 列出的全部候选域名：模块实际请求
+        // 可能走 .ws/.live/.fans 等候选域，只存验证落地域会匹配不到，凭证就
+        // 带不上。父域（去 www.）也一并存，内核按 www.x → x 逐级回退查找。
+        final hosts = <String>{};
+        final landed = ModuleAuthStore.normalizeHost(result.host);
+        if (landed.isNotEmpty) hosts.add(landed);
+        for (final h in module.hosts) {
+          final n = ModuleAuthStore.normalizeHost(h);
+          if (n.isNotEmpty) hosts.add(n);
+        }
+        final cookieMap = <String, String>{};
+        final uaMap = <String, String>{};
+        for (final h in hosts) {
+          cookieMap[h] = result.cookie;
+          if (h.startsWith('www.')) cookieMap[h.substring(4)] = result.cookie;
           if (result.userAgent.trim().isNotEmpty) {
-            await store.saveUserAgents({
-              host: result.userAgent,
-              bare: result.userAgent,
-            });
+            uaMap[h] = result.userAgent;
+            if (h.startsWith('www.')) uaMap[h.substring(4)] = result.userAgent;
           }
         }
+        await store.saveCookies(cookieMap);
+        if (uaMap.isNotEmpty) await store.saveUserAgents(uaMap);
         await store.mark(module.id, ModuleAuthKind.verify);
         await _pushCookies(store);
       }

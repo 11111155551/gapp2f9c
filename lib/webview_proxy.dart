@@ -34,13 +34,16 @@ Future<void> applyWebViewProxy(String address) async {
       return;
     }
     if (applied) {
-      DiaryService.add('[Proxy] 内嵌浏览器走 $address');
+      DiaryService.add(
+        '[Proxy] 内嵌浏览器走 $address（api=${report?['api']} os=${report?['os']}）',
+      );
     } else {
       // 挂不上时把原生侧的探测结果留下来，方便判断是系统没有这个能力，
-      // 还是代理配置的类名对不上。
+      // 还是代理配置构造失败。
       DiaryService.add(
-        '[Proxy] 内嵌浏览器挂不上：setter=${report?['hasSetter']} '
-        'endpoint=${report?['endpointClass']} config=${report?['configClass']}',
+        '[Proxy] 内嵌浏览器挂不上：api=${report?['api']} os=${report?['os']} '
+        'endpoint=${report?['endpoint']} endpointClass=${report?['endpointClass']} '
+        'config=${report?['configClass']}',
       );
     }
   } catch (_) {

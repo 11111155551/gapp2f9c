@@ -249,6 +249,9 @@ type proxyAgent struct {
 	importing bool
 	// speedTesting 标记后台测速是否正在跑，避免重复触发叠跑。
 	speedTesting bool
+	// coldBoot 标记这是一次冷启动拉起：测速完成后直接选延迟最低的可用节点，
+	// 不受 AutoSwitch 开关与切换冷却限制。仅内存标记，不落盘。
+	coldBoot bool
 
 	trafficMu   sync.Mutex
 	traffic     map[string]*proxyTrafficCounter
@@ -324,7 +327,25 @@ func (agent *proxyAgent) autoStart() {
 	}
 	if err := agent.start(); err != nil {
 		agent.note("代理自启失败：" + err.Error())
+		return
 	}
+	// 冷启动：代理拉起后后台自动跑一次全量测速，完成后直接选延迟最低的可用节点。
+	agent.mu.Lock()
+	agent.coldBoot = true
+	agent.mu.Unlock()
+	go agent.scheduleColdBootSpeedTest()
+}
+
+// scheduleColdBootSpeedTest 等内核/隧道就绪后触发一次冷启动全量测速。
+func (agent *proxyAgent) scheduleColdBootSpeedTest() {
+	time.Sleep(1500 * time.Millisecond)
+	agent.mu.Lock()
+	enabled := agent.settings.Enabled && len(agent.settings.Nodes) > 0
+	agent.mu.Unlock()
+	if !enabled {
+		return
+	}
+	agent.speedTest(nil)
 }
 
 // customRules 返回解析过的自定义规则；文本没变就复用上次结果。
@@ -2057,6 +2078,37 @@ func (agent *proxyAgent) autoSelectBestLocked(reason string) {
 	agent.saveLocked()
 }
 
+// selectFastestLocked 冷启动专用：不受 AutoSwitch 开关与切换冷却限制，直接选
+// 延迟最低的可用节点；上次手动锁定的节点在冷启动也交回自动选择。调用方持锁。
+func (agent *proxyAgent) selectFastestLocked(reason string) {
+	bestID, bestDelay := "", 0
+	for _, node := range agent.settings.Nodes {
+		if !node.supported() {
+			continue
+		}
+		delay := agent.settings.Delays[node.ID]
+		if delay <= 0 {
+			continue
+		}
+		if bestID == "" || delay < bestDelay {
+			bestID, bestDelay = node.ID, delay
+		}
+	}
+	if bestID == "" {
+		return
+	}
+	agent.settings.PinnedID = ""
+	if bestID == agent.settings.SelectedID {
+		return
+	}
+	agent.settings.SelectedID = bestID
+	agent.lastAutoSwitchAt = time.Now()
+	if bestNode, ok := agent.nodeByIDLocked(bestID); ok {
+		agent.note(fmt.Sprintf("冷启动优选（%s）→ %s", reason, nodeBrief(bestNode)))
+	}
+	agent.saveLocked()
+}
+
 // resetTraffic 清零全部流量统计（节点 + 直连）。
 func (agent *proxyAgent) resetTraffic() proxyAgentStatus {
 	agent.mu.Lock()
@@ -2109,6 +2161,10 @@ func (agent *proxyAgent) speedTest(ids []string) proxyAgentStatus {
 	agent.mu.Unlock()
 
 	if len(nodes) == 0 || busy {
+		// 没跑成这轮测速：清掉冷启动标记，免得下一次手动测速被误当成冷启动优选。
+		agent.mu.Lock()
+		agent.coldBoot = false
+		agent.mu.Unlock()
 		return agent.status()
 	}
 
@@ -2164,8 +2220,14 @@ func (agent *proxyAgent) speedTest(ids []string) proxyAgentStatus {
 				agent.note("不可用原因 " + strings.Join(names, "；"))
 			}
 		}
-		// 测速完成后，自动优选打开就把主用节点补位到最快可用的。
-		agent.autoSelectBestLocked("测速优选")
+		// 冷启动测速：直接选延迟最低的可用节点；其余测速走自动优选（补位逻辑）。
+		coldBoot := agent.coldBoot
+		agent.coldBoot = false
+		if coldBoot {
+			agent.selectFastestLocked("冷启动优选")
+		} else {
+			agent.autoSelectBestLocked("测速优选")
+		}
 		agent.saveLocked()
 		agent.mu.Unlock()
 	}()
