@@ -28,6 +28,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/net/icmp"
+	"golang.org/x/net/ipv4"
 )
 
 // proxyMaxConcurrentTunnels 同时向节点开多少条隧道。
@@ -132,6 +135,12 @@ type proxyAgentSettings struct {
 	ProxyRules  []string     `json:"proxyRules,omitempty"`
 	Scenes      []proxyScene `json:"scenes,omitempty"`
 
+	// MeasureMethod 测速方法：tcp（直连节点 TCP 握手 RTT）、icmp（ping 节点）、
+	// connect（经隧道对探测 URL 发请求验转发）。空值归一为 connect。
+	MeasureMethod string `json:"measureMethod,omitempty"`
+	// MeasureURL connect 方式的探测地址，留空用默认探测站。
+	MeasureURL string `json:"measureUrl,omitempty"`
+
 	Traffic map[string]proxyTrafficStat `json:"traffic,omitempty"`
 }
 
@@ -209,6 +218,8 @@ type proxyAgentStatus struct {
 	Mode             string           `json:"mode"`
 	DirectRules      []string         `json:"directRules"`
 	ProxyRules       []string         `json:"proxyRules"`
+	MeasureMethod    string           `json:"measureMethod"`
+	MeasureURL       string           `json:"measureUrl"`
 	Scenes           []proxyScene     `json:"scenes"`
 	Nodes            []proxyAgentNode `json:"nodes"`
 	ProxyUp          int64            `json:"proxyUp"`
@@ -1413,6 +1424,8 @@ func (agent *proxyAgent) statusLocked() proxyAgentStatus {
 		AutoSwitch:       agent.settings.AutoSwitch,
 		Summary:          proxyNodeSummary(agent.settings.Nodes),
 		Mode:             proxyNormalizeMode(agent.settings.Mode),
+		MeasureMethod:    proxyNormalizeMeasureMethod(agent.settings.MeasureMethod),
+		MeasureURL:       proxyMeasureURLOrDefault(agent.settings.MeasureURL),
 		DirectRules:      append([]string(nil), agent.settings.DirectRules...),
 		ProxyRules:       append([]string(nil), agent.settings.ProxyRules...),
 		Scenes:           append([]proxyScene(nil), agent.settings.Scenes...),
@@ -2067,6 +2080,8 @@ func (agent *proxyAgent) speedTest(ids []string) proxyAgentStatus {
 		delete(agent.settings.Delays, node.ID)
 		delete(agent.settings.Errors, node.ID)
 	}
+	measureMethod := proxyNormalizeMeasureMethod(agent.settings.MeasureMethod)
+	measureURL := proxyMeasureURLOrDefault(agent.settings.MeasureURL)
 	agent.mu.Unlock()
 	if len(nodes) == 0 {
 		return agent.status()
@@ -2080,7 +2095,7 @@ func (agent *proxyAgent) speedTest(ids []string) proxyAgentStatus {
 			defer wait.Done()
 			semaphore <- struct{}{}
 			defer func() { <-semaphore }()
-			delay, reason := proxyMeasureDelay(node)
+			delay, reason := proxyMeasureDelay(agent, node, measureMethod, measureURL)
 			results.Store(node.ID, proxyMeasureResult{Delay: delay, Reason: reason})
 		}(node)
 	}
@@ -2190,6 +2205,22 @@ func (agent *proxyAgent) setRules(direct, proxy []string) (proxyAgentStatus, err
 	status := agent.statusLocked()
 	agent.mu.Unlock()
 	return status, nil
+}
+
+// setMeasure 保存测速方法（tcp/icmp/connect）与 connect 探测地址。
+// command 为 measureMethod（只改方法，保留原探测地址）/ measureUrl（只改地址）/
+// measure（两者都改）；method、measureURL 传空的对应项保留原值。
+func (agent *proxyAgent) setMeasure(command, method, measureURL string) (proxyAgentStatus, error) {
+	agent.mu.Lock()
+	defer agent.mu.Unlock()
+	if strings.TrimSpace(method) != "" {
+		agent.settings.MeasureMethod = proxyNormalizeMeasureMethod(method)
+	}
+	if command == "measureUrl" || command == "measure" {
+		agent.settings.MeasureURL = strings.TrimSpace(measureURL)
+	}
+	agent.saveLocked()
+	return agent.statusLocked(), nil
 }
 
 func (agent *proxyAgent) saveScene(name string) (proxyAgentStatus, error) {
@@ -2304,19 +2335,102 @@ type proxyMeasureResult struct {
 	Reason string
 }
 
-// proxyMeasureDelay 测速延迟口径：端到端全程耗时（拨号 + 握手 + 等探测站
-// 首行）。TLS/ws/协议头握手只用于判断节点到底能不能用，握手失败就报具体
-// 原因，成功就出这个毫秒数。
-func proxyMeasureDelay(node proxyNode) (int, string) {
-	delay, reason := proxyMeasureOnce(node)
+// 测速方法取值。
+const (
+	proxyMeasureMethodConnect = "connect"
+	proxyMeasureMethodTCP     = "tcp"
+	proxyMeasureMethodICMP    = "icmp"
+)
+
+// 默认探测站：connect 方式经隧道请求这个地址，只看是否有 HTTP 状态行回来。
+const proxyDefaultMeasureURL = "http://cp.cloudflare.com/generate_204"
+
+const proxyMeasureTimeout = 10 * time.Second
+
+// proxyMeasureTarget 只用来生成协议头，不会真的发请求（默认探测站地址）。
+const proxyMeasureTarget = "cp.cloudflare.com:80"
+
+func proxyNormalizeMeasureMethod(method string) string {
+	switch strings.ToLower(strings.TrimSpace(method)) {
+	case proxyMeasureMethodTCP, proxyMeasureMethodICMP:
+		return strings.ToLower(strings.TrimSpace(method))
+	default:
+		return proxyMeasureMethodConnect
+	}
+}
+
+func proxyMeasureURLOrDefault(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return proxyDefaultMeasureURL
+	}
+	if !strings.HasPrefix(strings.ToLower(raw), "http://") &&
+		!strings.HasPrefix(strings.ToLower(raw), "https://") {
+		raw = "http://" + raw
+	}
+	return raw
+}
+
+// probeTarget 解析后的探测目标：addr 给拨号/协议头，path 是 HTTP 路径，hostHead 是 Host 头。
+type probeTarget struct {
+	addr     string
+	path     string
+	hostHead string
+}
+
+func proxyParseProbeURL(raw string) probeTarget {
+	u, err := url.Parse(proxyMeasureURLOrDefault(raw))
+	if err != nil || u.Hostname() == "" {
+		return probeTarget{addr: proxyMeasureTarget, path: "/generate_204", hostHead: "cp.cloudflare.com"}
+	}
+	host := u.Hostname()
+	port := u.Port()
+	if port == "" {
+		if strings.EqualFold(u.Scheme, "https") {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	path := u.EscapedPath()
+	if path == "" {
+		path = "/"
+	}
+	if u.RawQuery != "" {
+		path += "?" + u.RawQuery
+	}
+	return probeTarget{addr: net.JoinHostPort(host, port), path: path, hostHead: host}
+}
+
+// proxyMeasureDelay 按选定方法测一个节点：connect 经隧道验转发，tcp 测节点握手
+// RTT，icmp ping 节点。method 为归一后的方法，measureURL 为 connect 探测地址（可空）。
+func proxyMeasureDelay(agent *proxyAgent, node proxyNode, method, measureURL string) (int, string) {
+	switch method {
+	case proxyMeasureMethodTCP:
+		return proxyMeasureTCP(node)
+	case proxyMeasureMethodICMP:
+		return proxyMeasureICMP(node)
+	default:
+		return agent.measureConnect(node, measureURL)
+	}
+}
+
+// measureConnect 经隧道对探测站发一次请求，看有没有 HTTP 状态行回来。
+// vless/trojan/ss 走与播放完全相同的成熟内核出站（避免手写 Reality 探测误判
+// 节点好坏）；hysteria2 走自研 HY2 探测。握手成功不代表节点会转发，这里真发
+// 一个 HTTP 请求，只看首行。
+func (agent *proxyAgent) measureConnect(node proxyNode, measureURL string) (int, string) {
+	if node.Type == "hysteria2" {
+		return proxyMeasureHysteria(node, measureURL)
+	}
+	delay, reason := agent.measureOnceThroughNode(node, measureURL)
 	if delay > 0 {
 		return delay, ""
 	}
-	// 被对方 RST 有时只是瞬时风控（机场限并发、防探测），
-	// 隔一下再量一次，能捞回一批被误判成红的节点。
+	// 被对方 RST 有时只是瞬时风控（机场限并发、防探测），隔一下再量一次。
 	if strings.Contains(reason, "重置") {
 		time.Sleep(300 * time.Millisecond)
-		if retryDelay, retryReason := proxyMeasureOnce(node); retryDelay > 0 {
+		if retryDelay, retryReason := agent.measureOnceThroughNode(node, measureURL); retryDelay > 0 {
 			return retryDelay, ""
 		} else if retryReason != "" {
 			reason = retryReason
@@ -2328,36 +2442,27 @@ func proxyMeasureDelay(node proxyNode) (int, string) {
 	return 0, reason
 }
 
-const proxyMeasureTimeout = 10 * time.Second
-
-// proxyMeasureTarget 只用来生成协议头，不会真的发请求。
-const proxyMeasureTarget = "cp.cloudflare.com:80"
-
-// proxyMeasureOnce 返回毫秒数与失败原因（0 表示不可用）。
-func proxyMeasureOnce(node proxyNode) (int, string) {
-	if node.Type == "hysteria2" {
-		return proxyMeasureHysteria(node)
-	}
+// measureOnceThroughNode 走与播放一致的出站（agent.dialThroughNode）建一条临时
+// 隧道，对探测站发 GET，读首行 HTTP 状态行。返回毫秒数与失败原因（0 表示不可用）。
+func (agent *proxyAgent) measureOnceThroughNode(node proxyNode, measureURL string) (int, string) {
+	target := proxyParseProbeURL(measureURL)
 	timing := &proxyProbeTiming{}
 	ctx, cancel := context.WithTimeout(context.Background(), proxyMeasureTimeout)
-	// 不能拔出连接就 cancel：底层可能还挂在这个 ctx 上，
-	// 提前取消会让「握手成功」的节点立刻失效。
+	// 不能拔出连接就 cancel：底层可能还挂在这个 ctx 上，提前取消会让
+	// 「握手成功」的节点立刻失效。
 	defer cancel()
 	ctx = context.WithValue(ctx, proxyProbeKey{}, timing)
-	// 端到端耗时：从拨号发起算到收到探测响应首行，含解析 + 握手 + 等首行，
-	// 比只记 TCP 建连 RTT 更贴近真实体感。
+	// 端到端耗时：从拨号发起算到收到探测响应首行，含解析 + 握手 + 等首行。
 	start := time.Now()
-	conn, err := dialProxyNode(ctx, node, proxyMeasureTarget)
+	conn, err := agent.dialThroughNode(ctx, node, target.addr)
 	if err != nil {
 		return 0, proxyMeasureReason(err)
 	}
 	defer conn.Close()
-	// 握手能过不代表节点会转发：以前测到这里就 close，于是「46ms 健康」
-	// 的节点点进去一个字节都回不来。这里真发一个 HTTP 请求，
-	// 只看有没有 HTTP 状态行回来。
+	// 握手能过不代表节点会转发：这里真发一个 HTTP 请求，只看有没有 HTTP 状态行回来。
 	_ = conn.SetDeadline(time.Now().Add(proxyMeasureTimeout))
 	if _, err := io.WriteString(conn,
-		"GET /generate_204 HTTP/1.1\r\nHost: cp.cloudflare.com\r\n"+
+		"GET "+target.path+" HTTP/1.1\r\nHost: "+target.hostHead+"\r\n"+
 			"User-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n"); err != nil {
 		return 0, "节点不转发（写入失败）"
 	}
@@ -2365,6 +2470,74 @@ func proxyMeasureOnce(node proxyNode) (int, string) {
 	line, err := reader.ReadString('\n')
 	if err != nil || !strings.HasPrefix(line, "HTTP/") {
 		return 0, "节点不通（隧道无响应）"
+	}
+	elapsed := int(time.Since(start).Milliseconds())
+	if elapsed <= 0 {
+		elapsed = 1
+	}
+	return elapsed, ""
+}
+
+// proxyMeasureTCP 只直连节点服务器测 TCP 握手 RTT，不建协议隧道、不发业务请求。
+func proxyMeasureTCP(node proxyNode) (int, string) {
+	if node.Port <= 0 {
+		return 0, "节点端口无效"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), proxyMeasureTimeout)
+	defer cancel()
+	start := time.Now()
+	conn, err := proxyDialNetwork(ctx, "tcp", node.address())
+	if err != nil {
+		return 0, proxyMeasureReason(err)
+	}
+	_ = conn.Close()
+	elapsed := int(time.Since(start).Milliseconds())
+	if elapsed <= 0 {
+		elapsed = 1
+	}
+	return elapsed, ""
+}
+
+// proxyMeasureICMP ping 节点服务器。iOS 沙盒通常不给 raw ICMP 权限，
+// 拨号/收发失败就如实回原因；能通则返回往返毫秒数。
+func proxyMeasureICMP(node proxyNode) (int, string) {
+	defer func() { _ = recover() }()
+	ips := proxyResolveNodeHosts(context.Background(), node.Server)
+	if len(ips) == 0 {
+		return 0, "域名解析失败"
+	}
+	ip := net.ParseIP(ips[0])
+	if ip == nil || ip.To4() == nil {
+		return 0, "ICMP 仅支持 IPv4"
+	}
+	conn, err := icmp.ListenPacket("ip4:icmp", "0.0.0.0")
+	if err != nil {
+		return 0, "ICMP 不可用（沙盒限制）"
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(proxyMeasureTimeout))
+	echo := &icmp.Echo{ID: os.Getpid() & 0xffff, Seq: 1, Data: []byte("guoapp-probe")}
+	msg := icmp.Message{Type: ipv4.ICMPTypeEcho, Code: 0, Body: echo}
+	wb, err := msg.Marshal(nil)
+	if err != nil {
+		return 0, "ICMP 组包失败"
+	}
+	start := time.Now()
+	if _, err := conn.WriteTo(wb, &net.IPAddr{IP: ip}); err != nil {
+		return 0, proxyMeasureReason(err)
+	}
+	reply := make([]byte, 1500)
+	n, _, err := conn.ReadFrom(reply)
+	if err != nil {
+		return 0, "ICMP 无响应"
+	}
+	rm, err := icmp.ParseMessage(1, reply[:n])
+	if err != nil {
+		return 0, "ICMP 回包无效"
+	}
+	body, ok := rm.Body.(*icmp.Echo)
+	if !ok || body.ID != echo.ID {
+		return 0, "ICMP 回包不匹配"
 	}
 	elapsed := int(time.Since(start).Milliseconds())
 	if elapsed <= 0 {
@@ -2705,6 +2878,8 @@ func (engine *nativeEngine) proxyAgentAction(input nativeInput) (any, error) {
 		return agent.setAutoSwitch(input.Source == "on" || input.Source == "true" || input.Source == "1")
 	case "rules":
 		return agent.setRules(input.ProxyDirect, input.ProxyProxy)
+	case "measure", "measureMethod", "measureUrl":
+		return agent.setMeasure(input.Command, input.Source, input.URL)
 	case "sceneSave":
 		return agent.saveScene(input.ProxyScene)
 	case "sceneApply":

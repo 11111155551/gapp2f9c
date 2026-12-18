@@ -83,6 +83,8 @@ class ProxyAgentState {
     required this.nodes,
     required this.error,
     required this.logs,
+    this.measureMethod = 'connect',
+    this.measureURL = '',
     this.webPort = 0,
     this.proxyUp = 0,
     this.proxyDown = 0,
@@ -118,7 +120,9 @@ class ProxyAgentState {
       directDown = 0,
       lastRouteVia = '',
       lastRouteHost = '',
-      lastRouteNode = '';
+      lastRouteNode = '',
+      measureMethod = 'connect',
+      measureURL = '';
 
   final bool running;
   final bool enabled;
@@ -153,6 +157,12 @@ class ProxyAgentState {
   final String lastRouteVia;
   final String lastRouteHost;
   final String lastRouteNode;
+
+  /// 测速方法：tcp / icmp / connect（默认 connect）。
+  final String measureMethod;
+
+  /// connect 方式的探测地址（留空用默认探测站）。
+  final String measureURL;
 
   int get proxyTotal => proxyUp + proxyDown;
   int get directTotal => directUp + directDown;
@@ -196,6 +206,8 @@ class ProxyAgentState {
         lastRouteVia: (json['lastRoute']?['via'] as String?) ?? '',
         lastRouteHost: (json['lastRoute']?['host'] as String?) ?? '',
         lastRouteNode: (json['lastRoute']?['node'] as String?) ?? '',
+        measureMethod: json['measureMethod'] as String? ?? 'connect',
+        measureURL: json['measureUrl'] as String? ?? '',
         error: json['error'] as String? ?? '',
         logs: [
           for (final item in (json['logs'] as List? ?? const []))

@@ -123,6 +123,26 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
     await _run((repository) => repository.proxyAgentMode(mode));
   }
 
+  Map<String, String> get _measureOptions => {
+    'connect': tr('CONNECT · 经代理测 URL 请求'),
+    'tcp': tr('TCP · 直连节点握手'),
+    'icmp': tr('ICMP · Ping 节点'),
+  };
+
+  Future<void> _setMeasureMethod(String method) async {
+    if (method == _state.measureMethod) return;
+    await _run((repository) => repository.proxyAgentMeasure(method, ''));
+  }
+
+  Future<void> _editMeasureURL() async {
+    final address = await showDialog<String>(
+      context: context,
+      builder: (context) => _MeasureURLDialog(initial: _state.measureURL),
+    );
+    if (address == null || !mounted) return;
+    await _run((repository) => repository.proxyAgentMeasure('', address));
+  }
+
   Future<void> _setAutoSwitch(bool on) async {
     await _run(
       (repository) => repository.proxyAgentSetAutoSwitch(on),
@@ -289,6 +309,26 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
           onChanged: widget.editable && !_busy && _state.nodes.isNotEmpty
               ? _setMode
               : null,
+        ),
+        ValueTile<String>(
+          title: tr('延迟测试方法'),
+          subtitle: switch (_state.measureMethod) {
+            'tcp' => tr('只测到节点服务器的 TCP 握手，不经过代理隧道'),
+            'icmp' => tr('Ping 节点服务器；iOS 沙盒可能不支持'),
+            _ => tr('经过代理服务器对探测 URL 发请求，测端到端可达'),
+          },
+          options: _measureOptions,
+          value: _state.measureMethod,
+          onChanged: widget.editable && !_busy ? _setMeasureMethod : null,
+        ),
+        SettingsTile(
+          title: tr('URL 测试设置'),
+          subtitle: _state.measureURL.isEmpty
+              ? tr('默认探测站 cp.cloudflare.com/generate_204')
+              : _state.measureURL,
+          value: tr('已设置'),
+          enabled: widget.editable && !_busy,
+          onTap: widget.editable && !_busy ? _editMeasureURL : null,
         ),
         if (_state.nodes.isNotEmpty)
           SwitchTile(
@@ -662,6 +702,58 @@ class _SubscriptionDialogState extends State<_SubscriptionDialog> {
       FocusRing(
         radius: 20,
         child: FilledButton(onPressed: _submit, child: Text(tr('导入'))),
+      ),
+    ],
+  );
+}
+
+class _MeasureURLDialog extends StatefulWidget {
+  const _MeasureURLDialog({required this.initial});
+
+  final String initial;
+
+  @override
+  State<_MeasureURLDialog> createState() => _MeasureURLDialogState();
+}
+
+class _MeasureURLDialogState extends State<_MeasureURLDialog> {
+  late final _address = TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _address.dispose();
+    super.dispose();
+  }
+
+  void _submit() => Navigator.pop(context, _address.text.trim());
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(tr('URL 测试设置')),
+    content: SizedBox(
+      width: 460,
+      child: FormTextField(
+        controller: _address,
+        autofocus: true,
+        url: true,
+        onSubmitted: (_) => _submit(),
+        decoration: InputDecoration(
+          hintText: 'http://cp.cloudflare.com/generate_204',
+          helperText: tr('留空则使用默认探测站；仅 CONNECT 方式生效'),
+        ),
+      ),
+    ),
+    actions: [
+      FocusRing(
+        radius: 20,
+        child: TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(tr('取消')),
+        ),
+      ),
+      FocusRing(
+        radius: 20,
+        child: FilledButton(onPressed: _submit, child: Text(tr('保存'))),
       ),
     ],
   );

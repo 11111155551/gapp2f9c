@@ -8,12 +8,14 @@ package core
 // QUIC 连接建一次后复用，不必每个请求都重新握手。
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net"
 	"strings"
 	"sync"
@@ -89,35 +91,57 @@ func proxyHysteriaConfig(node proxyNode) (*client.Config, error) {
 	}, nil
 }
 
-// proxyMeasureHysteria 只做 QUIC 握手 + 认证，成功就算可用并返回耗时。
-// QUIC 没有 TCP 建连，握手耗时约等于一个往返，和小火箭的 HY2 延迟同一个量级。
-func proxyMeasureHysteria(node proxyNode) (int, string) {
+// proxyMeasureHysteria 握手认证成功后，经隧道对探测站发一次 HTTP 请求，
+// 看有没有状态行回来：握手通不代表会转发，和其它出站同一口径。
+func proxyMeasureHysteria(node proxyNode, measureURL string) (int, string) {
 	config, err := proxyHysteriaConfig(node)
 	if err != nil {
 		return 0, proxyMeasureReason(err)
 	}
+	target := proxyParseProbeURL(measureURL)
 	type probed struct {
-		ms  int
-		err error
+		delay int
+		err   string
 	}
 	result := make(chan probed, 1)
 	start := time.Now()
 	go func() {
 		instance, _, dialErr := client.NewClient(config)
-		if dialErr == nil {
-			_ = instance.Close()
+		if dialErr != nil {
+			result <- probed{err: proxyMeasureReason(dialErr)}
+			return
 		}
-		result <- probed{ms: int(time.Since(start).Milliseconds()), err: dialErr}
+		defer instance.Close()
+		conn, err := instance.TCP(target.addr)
+		if err != nil {
+			result <- probed{err: proxyMeasureReason(err)}
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(proxyMeasureTimeout))
+		if _, err := io.WriteString(conn,
+			"GET "+target.path+" HTTP/1.1\r\nHost: "+target.hostHead+"\r\n"+
+				"User-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n"); err != nil {
+			result <- probed{err: "节点不转发（写入失败）"}
+			return
+		}
+		reader := bufio.NewReader(io.LimitReader(conn, 512))
+		line, err := reader.ReadString('\n')
+		if err != nil || !strings.HasPrefix(line, "HTTP/") {
+			result <- probed{err: "节点不通（隧道无响应）"}
+			return
+		}
+		result <- probed{delay: int(time.Since(start).Milliseconds())}
 	}()
 	select {
 	case value := <-result:
-		if value.err != nil {
-			return 0, proxyMeasureReason(value.err)
+		if value.err != "" {
+			return 0, value.err
 		}
-		if value.ms <= 0 {
-			value.ms = 1
+		if value.delay <= 0 {
+			value.delay = 1
 		}
-		return value.ms, ""
+		return value.delay, ""
 	case <-time.After(proxyMeasureTimeout):
 		return 0, "UDP 无响应（HY2）"
 	}

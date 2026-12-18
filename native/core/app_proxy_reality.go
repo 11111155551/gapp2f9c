@@ -106,10 +106,10 @@ func proxyRealityHandshake(base net.Conn, node proxyNode, serverName string, ser
 	}
 	hello.SessionId = make([]byte, 32)
 	copy(hello.Raw[39:], hello.SessionId)
-	hello.SessionId[0] = 1 // 版本主号，服务端只做新鲜度判断
-	hello.SessionId[1] = 8
-	hello.SessionId[2] = 22
-	hello.SessionId[3] = 0
+	hello.SessionId[0] = 26 // Version_x
+	hello.SessionId[1] = 3  // Version_y
+	hello.SessionId[2] = 27  // Version_z
+	hello.SessionId[3] = 0  // reserved
 	binary.BigEndian.PutUint32(hello.SessionId[4:], uint32(time.Now().Unix()))
 	copy(hello.SessionId[8:], shortID)
 

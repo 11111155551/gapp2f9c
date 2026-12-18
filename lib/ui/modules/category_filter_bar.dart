@@ -25,12 +25,10 @@ class CategoryFilterBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final total = counts.values.fold<int>(0, (sum, n) => sum + n);
 
     final chips = <Widget>[
       _chip(
-        theme,
         tr('全部'),
         total,
         selected == null,
@@ -42,7 +40,6 @@ class CategoryFilterBar extends StatelessWidget {
       if (n == 0) continue;
       chips.add(
         _chip(
-          theme,
           category,
           n,
           selected == category,
@@ -62,7 +59,6 @@ class CategoryFilterBar extends StatelessWidget {
   }
 
   Widget _chip(
-    ThemeData theme,
     String label,
     int count,
     bool active,
