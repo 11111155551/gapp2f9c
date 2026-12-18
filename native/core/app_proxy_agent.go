@@ -2517,38 +2517,67 @@ func (agent *proxyAgent) measureConnect(node proxyNode, measureURL string) (int,
 
 // measureOnceThroughNode 走与播放一致的出站（agent.dialThroughNode）建一条临时
 // 隧道，对探测站发 GET，读首行 HTTP 状态行。返回毫秒数与失败原因（0 表示不可用）。
+// 注意：xray/sing-box 内核返回的连接 SetDeadline 多为空实现（不生效），隧道不通时
+// Read 会永久阻塞；这里把整段探测放进内层 goroutine，外层用 time.After 硬超时兜底，
+// 超时即返回并释放测速并发槽，避免卡死节点占满槽位、后面节点一直排队。
 func (agent *proxyAgent) measureOnceThroughNode(node proxyNode, measureURL string) (int, string) {
 	target := proxyParseProbeURL(measureURL)
-	timing := &proxyProbeTiming{}
-	ctx, cancel := context.WithTimeout(context.Background(), proxyMeasureTimeout)
-	// 不能拔出连接就 cancel：底层可能还挂在这个 ctx 上，提前取消会让
-	// 「握手成功」的节点立刻失效。
-	defer cancel()
-	ctx = context.WithValue(ctx, proxyProbeKey{}, timing)
-	// 端到端耗时：从拨号发起算到收到探测响应首行，含解析 + 握手 + 等首行。
-	start := time.Now()
-	conn, err := agent.dialThroughNode(ctx, node, target.addr)
-	if err != nil {
-		return 0, proxyMeasureReason(err)
+	type probeResult struct {
+		delay  int
+		reason string
 	}
-	defer conn.Close()
-	// 握手能过不代表节点会转发：这里真发一个 HTTP 请求，只看有没有 HTTP 状态行回来。
-	_ = conn.SetDeadline(time.Now().Add(proxyMeasureTimeout))
-	if _, err := io.WriteString(conn,
-		"GET "+target.path+" HTTP/1.1\r\nHost: "+target.hostHead+"\r\n"+
-			"User-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n"); err != nil {
-		return 0, "节点不转发（写入失败）"
+	ch := make(chan probeResult, 1)
+	var connMu sync.Mutex
+	var connRef net.Conn
+	go func() {
+		timing := &proxyProbeTiming{}
+		ctx, cancel := context.WithTimeout(context.Background(), proxyMeasureTimeout)
+		defer cancel()
+		ctx = context.WithValue(ctx, proxyProbeKey{}, timing)
+		start := time.Now()
+		conn, err := agent.dialThroughNode(ctx, node, target.addr)
+		if err != nil {
+			ch <- probeResult{0, proxyMeasureReason(err)}
+			return
+		}
+		connMu.Lock()
+		connRef = conn
+		connMu.Unlock()
+		defer conn.Close()
+		// 内核连接 SetDeadline 可能是空实现，仅作兜底，真正超时由外层 select 兜底。
+		_ = conn.SetDeadline(time.Now().Add(proxyMeasureTimeout))
+		if _, err := io.WriteString(conn,
+			"GET "+target.path+" HTTP/1.1\r\nHost: "+target.hostHead+"\r\n"+
+				"User-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n"); err != nil {
+			ch <- probeResult{0, "节点不转发（写入失败）"}
+			return
+		}
+		reader := bufio.NewReader(io.LimitReader(conn, 512))
+		line, err := reader.ReadString('\n')
+		if err != nil || !strings.HasPrefix(line, "HTTP/") {
+			ch <- probeResult{0, "节点不通（隧道无响应）"}
+			return
+		}
+		elapsed := int(time.Since(start).Milliseconds())
+		if elapsed <= 0 {
+			elapsed = 1
+		}
+		ch <- probeResult{elapsed, ""}
+	}()
+	select {
+	case r := <-ch:
+		return r.delay, r.reason
+	case <-time.After(proxyMeasureTimeout):
+		// 内核 Read 无法被 deadline 打断，超时后主动关闭连接，避免半开连接堆积、
+		// 也让悬挂的内层 goroutine 尽快退出。
+		connMu.Lock()
+		c := connRef
+		connMu.Unlock()
+		if c != nil {
+			_ = c.Close()
+		}
+		return 0, "节点超时（隧道无响应）"
 	}
-	reader := bufio.NewReader(io.LimitReader(conn, 512))
-	line, err := reader.ReadString('\n')
-	if err != nil || !strings.HasPrefix(line, "HTTP/") {
-		return 0, "节点不通（隧道无响应）"
-	}
-	elapsed := int(time.Since(start).Milliseconds())
-	if elapsed <= 0 {
-		elapsed = 1
-	}
-	return elapsed, ""
 }
 
 // proxyMeasureTCP 只直连节点服务器测 TCP 握手 RTT，不建协议隧道、不发业务请求。
