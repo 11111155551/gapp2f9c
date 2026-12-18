@@ -2081,6 +2081,13 @@ func (agent *proxyAgent) speedTest(ids []string) proxyAgentStatus {
 		}
 		nodes = append(nodes, node)
 	}
+	supportedTotal := 0
+	for _, node := range agent.settings.Nodes {
+		if node.supported() {
+			supportedTotal++
+		}
+	}
+	agent.note(fmt.Sprintf("测速开始：本次指定 %d 个，库内 %d 个（可测 %d）", len(ids), len(agent.settings.Nodes), supportedTotal))
 	if agent.settings.Delays == nil {
 		agent.settings.Delays = map[string]int{}
 	agent.settings.Errors = map[string]string{}

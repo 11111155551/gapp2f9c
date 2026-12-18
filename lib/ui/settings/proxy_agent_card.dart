@@ -226,39 +226,29 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
     }
   }
 
-  /// 分批测速：一次只测 8 个，每批回来立刻刷新列表，
-  /// 不用等 60 多个节点全测完才看到数字。
+  /// 测速：一键测速传空 id 列表，由后端遍历全部可测节点（后端内部控并发）；
   /// [onlyFailed] 为真时只重测上一轮失败的节点（机场偶发限流时很有用）。
   Future<void> _speedTest({bool onlyFailed = false}) async {
     if (_busy) return;
     final ids = [
       for (final node in _state.nodes)
-        if (node.supported && (!onlyFailed || (node.delay <= 0 && node.nodeError.isNotEmpty)))
+        if (onlyFailed && node.supported && node.delay <= 0 && node.nodeError.isNotEmpty)
           node.id,
     ];
-    if (ids.isEmpty) return;
+    if (onlyFailed && ids.isEmpty) return;
     setState(() {
       _busy = true;
       _busyLabel = tr('正在测速…');
       _error = '';
       _expanded = true;
     });
-    const batch = 8;
-    var done = 0;
     try {
-      for (var start = 0; start < ids.length; start += batch) {
-        final end = start + batch > ids.length ? ids.length : start + batch;
-        final slice = ids.sublist(start, end);
-        final state = await _repository.proxyAgentSpeedTest(slice);
-        if (!mounted) return;
-        done = end;
-        setState(() {
-          _state = state;
-          _busyLabel = tr('测速中 {0}/{1}', [done, ids.length]);
-        });
-        // 批与批之间喘一口气，别把机场打出 503。
-        await Future.delayed(const Duration(milliseconds: 250));
-      }
+      final state = await _repository.proxyAgentSpeedTest(ids);
+      if (!mounted) return;
+      setState(() {
+        _state = state;
+        _busyLabel = tr('测速中 {0}/{1}', [state.nodes.length, state.nodes.length]);
+      });
     } catch (failure) {
       if (mounted) setState(() => _error = '$failure');
     } finally {
