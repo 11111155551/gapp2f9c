@@ -74,6 +74,7 @@ class ProxyAgentState {
     required this.updatedAt,
     required this.selectedId,
     required this.selectedName,
+    required this.autoSwitch,
     required this.summary,
     required this.mode,
     required this.directRules,
@@ -101,6 +102,7 @@ class ProxyAgentState {
       updatedAt = 0,
       selectedId = '',
       selectedName = '',
+      autoSwitch = false,
       summary = '',
       mode = 'rule',
       directRules = const [],
@@ -129,6 +131,7 @@ class ProxyAgentState {
   final int updatedAt;
   final String selectedId;
   final String selectedName;
+  final bool autoSwitch;
   final String summary;
   final String mode;
   final List<String> directRules;
@@ -167,6 +170,7 @@ class ProxyAgentState {
         updatedAt: (json['updatedAt'] as num?)?.toInt() ?? 0,
         selectedId: json['selectedId'] as String? ?? '',
         selectedName: json['selectedName'] as String? ?? '',
+        autoSwitch: json['autoSwitch'] as bool? ?? false,
         summary: json['summary'] as String? ?? '',
         mode: json['mode'] as String? ?? 'rule',
         directRules: [

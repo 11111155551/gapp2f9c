@@ -79,6 +79,10 @@ const proxyNodeFailStreak = 2
 // proxyNodeDownCooldown 是判定废了之后多久内不再把请求送去撞节点。
 const proxyNodeDownCooldown = 5 * time.Second
 
+// proxyAutoSwitchCooldown 是自动优选两次切换之间的最短间隔，避免在两个节点
+// 之间来回横跳；抖动自愈不切，只有当前节点不可用才补位。
+const proxyAutoSwitchCooldown = 30 * time.Second
+
 // proxyNodeDownDirectTimeout 是节点故障期间「临时改直连试试」的超时。
 // 必须短：这会儿已经是不正常状态，不能每个请求再拖八秒。
 const proxyNodeDownDirectTimeout = 2 * time.Second
@@ -102,6 +106,9 @@ type proxyAgentSettings struct {
 	UpdatedAt        int64          `json:"updatedAt,omitempty"`
 	Nodes            []proxyNode    `json:"nodes,omitempty"`
 	SelectedID       string         `json:"selectedId,omitempty"`
+	// PinnedID 是用户手动点选锁定的节点；自动优选不覆盖它，只有它也不可用
+	// 时才解除锁定交回自动选择。空表示当前主用节点是自动选的。
+	PinnedID         string         `json:"pinnedId,omitempty"`
 	Enabled          bool           `json:"enabled,omitempty"`
 	Port             int            `json:"port,omitempty"`
 	Delays           map[string]int    `json:"delays,omitempty"`
@@ -197,6 +204,7 @@ type proxyAgentStatus struct {
 	UpdatedAt        int64            `json:"updatedAt"`
 	SelectedID       string           `json:"selectedId"`
 	SelectedName     string           `json:"selectedName"`
+	AutoSwitch       bool             `json:"autoSwitch"`
 	Summary          string           `json:"summary"`
 	Mode             string           `json:"mode"`
 	DirectRules      []string         `json:"directRules"`
@@ -260,6 +268,8 @@ type proxyAgent struct {
 	// deadline，整屏 timeout 就是这么来的。
 	nodeFailStreak int
 	nodeDownUntil  time.Time
+	// lastAutoSwitchAt 记录上一次自动优选切节点的时间，用于切换冷却，避免横跳。
+	lastAutoSwitchAt time.Time
 	// probingNode 防止「节点故障自愈探测」叠着跑好几轮。
 	probingNode sync.Map
 	// webListener/webPort 是给内嵌浏览器用的 HTTP CONNECT 代理。
@@ -928,6 +938,8 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 			agent.nodeFailStreak = 0
 			agent.nodeDownUntil = time.Now().Add(proxyNodeDownCooldown)
 			agent.note("当前节点连续拨不通，暂停 15 秒；这段时间能直连的站点走直连")
+			// 自动优选打开：当前节点判废后补位到另一个最快可用节点。
+			agent.autoSelectBestLocked("掉线切换")
 			agent.kickNodeProbeLocked()
 		}
 		agent.mu.Unlock()
@@ -1398,6 +1410,7 @@ func (agent *proxyAgent) statusLocked() proxyAgentStatus {
 		SubscriptionName: agent.settings.SubscriptionName,
 		UpdatedAt:        agent.settings.UpdatedAt,
 		SelectedID:       agent.settings.SelectedID,
+		AutoSwitch:       agent.settings.AutoSwitch,
 		Summary:          proxyNodeSummary(agent.settings.Nodes),
 		Mode:             proxyNormalizeMode(agent.settings.Mode),
 		DirectRules:      append([]string(nil), agent.settings.DirectRules...),
@@ -1808,6 +1821,7 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 		}
 	}
 	agent.settings.SelectedID = keep
+	agent.settings.PinnedID = keep
 	agent.lastError = ""
 	agent.note(fmt.Sprintf("订阅导入成功：%d 个节点（%s）", len(agent.settings.Nodes), proxyNodeSummary(agent.settings.Nodes)))
 	if visionCount > 0 {
@@ -1908,6 +1922,7 @@ func (agent *proxyAgent) importManual(raw string) (proxyAgentStatus, error) {
 		}
 	}
 	agent.settings.SelectedID = keep
+	agent.settings.PinnedID = keep
 	agent.lastError = ""
 	agent.note(fmt.Sprintf("手动导入节点：%d 个（%s）", len(nodes), proxyNodeSummary(nodes)))
 	agent.saveLocked()
@@ -1938,11 +1953,78 @@ func (agent *proxyAgent) selectNode(id string) (proxyAgentStatus, error) {
 		return agent.status(), errors.New("节点不存在")
 	}
 	agent.settings.SelectedID = id
+	// 手动点选即锁定：自动优选不覆盖这个节点，直到它也不可用。
+	agent.settings.PinnedID = id
 	agent.saveLocked()
 	agent.note("已切换节点")
 	status := agent.statusLocked()
 	agent.mu.Unlock()
 	return status, nil
+}
+
+// nodeByIDLocked 按 ID 取节点，调用方必须持有 agent.mu。
+func (agent *proxyAgent) nodeByIDLocked(id string) (proxyNode, bool) {
+	for _, node := range agent.settings.Nodes {
+		if node.ID == id {
+			return node, true
+		}
+	}
+	return proxyNode{}, false
+}
+
+// nodeUsableLocked 判断指定节点是否可用（支持且测速延迟>0），调用方持 mu。
+func (agent *proxyAgent) nodeUsableLocked(id string) bool {
+	node, ok := agent.nodeByIDLocked(id)
+	if !ok || !node.supported() {
+		return false
+	}
+	return agent.settings.Delays[id] > 0
+}
+
+// autoSelectBestLocked 在自动优选打开时，把主用节点切到最快可用节点；
+// 手动锁定的节点仍可用时不覆盖。调用方必须持有 agent.mu。
+//
+// 只做「补位」不做「追优」：当前节点还能用就不动，避免出口 IP 来回跳；
+// 两次切换之间隔冷却期，防止在两个节点之间横跳。
+func (agent *proxyAgent) autoSelectBestLocked(reason string) {
+	if !agent.settings.AutoSwitch {
+		return
+	}
+	// 锁定节点仍可用：保持不动。
+	if pinned := agent.settings.PinnedID; pinned != "" {
+		if agent.nodeUsableLocked(pinned) {
+			return
+		}
+		// 锁定节点已不可用：解除锁定，交回自动选择。
+		agent.settings.PinnedID = ""
+	}
+	// 冷却期内不重复切。
+	if !agent.lastAutoSwitchAt.IsZero() &&
+		time.Since(agent.lastAutoSwitchAt) < proxyAutoSwitchCooldown {
+		return
+	}
+	bestID, bestDelay := "", 0
+	for _, node := range agent.settings.Nodes {
+		if !node.supported() {
+			continue
+		}
+		delay := agent.settings.Delays[node.ID]
+		if delay <= 0 {
+			continue
+		}
+		if bestID == "" || delay < bestDelay {
+			bestID, bestDelay = node.ID, delay
+		}
+	}
+	if bestID == "" || bestID == agent.settings.SelectedID {
+		return
+	}
+	agent.settings.SelectedID = bestID
+	agent.lastAutoSwitchAt = time.Now()
+	if bestNode, ok := agent.nodeByIDLocked(bestID); ok {
+		agent.note(fmt.Sprintf("自动优选（%s）→ %s", reason, nodeBrief(bestNode)))
+	}
+	agent.saveLocked()
 }
 
 // resetTraffic 清零全部流量统计（节点 + 直连）。
@@ -2036,6 +2118,8 @@ func (agent *proxyAgent) speedTest(ids []string) proxyAgentStatus {
 			agent.note("不可用原因 " + strings.Join(names, "；"))
 		}
 	}
+	// 测速完成后，自动优选打开就把主用节点补位到最快可用的。
+	agent.autoSelectBestLocked("测速优选")
 	agent.saveLocked()
 	status := agent.statusLocked()
 	agent.mu.Unlock()
@@ -2075,6 +2159,22 @@ func (agent *proxyAgent) setMode(mode string) (proxyAgentStatus, error) {
 	agent.settings.Mode = proxyNormalizeMode(mode)
 	agent.saveLocked()
 	agent.note("模式切换为「" + proxyModeLabel(agent.settings.Mode) + "」")
+	status := agent.statusLocked()
+	agent.mu.Unlock()
+	return status, nil
+}
+
+// setAutoSwitch 开/关节点自动优选。打开时若已有测速结果，立即补位一次；
+// 关闭时保留当前选中节点，不自动回退。
+func (agent *proxyAgent) setAutoSwitch(on bool) (proxyAgentStatus, error) {
+	agent.mu.Lock()
+	agent.settings.AutoSwitch = on
+	if on {
+		// 打开自动优选：清掉手动锁定，按测速结果补位到最快可用节点。
+		agent.settings.PinnedID = ""
+		agent.autoSelectBestLocked("开启优选")
+	}
+	agent.saveLocked()
 	status := agent.statusLocked()
 	agent.mu.Unlock()
 	return status, nil
@@ -2144,6 +2244,7 @@ func (agent *proxyAgent) applyScene(name string) (proxyAgentStatus, error) {
 	agent.settings.Mode = proxyNormalizeMode(scene.Mode)
 	if scene.NodeID != "" {
 		agent.settings.SelectedID = scene.NodeID
+		agent.settings.PinnedID = scene.NodeID
 	}
 	agent.saveLocked()
 	agent.note("已切到场景「" + name + "」")
@@ -2176,6 +2277,7 @@ func (agent *proxyAgent) clear() proxyAgentStatus {
 	agent.settings.SubscriptionURL = ""
 	agent.settings.SubscriptionName = ""
 	agent.settings.SelectedID = ""
+	agent.settings.PinnedID = ""
 	agent.settings.Delays = map[string]int{}
 	agent.settings.Errors = map[string]string{}
 	agent.settings.UpdatedAt = 0
@@ -2530,9 +2632,10 @@ func proxyHasHeader(headers []string, name string) bool {
 	return false
 }
 
-// proxyCopyBuffer 用 64KB 复用缓冲区转发，比 io.Copy 的 32KB 少一半系统调用。
+// proxyCopyBuffer 用 128KB 复用缓冲转发，比 io.Copy 的 32KB 少系统调用，
+// 弱网/长流批量搬运更顺；缓冲由 sync.Pool 复用，不会每条连接单独占内存。
 var proxyCopyPool = sync.Pool{New: func() any {
-	buffer := make([]byte, 64*1024)
+	buffer := make([]byte, 128*1024)
 	return &buffer
 }}
 
@@ -2598,6 +2701,8 @@ func (engine *nativeEngine) proxyAgentAction(input nativeInput) (any, error) {
 		return agent.resetTraffic(), nil
 	case "mode":
 		return agent.setMode(input.Source)
+	case "autoSwitch", "autoswitch":
+		return agent.setAutoSwitch(input.Source == "on" || input.Source == "true" || input.Source == "1")
 	case "rules":
 		return agent.setRules(input.ProxyDirect, input.ProxyProxy)
 	case "sceneSave":

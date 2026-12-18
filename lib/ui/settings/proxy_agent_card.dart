@@ -123,6 +123,13 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
     await _run((repository) => repository.proxyAgentMode(mode));
   }
 
+  Future<void> _setAutoSwitch(bool on) async {
+    await _run(
+      (repository) => repository.proxyAgentSetAutoSwitch(on),
+      label: on ? tr('正在开启自动优选…') : '',
+    );
+  }
+
   Future<void> _editRules({required bool direct}) async {
     final values = await showDialog<List<String>>(
       context: context,
@@ -283,6 +290,13 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
               ? _setMode
               : null,
         ),
+        if (_state.nodes.isNotEmpty)
+          SwitchTile(
+            title: tr('自动优选节点'),
+            subtitle: tr('测速后自动选最快可用节点；当前节点掉线自动补位，手动点选的节点优先保留'),
+            value: _state.autoSwitch,
+            onChanged: widget.editable && !_busy ? _setAutoSwitch : null,
+          ),
         if (_state.mode == 'rule')
           SettingsTile(
             title: tr('直连规则'),
