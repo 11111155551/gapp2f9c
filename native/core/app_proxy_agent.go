@@ -1334,6 +1334,42 @@ func (agent *proxyAgent) candidateNodesLocked() ([]proxyNode, error) {
 	return candidates, nil
 }
 
+// localPortAlive 探测本地代理端口是否真的在接受连接（150ms 超时）。
+func (agent *proxyAgent) localPortAlive(port int) bool {
+	if port <= 0 {
+		return false
+	}
+	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 150*time.Millisecond)
+	if conn != nil {
+		_ = conn.Close()
+	}
+	return err == nil
+}
+
+// recoverIfDown 回前台/网络恢复后自检：代理本该开着但本地端口已不监听时，
+// 重启监听，避免「开关看着开着、端口其实不活」导致请求一直回退直连。
+func (agent *proxyAgent) recoverIfDown() proxyAgentStatus {
+	agent.mu.Lock()
+	enabled := agent.settings.Enabled
+	hasNodes := len(agent.settings.Nodes) > 0
+	port := agent.settings.Port
+	agent.mu.Unlock()
+	if !enabled || !hasNodes {
+		return agent.status()
+	}
+	if agent.localPortAlive(port) {
+		return agent.status()
+	}
+	agent.note("代理端口无响应，回前台自动重连")
+	agent.stop()
+	if err := agent.start(); err != nil {
+		agent.note("代理重连失败：" + err.Error())
+		return agent.status()
+	}
+	agent.note("代理已恢复监听")
+	return agent.status()
+}
+
 func (agent *proxyAgent) status() proxyAgentStatus {
 	agent.mu.Lock()
 	defer agent.mu.Unlock()
@@ -2540,6 +2576,8 @@ func (engine *nativeEngine) proxyAgentAction(input nativeInput) (any, error) {
 		return agent.toggle(true)
 	case "disable":
 		return agent.toggle(false)
+	case "recover":
+		return agent.recoverIfDown(), nil
 	case "speedtest":
 		return agent.speedTest(input.JobIDs), nil
 	case "clear":

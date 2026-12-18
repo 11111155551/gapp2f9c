@@ -174,7 +174,14 @@ class _AppBootstrapState extends State<AppBootstrap>
         }
       }
       if (Platform.isAndroid || Platform.isIOS) {
-        unawaited(repository.resetNetwork().catchError((Object _) {}));
+        unawaited(
+          repository.resetNetwork().catchError((Object _) {}).then((_) {
+            // 回前台自检：代理本该开着但本地端口已不监听时，自动重连恢复。
+            unawaited(
+              repository.proxyAgentRecover().catchError((Object _) {}),
+            );
+          }),
+        );
         unawaited(bootstrapAppProxy(repository.proxyAgentStatus));
       }
     }
