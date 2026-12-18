@@ -363,9 +363,13 @@ func makeConnectProxyConfiguration(
     report["configClass"] = "port-invalid"
     return nil
   }
+  guard let nwPort = NWEndpoint.Port(rawValue: rawPort) else {
+    report["configClass"] = "port-invalid"
+    return nil
+  }
   let endpoint = NWEndpoint.hostPort(
     host: NWEndpoint.Host(host),
-    port: NWEndpoint.Port(rawPort),
+    port: nwPort,
   )
   let config = ProxyConfiguration(httpCONNECTProxy: endpoint)
   report["endpointClass"] = "NWEndpoint"
