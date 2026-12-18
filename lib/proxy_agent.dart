@@ -85,6 +85,7 @@ class ProxyAgentState {
     required this.logs,
     this.measureMethod = 'connect',
     this.measureURL = '',
+    this.proxyLogOn = true,
     this.webPort = 0,
     this.proxyUp = 0,
     this.proxyDown = 0,
@@ -122,7 +123,8 @@ class ProxyAgentState {
       lastRouteHost = '',
       lastRouteNode = '',
       measureMethod = 'connect',
-      measureURL = '';
+      measureURL = '',
+      proxyLogOn = true;
 
   final bool running;
   final bool enabled;
@@ -163,6 +165,9 @@ class ProxyAgentState {
 
   /// connect 方式的探测地址（留空用默认探测站）。
   final String measureURL;
+
+  /// 代理内存日志是否记录。
+  final bool proxyLogOn;
 
   int get proxyTotal => proxyUp + proxyDown;
   int get directTotal => directUp + directDown;
@@ -208,6 +213,7 @@ class ProxyAgentState {
         lastRouteNode: (json['lastRoute']?['node'] as String?) ?? '',
         measureMethod: json['measureMethod'] as String? ?? 'connect',
         measureURL: json['measureUrl'] as String? ?? '',
+        proxyLogOn: json['proxyLogOn'] as bool? ?? true,
         error: json['error'] as String? ?? '',
         logs: [
           for (final item in (json['logs'] as List? ?? const []))

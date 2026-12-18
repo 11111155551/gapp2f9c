@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../app_language.dart';
 import '../../app_proxy_http.dart';
@@ -148,6 +149,24 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
       (repository) => repository.proxyAgentSetAutoSwitch(on),
       label: on ? tr('正在开启自动优选…') : '',
     );
+  }
+
+  Future<void> _setProxyLogOn(bool on) async {
+    await _run(
+      (repository) => repository.proxyAgentProxyLogOn(on),
+      label: '',
+    );
+  }
+
+  Future<void> _copyLogs() async {
+    final lines = List<String>.from(_state.logs);
+    if (lines.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: lines.join('\n')));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(tr('代理日志已复制（{0} 条）', [lines.length]))),
+      );
+    }
   }
 
   Future<void> _editRules({required bool direct}) async {
@@ -427,6 +446,12 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
                 ? () => _run((repository) => repository.proxyAgentClear())
                 : null,
           ),
+        SwitchTile(
+          title: tr('记录代理日志'),
+          subtitle: tr('关闭后不再记录，已存日志仍可复制'),
+          value: _state.proxyLogOn,
+          onChanged: widget.editable && !_busy ? _setProxyLogOn : null,
+        ),
         if (_state.logs.isNotEmpty)
           SettingsTile(
             title: tr('代理日志'),
@@ -436,11 +461,22 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
               setState(() => _logsExpanded = !_logsExpanded);
               if (_logsExpanded) _reload();
             },
-            trailing: Icon(
-              _logsExpanded
-                  ? Icons.expand_less_rounded
-                  : Icons.expand_more_rounded,
-              color: theme.colorScheme.onSurfaceVariant,
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: tr('复制全部日志'),
+                  onPressed: _copyLogs,
+                  icon: const Icon(Icons.copy_rounded),
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+                Icon(
+                  _logsExpanded
+                      ? Icons.expand_less_rounded
+                      : Icons.expand_more_rounded,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ],
             ),
           ),
         if (_logsExpanded && _state.logs.isNotEmpty)

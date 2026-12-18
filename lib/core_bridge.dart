@@ -234,6 +234,8 @@ abstract class AppRepository {
       throw AppFailure(tr('当前环境不支持 App 内代理'));
   Future<ProxyAgentState> proxyAgentMeasure(String method, String url) async =>
       throw AppFailure(tr('当前环境不支持 App 内代理'));
+  Future<ProxyAgentState> proxyAgentProxyLogOn(bool on) async =>
+      throw AppFailure(tr('当前环境不支持 App 内代理'));
   Future<ProxyAgentState> proxyAgentSetAutoSwitch(bool on) async =>
       throw AppFailure(tr('当前环境不支持 App 内代理'));
   Future<ProxyAgentState> proxyAgentRules({
@@ -552,6 +554,9 @@ class NativeRepository extends AppRepository {
         'source': method,
         'url': url,
       });
+
+  Future<ProxyAgentState> proxyAgentProxyLogOn(bool on) =>
+      _proxyAgent({'command': 'proxyLogOn', 'source': on ? 'on' : 'off'});
 
   Future<ProxyAgentState> proxyAgentSetAutoSwitch(bool on) =>
       _proxyAgent({'command': 'autoSwitch', 'source': on ? 'on' : 'off'});

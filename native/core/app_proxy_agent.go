@@ -140,6 +140,8 @@ type proxyAgentSettings struct {
 	MeasureMethod string `json:"measureMethod,omitempty"`
 	// MeasureURL connect 方式的探测地址，留空用默认探测站。
 	MeasureURL string `json:"measureUrl,omitempty"`
+	// ProxyLogOn 代理内存日志开关；指针类型，nil（旧配置缺省）视为默认开。
+	ProxyLogOn *bool `json:"proxyLogOn,omitempty"`
 
 	Traffic map[string]proxyTrafficStat `json:"traffic,omitempty"`
 }
@@ -220,6 +222,7 @@ type proxyAgentStatus struct {
 	ProxyRules       []string         `json:"proxyRules"`
 	MeasureMethod    string           `json:"measureMethod"`
 	MeasureURL       string           `json:"measureUrl"`
+	ProxyLogOn       bool             `json:"proxyLogOn"`
 	Scenes           []proxyScene     `json:"scenes"`
 	Nodes            []proxyAgentNode `json:"nodes"`
 	ProxyUp          int64            `json:"proxyUp"`
@@ -419,7 +422,15 @@ func (agent *proxyAgent) saveLocked() {
 	_ = nativeDownloadWrite(agent.file(), data)
 }
 
+// proxyLogEnabled 代理内存日志是否记录；指针 nil（旧配置缺省）视为开。
+func (agent *proxyAgent) proxyLogEnabled() bool {
+	return agent.settings.ProxyLogOn == nil || *agent.settings.ProxyLogOn
+}
+
 func (agent *proxyAgent) note(message string) {
+	if !agent.proxyLogEnabled() {
+		return
+	}
 	if agent.engine != nil && agent.engine.downloader != nil && !agent.engine.downloader.loggingOn() {
 		return
 	}
@@ -1426,6 +1437,7 @@ func (agent *proxyAgent) statusLocked() proxyAgentStatus {
 		Mode:             proxyNormalizeMode(agent.settings.Mode),
 		MeasureMethod:    proxyNormalizeMeasureMethod(agent.settings.MeasureMethod),
 		MeasureURL:       proxyMeasureURLOrDefault(agent.settings.MeasureURL),
+		ProxyLogOn:       agent.proxyLogEnabled(),
 		DirectRules:      append([]string(nil), agent.settings.DirectRules...),
 		ProxyRules:       append([]string(nil), agent.settings.ProxyRules...),
 		Scenes:           append([]proxyScene(nil), agent.settings.Scenes...),
@@ -2195,6 +2207,20 @@ func (agent *proxyAgent) setAutoSwitch(on bool) (proxyAgentStatus, error) {
 	return status, nil
 }
 
+// setProxyLogOn 开/关代理内存日志。关闭后不再记录，并清掉已攒的日志；
+// 打开时继续在原日志后追加。
+func (agent *proxyAgent) setProxyLogOn(on bool) (proxyAgentStatus, error) {
+	agent.mu.Lock()
+	agent.settings.ProxyLogOn = &on
+	if !on {
+		agent.logs = nil
+	}
+	agent.saveLocked()
+	status := agent.statusLocked()
+	agent.mu.Unlock()
+	return status, nil
+}
+
 func (agent *proxyAgent) setRules(direct, proxy []string) (proxyAgentStatus, error) {
 	agent.mu.Lock()
 	agent.settings.DirectRules = proxyCleanRules(direct)
@@ -2876,6 +2902,8 @@ func (engine *nativeEngine) proxyAgentAction(input nativeInput) (any, error) {
 		return agent.setMode(input.Source)
 	case "autoSwitch", "autoswitch":
 		return agent.setAutoSwitch(input.Source == "on" || input.Source == "true" || input.Source == "1")
+	case "proxyLogOn", "proxylogon":
+		return agent.setProxyLogOn(input.Source == "on" || input.Source == "true" || input.Source == "1")
 	case "rules":
 		return agent.setRules(input.ProxyDirect, input.ProxyProxy)
 	case "measure", "measureMethod", "measureUrl":
