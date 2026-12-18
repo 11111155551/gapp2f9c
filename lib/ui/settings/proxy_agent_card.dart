@@ -125,7 +125,7 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
   }
 
   Map<String, String> get _measureOptions => {
-    'connect': tr('CONNECT · 经代理测 URL 请求'),
+    'connect': tr('混合 · 握手RTT+隧道校验'),
     'tcp': tr('TCP · 直连节点握手'),
     'icmp': tr('ICMP · Ping 节点'),
   };
@@ -332,7 +332,7 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
           subtitle: switch (_state.measureMethod) {
             'tcp' => tr('只测到节点服务器的 TCP 握手，不经过代理隧道'),
             'icmp' => tr('Ping 节点服务器；iOS 沙盒可能不支持'),
-            _ => tr('经过代理服务器对探测 URL 发请求，测端到端可达'),
+            _ => tr('先测节点握手 RTT，再经隧道校验能否真转发'),
           },
           options: _measureOptions,
           value: _state.measureMethod,

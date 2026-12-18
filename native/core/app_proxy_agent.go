@@ -2435,8 +2435,13 @@ func proxyParseProbeURL(raw string) probeTarget {
 	return probeTarget{addr: net.JoinHostPort(host, port), path: path, hostHead: host}
 }
 
-// proxyMeasureDelay 按选定方法测一个节点：connect 经隧道验转发，tcp 测节点握手
-// RTT，icmp ping 节点。method 为归一后的方法，measureURL 为 connect 探测地址（可空）。
+// proxyMeasureDelay 按选定方法测一个节点：
+//   - connect（默认）：混合判定，先 TCP 握手 RTT（快、与小火箭可比），再经隧道
+//     探测确认能真转发；隧道通显示 TCP RTT，不通置 0 标失败；
+//   - tcp：只测节点握手 RTT，不经过代理隧道；
+//   - icmp：ping 节点。
+//
+// method 为归一后的方法，measureURL 为 connect 探测地址（可空）。
 func proxyMeasureDelay(agent *proxyAgent, node proxyNode, method, measureURL string) (int, string) {
 	switch method {
 	case proxyMeasureMethodTCP:
@@ -2444,8 +2449,30 @@ func proxyMeasureDelay(agent *proxyAgent, node proxyNode, method, measureURL str
 	case proxyMeasureMethodICMP:
 		return proxyMeasureICMP(node)
 	default:
+		return agent.measureHybrid(node, measureURL)
+	}
+}
+
+// measureHybrid 混合判定：先量 TCP 握手 RTT 作为显示数字，再走一次隧道探测
+// 确认节点能真转发。这样列表延迟数字接近小火箭的握手 RTT，又不会把 Reality
+// 握手失败、隧道不通的死节点误标成可用（TCP 层握手通不代表协议隧道能转发）。
+// HY2 是 UDP，没有 TCP 握手可量，退回纯隧道探测。
+func (agent *proxyAgent) measureHybrid(node proxyNode, measureURL string) (int, string) {
+	if node.Type == "hysteria2" {
 		return agent.measureConnect(node, measureURL)
 	}
+	rtt, rttReason := proxyMeasureTCP(node)
+	if rtt <= 0 {
+		return 0, rttReason
+	}
+	// 隧道校验：不通就丢弃 RTT，按隧道失败上报原因。
+	if _, reason := agent.measureConnect(node, measureURL); reason != "" {
+		return 0, reason
+	}
+	if rtt <= 0 {
+		rtt = 1
+	}
+	return rtt, ""
 }
 
 // measureConnect 经隧道对探测站发一次请求，看有没有 HTTP 状态行回来。
