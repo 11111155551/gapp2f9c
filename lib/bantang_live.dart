@@ -7,6 +7,8 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:encrypt/encrypt.dart' as enc;
 
+import 'diary_service.dart';
+
 /// 半糖直播间（直播源）。协议按其 JS 模块 1.2.5 复刻：
 /// 请求参数 AES 加密 + 字段顺序混淆、响应解密、游客登录、线路发现。
 class BantangRoom {
@@ -226,7 +228,10 @@ class BantangLive {
       final parsed = await _tryApi(base, path, qs);
       return parsed == null ? '' : jsonEncode(parsed);
     });
-    if (hit.isEmpty) return null;
+    if (hit.isEmpty) {
+      DiaryService.add('[Bantang] 请求全部失败：$path 候选 ${bases.length} 条（${bases.join(' , ')}）');
+      return null;
+    }
     return _decodeObject(hit);
   }
 
@@ -236,9 +241,19 @@ class BantangLive {
     String qs,
   ) async {
     final r = await _fetch('$base$path?$qs');
-    if (r.status < 200 || r.status >= 300 || r.body.isEmpty) return null;
+    if (r.status < 200 || r.status >= 300) {
+      DiaryService.add('[Bantang] 线路异常 HTTP ${r.status}：$base');
+      return null;
+    }
+    if (r.body.isEmpty) {
+      DiaryService.add('[Bantang] 线路返回空 body：$base');
+      return null;
+    }
     final parsed = _decodeResponse(r.body);
-    if (parsed == null) return null;
+    if (parsed == null) {
+      DiaryService.add('[Bantang] 响应解密/解析失败：$base');
+      return null;
+    }
     final code = _int(parsed['code'], 100000);
     if (code != 200 && code != 0) return null;
     return parsed;
@@ -281,10 +296,14 @@ class BantangLive {
       }
       return token.isEmpty ? '' : '$base\u0000$token';
     });
-    if (hit.isEmpty) return false;
+    if (hit.isEmpty) {
+      DiaryService.add('[Bantang] 游客登录失败：${bases.length} 条线路均无有效响应');
+      return false;
+    }
     final parts = hit.split('\u0000');
     _base = parts.first;
     _token = parts.length > 1 ? parts[1] : '';
+    DiaryService.add('[Bantang] 游客登录成功：${_base} token=${_token.length} 位');
     return _token.isNotEmpty;
   }
 
@@ -333,14 +352,10 @@ class BantangLive {
     final out = <String>[];
     final seen = <String>{};
     if (!forceNew && _base.isNotEmpty && seen.add(_base)) out.add(_base);
-    // 首次还没有线路表时直接用静态线路开打，发现放后台：
-    // 静态里 103 那条是实测能通的，等发现只会白等好几秒。
+    // 首次还没有线路表时，先同步发现一次（带超时保护），拿配置下发的活线；
+    // 发现不到再回退静态线路。
     if (_bases.isEmpty) {
-      unawaited(_discover());
-      for (final base in _expandBases(_staticHosts)) {
-        if (seen.add(base)) out.add(base);
-      }
-      return out;
+      await _discover();
     }
     final known = _bases.isNotEmpty ? _bases : _staticHosts;
     for (final base in _expandBases(known)) {
@@ -360,7 +375,7 @@ class BantangLive {
       final results = await Future.wait(<Future<_Resp>>[
         _fetch('$_kkEntry/api/common/domain_config'),
         _fetch(_npmInfo),
-      ]);
+      ]).timeout(const Duration(seconds: 12), onTimeout: () => <_Resp>[]);
       final hosts = <String>[];
       for (final r in results) {
         if (r.status >= 200 && r.status < 300) {
@@ -368,6 +383,8 @@ class BantangLive {
         }
       }
       hosts.addAll(_staticHosts);
+      // kk 入口本身在线，作为兜底候选一并纳入，避免配置下发的线路全挂时无路可试。
+      hosts.add(_kkEntry);
       var bases = _expandBases(hosts);
       final hot = bases.where((b) => b.contains('103.44.236.131')).toList();
       final rest = bases.where((b) => !b.contains('103.44.236.131')).toList();
@@ -375,8 +392,9 @@ class BantangLive {
       if (bases.length > 10) bases = bases.sublist(0, 10);
       _bases = bases;
       _basesAt = DateTime.now().millisecondsSinceEpoch;
-    } catch (_) {
-      // 发现失败就继续用静态线路
+      DiaryService.add('[Bantang] 线路发现：${bases.length} 条 → ${bases.join(' , ')}');
+    } catch (e) {
+      DiaryService.add('[Bantang] 线路发现异常：$e');
     } finally {
       _discovering = false;
     }
