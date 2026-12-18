@@ -22,12 +22,15 @@ func TestDiagnosticLogKeepsTwoFiles(t *testing.T) {
 	if _, err := os.Stat(legacy); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("legacy backup still exists or could not be checked: %v", err)
 	}
+	// 用很小的轮转阈值，便于在测试里触发“当前日志滚成 .1”的路径，
+	// 产品默认阈值仍由 diagnosticLogBytes 控制。
+	log.limit = 256
 	event := diagnosticEvent{Event: "video.decoder", Message: "hwdec=videotoolbox"}
 	if err := log.write(event); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if err := os.Truncate(log.path, 10*1024*1024); err != nil {
+		if err := os.Truncate(log.path, 200); err != nil {
 			t.Fatal(err)
 		}
 		if err := log.write(event); err != nil {
@@ -46,8 +49,8 @@ func TestDiagnosticLogKeepsTwoFiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if info.Size() > 10*1024*1024 {
-			t.Errorf("%s exceeds 10 MiB: %d bytes", file.Name(), info.Size())
+		if info.Size() > 256 {
+			t.Errorf("%s exceeds limit: %d bytes", file.Name(), info.Size())
 		}
 	}
 }

@@ -2548,7 +2548,9 @@ function __catvodAdapt(SpiderClass, extend) {
       // 或 key 直接是 hex/base64。取出 16 字节内容密钥转 cencKey，
       // 宿主流代理据此解密 CENC mp4；丢掉就是黑屏 0:00。
       const cencKey = __cvClearkeyBytes(data.drm);
-      if (cencKey) media.cencKey = cencKey;
+      // 给 Go 的 CENCKey 是 []byte，只认 base64 字符串；直接塞 goja
+      // Uint8Array 会被 JSON 序列化成索引对象，反序列化到 []byte 报错。
+      if (cencKey) media.cencKey = host.base64Encode(cencKey);
       return media;
     },
   };

@@ -1956,6 +1956,18 @@ class PlaybackSession extends ChangeNotifier {
         await platform.setProperty(entry.key, entry.value);
       } catch (_) {}
     }
+    // 把实际生效的缓冲档位与关键缓存参数落诊断，便于真机对照确认大缓冲档
+    // 确实生效（cache-secs / 内存上限 / 预读窗口 / 流缓冲 / 超时）。
+    unawaited(
+      _recordVideoDiagnostic(
+        'configure cache=${liveStream ? 'live' : bufferMode.name} '
+        'cache-secs=${cacheProfile['cache-secs']} '
+        'demuxer-max-bytes=${cacheProfile['demuxer-max-bytes']} '
+        'demuxer-readahead-secs=${cacheProfile['demuxer-readahead-secs']} '
+        'stream-buffer-size=${cacheProfile['stream-buffer-size']} '
+        'network-timeout=${cacheProfile['network-timeout'] ?? (liveStream ? '8' : '30')}',
+      ),
+    );
     if (Platform.isLinux) {
       await platform.setProperty('audio-stream-silence', 'yes');
     }

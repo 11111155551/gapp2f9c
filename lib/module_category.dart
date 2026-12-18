@@ -14,32 +14,75 @@ const List<String> moduleCategories = [
   '其他',
 ];
 
+// 英文短词 ai 用边界匹配，避免子串误命中（email/air/wait/said 等）。
+final RegExp _aiRegex =
+    RegExp(r'(?<![a-z])ai(?![a-z])|人工智能|智能|生成式|一键生成');
+
 /// 按模块名称 + 描述 + 成人标记归类；命中顺序靠前者优先，都不中落「其他」。
+///
+/// 口径：先在「站名」上匹配强品牌/强信号；站名没命中再退回描述里的具体
+/// 品牌词。描述里罗列的“国产/日韩/欧美/动漫”是站内分类、不是站属性，
+/// 不作为分类依据，避免综合站被罗列词带走。
 String moduleCategoryOf({
   required String name,
   required String description,
   required bool adult,
 }) {
-  final text = '$name $description'.toLowerCase();
-  bool has(List<String> kws) => kws.any(text.contains);
+  final n = name.toLowerCase();
+  final t = '$name $description'.toLowerCase();
+  bool has(List<String> kws, String text) => kws.any(text.contains);
 
-  if (has(['动漫', '番剧', 'hanime', '动画', '漫画'])) return '动漫番剧';
-  if (has(['2048', 'ai', '智能'])) return 'AI 短剧';
+  // 1. 站名强品牌：欧美大站域名/品牌。
   if (has([
-    '日系', '日本', 'jable', 'missav', 'abjav', '321', '591', '素人',
-    '女优', '无码', 'jav', '免验证日系', '无码日系',
-  ])) return '日系AV';
-  if (has(['欧美', 'onlyfans', '白种', '拉丁', '黑人', '西语'])) {
-    return '欧美综合';
+    'xvideos', 'xvideo', 'xnxx', 'pornhub', 'xhamster', 'redtube',
+    'stripchat', 'chaturbate', 'onlyfans', 'brazzers', 'realitykings',
+    'tubesafari', 'eporner', 'porner', 'porntube',
+  ], n)) return '欧美综合';
+
+  // 2. 站名强品牌：日系。
+  if (has([
+    'jable', 'missav', 'abjav', 'jav', 'heyzo', 'carib', '1pondo',
+    'fanza', 'javmap', 'tokyo', 'go2av', 'javbus', '10musume',
+  ], n)) return '日系AV';
+
+  // 3. 站名强品牌：国产。
+  if (has([
+    '麻豆', '蜜桃', '果冻', '天美', '精东', '国产', '少妇', '熟女', '大妈',
+    '黑料', '吃瓜', '爆料', '网曝', '今日看料', '不打烊', '911', '91',
+    '6chua', '肉视频',
+  ], n)) return '国产成人';
+
+  // 4. 站名强信号：动漫（先于影视，避免 hanime/hentai/里番被 tv/短剧带走）。
+  if (has([
+    '动漫', '番剧', 'hanime', 'hentai', '动画', '漫画', '禁漫', '里番', 'cg',
+  ], n)) return '动漫番剧';
+
+  // 5. AI 生成短剧（先于影视，避免“AI短剧”被“短剧”带到影视点播）。
+  if (_aiRegex.hasMatch(n)) return 'AI 短剧';
+
+  // 6. 站名强信号：影视。
+  if (has([
+    '短剧', '影视', '影院', '点播', '电影', '剧场', '剧迷', '爱剧',
+    '黄果', '红果', '绿果', '芽果', '橙果', '爱果', '花都', 'tv',
+  ], n)) return '影视点播';
+
+  // 7. 站名没命中，退回描述里的具体品牌词；描述罗列的地域/分类词不可靠。
+  if (has([
+    'xvideos', 'xnxx', 'pornhub', 'xhamster', 'redtube', 'onlyfans',
+    'eporner', 'porner',
+  ], t)) return '欧美综合';
+  if (has(['jable', 'missav', 'abjav', 'jav', '女优', '无码', 'heyzo'], t)) {
+    return '日系AV';
   }
-  if (has([
-    '国产', '中文', '少妇', '91', '6chua', '肉视频', '熟女', '大妈',
-    '台湾', '香港', '国产成人',
-  ])) return '国产成人';
-  if (has([
-    '短剧', '影视', '影院', '点播', '4k', '花都', '黄果', '红果', '绿果',
-    '芽果', '橙果', '爱果', '果', 'tv', '电影',
-  ])) return '影视点播';
+  if (has(['麻豆', '黑料', '吃瓜', '爆料', '蜜桃', '果冻', '天美', '精东'], t)) {
+    return '国产成人';
+  }
+  if (_aiRegex.hasMatch(t)) return 'AI 短剧';
+  if (has(['动漫', '番剧', 'hanime', 'hentai', '动画', '漫画'], t)) {
+    return '动漫番剧';
+  }
+  if (has(['短剧', '影视', '影院', '点播', '电影'], t)) return '影视点播';
+
   if (adult) return '综合成人';
   return '其他';
 }

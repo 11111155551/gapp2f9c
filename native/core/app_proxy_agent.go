@@ -616,15 +616,19 @@ func (agent *proxyAgent) xrayEndpointFor(node proxyNode) (*xrayEndpoint, error) 
 }
 
 // singboxEndpointFor 按节点取（或新建）sing-box 内核实例，同一节点复用。
+// 构造/启动放锁外完成：内核 new/start 可能阻塞或耗时，不能在持有 agent.mu
+// 时等待，否则会卡住其它代理操作（启停、切换、自愈、端口探测）。
 func (agent *proxyAgent) singboxEndpointFor(node proxyNode) (*singboxEndpoint, error) {
 	agent.mu.Lock()
-	defer agent.mu.Unlock()
 	if agent.singboxByID == nil {
 		agent.singboxByID = map[string]*singboxEndpoint{}
 	}
 	if ep, ok := agent.singboxByID[node.ID]; ok {
+		agent.mu.Unlock()
 		return ep, nil
 	}
+	agent.mu.Unlock()
+
 	resolved := resolveNodeServerForXray(node)
 	cacheDir := ""
 	if agent.engine != nil {
@@ -648,7 +652,15 @@ func (agent *proxyAgent) singboxEndpointFor(node proxyNode) (*singboxEndpoint, e
 			agent.diagRaw("error", "proxy.dial", node.Server, "sing-box 实例构造失败："+nodeBrief(node)+"｜"+Truncate(r.err.Error(), 200))
 			return nil, r.err
 		}
+		agent.mu.Lock()
+		// 并发下同节点可能已被别的调用写过缓存；保留先到的实例，关掉重复构造的。
+		if existing, ok := agent.singboxByID[node.ID]; ok {
+			agent.mu.Unlock()
+			r.ep.close()
+			return existing, nil
+		}
 		agent.singboxByID[node.ID] = r.ep
+		agent.mu.Unlock()
 		sbParam := "sing-box 出站参数：" + nodeParamMsg(resolved)
 		agent.diagRaw("info", "proxy.dial", node.Server, "sing-box 实例就绪："+nodeBrief(node))
 		agent.diagRaw("info", "proxy.dial", node.Server, sbParam)

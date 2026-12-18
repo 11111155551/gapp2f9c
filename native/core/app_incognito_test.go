@@ -37,6 +37,9 @@ func TestNativeIncognitoPreventsDiskWritesAndClearsMemory(t *testing.T) {
 		providers:   map[string]Provider{"adult1": adultProvider, "normal1": normalProvider},
 		diagnostics: newDiagnosticLog(directory),
 	}
+	// 测试要验证“隐身拦截 / 离开后恢复写盘”，前提是诊断日志总开关打开；
+	// 产品默认关闭，这里显式开启以免被 loggingOn() 挡掉。
+	downloader.setLogging(true)
 	engine := &nativeEngine{
 		downloader:     downloader,
 		directory:      directory,
