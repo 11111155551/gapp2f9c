@@ -743,6 +743,94 @@ func (agent *proxyAgent) dropSingboxEndpoint(id string) {
 	}
 }
 
+// dropXrayEndpoint 移除并关闭指定节点的 xray 实例。拨号/握手失败后调用，
+// 避免坏实例留在缓存里下次还先撞一次超时才回退。
+func (agent *proxyAgent) dropXrayEndpoint(id string) {
+	agent.mu.Lock()
+	ep, ok := agent.xrayByID[id]
+	if ok {
+		delete(agent.xrayByID, id)
+	}
+	agent.mu.Unlock()
+	if ep != nil {
+		ep.close()
+	}
+}
+
+// probeXrayEndpoint 经给定 xray 实例拨一次探测站，读到 HTTP 响应首行即认为隧道可用。
+// 用于 Reality 节点在正式拨号前判断认证是否被前置 ALB/CDN 终结；探测连接用完即关。
+func (agent *proxyAgent) probeXrayEndpoint(ctx context.Context, ep *xrayEndpoint) bool {
+	target := proxyParseProbeURL(agent.settings.MeasureURL)
+	probeCtx, cancel := context.WithTimeout(ctx, proxyMeasureTimeout)
+	defer cancel()
+	conn, err := ep.dial(probeCtx, target.addr)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(proxyMeasureTimeout))
+	if _, err := io.WriteString(conn,
+		"GET "+target.path+" HTTP/1.1\r\nHost: "+target.hostHead+"\r\n"+
+			"User-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n"); err != nil {
+		return false
+	}
+	reader := bufio.NewReader(io.LimitReader(conn, 512))
+	line, err := reader.ReadString('\n')
+	return err == nil && strings.HasPrefix(line, "HTTP/")
+}
+
+// dialXrayTLSFallback 把 Reality 节点降级为普通 TLS：保留 SNI/指纹/flow，
+// 去掉 Reality 公钥/shortId，用 xray 重建一份 TLS 出站实例拨号。
+func (agent *proxyAgent) dialXrayTLSFallback(ctx context.Context, node proxyNode, target string) (net.Conn, error) {
+	tlsNode := node
+	tlsNode.Security = "tls"
+	tlsNode.PublicKey = ""
+	tlsNode.ShortID = ""
+	// ID 由含 Security 的字段哈希而来，降级后必须重算，否则 reality 实例与
+	// TLS 副本会落在同一缓存键下互相覆盖。
+	tlsNode.ID = proxyNodeID(tlsNode)
+	ep, err := agent.xrayEndpointFor(tlsNode)
+	if err != nil {
+		return nil, err
+	}
+	// 降级实例也先探一次，确认隧道真的通再返回正式连接；不通就清掉坏实例。
+	if !agent.probeXrayEndpoint(ctx, ep) {
+		agent.dropXrayEndpoint(tlsNode.ID)
+		return nil, errors.New("降级普通 TLS 后隧道仍无响应：" + nodeBrief(node))
+	}
+	return ep.dial(ctx, target)
+}
+
+// dialXrayNode 走 xray 成熟内核拨号。Reality 节点若被前置 ALB/CDN 终结 TLS
+// （Reality 认证被拒、隧道无响应），自动降级成普通 TLS 出站再试一次；
+// 真 Reality 节点认证一次通过，不会进入降级分支。其余协议行为保持不变。
+func (agent *proxyAgent) dialXrayNode(ctx context.Context, node proxyNode, target string) (net.Conn, error) {
+	ep, err := agent.xrayEndpointFor(node)
+	if err != nil {
+		// 实例构造就失败：Reality 节点换 TLS 副本重试一次。
+		if node.Security == "reality" {
+			return agent.dialXrayTLSFallback(ctx, node, target)
+		}
+		return nil, err
+	}
+
+	// 非 Reality 节点：保持原有行为，拨号成功即返回。
+	if node.Security != "reality" {
+		return ep.dial(ctx, target)
+	}
+
+	// Reality 节点：先探一次隧道，认证被前置 ALB 拒绝时探测无响应。
+	if agent.probeXrayEndpoint(ctx, ep) {
+		return ep.dial(ctx, target)
+	}
+
+	agent.diagRaw("warning", "proxy.dial", node.Server,
+		"Reality 认证被拒（疑似前置 ALB/CDN 终结 TLS），降级普通 TLS 重试："+nodeBrief(node))
+	agent.note("[proxy.dial] Reality 降级 TLS：" + nodeBrief(node))
+	agent.dropXrayEndpoint(node.ID)
+	return agent.dialXrayTLSFallback(ctx, node, target)
+}
+
 // xrayDiagnosticSink 把 xray/sing-box 内核的出站握手/传输错误接到诊断文件，
 // 避免真机上只看到首包 EOF、拿不到 Reality/VLESS 层的真实原因。
 // 注意：内核回调可能发生在持锁构造/拨号路径上，这里只写诊断文件、不碰
@@ -784,11 +872,7 @@ func (agent *proxyAgent) dialThroughNode(ctx context.Context, node proxyNode, ta
 			}
 			// sing-box 构造/拨号失败：回退 xray 出站兜底，不阻断整条链路。
 		}
-		ep, err := agent.xrayEndpointFor(node)
-		if err != nil {
-			return nil, err
-		}
-		conn, dErr := ep.dial(ctx, target)
+		conn, dErr := agent.dialXrayNode(ctx, node, target)
 		if dErr != nil {
 			msg := "xray 拨号失败：" + Truncate(dErr.Error(), 200)
 			agent.diagRaw("warning", "proxy.dial", node.Server, msg)
