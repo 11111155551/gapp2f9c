@@ -207,6 +207,8 @@ type proxyLastRoute struct {
 type proxyAgentStatus struct {
 	Running          bool             `json:"running"`
 	Enabled          bool             `json:"enabled"`
+	// Testing 表示后台测速正在进行，前端据此持续轮询刷新。
+	Testing          bool             `json:"testing"`
 	Port             int              `json:"port"`
 	// WebPort 是 HTTP CONNECT 端口，内嵌浏览器用它走代理。
 	WebPort          int              `json:"webPort"`
@@ -245,6 +247,8 @@ type proxyAgent struct {
 	lastError string
 	logs      []string
 	importing bool
+	// speedTesting 标记后台测速是否正在跑，避免重复触发叠跑。
+	speedTesting bool
 
 	trafficMu   sync.Mutex
 	traffic     map[string]*proxyTrafficCounter
@@ -1426,6 +1430,7 @@ func (agent *proxyAgent) statusLocked() proxyAgentStatus {
 	status := proxyAgentStatus{
 		Running:          agent.running,
 		Enabled:          agent.settings.Enabled,
+		Testing:          agent.speedTesting,
 		Port:             agent.settings.Port,
 		WebPort:          agent.webPort,
 		SubscriptionURL:  agent.settings.SubscriptionURL,
@@ -2090,7 +2095,6 @@ func (agent *proxyAgent) speedTest(ids []string) proxyAgentStatus {
 	agent.note(fmt.Sprintf("测速开始：本次指定 %d 个，库内 %d 个（可测 %d）", len(ids), len(agent.settings.Nodes), supportedTotal))
 	if agent.settings.Delays == nil {
 		agent.settings.Delays = map[string]int{}
-	agent.settings.Errors = map[string]string{}
 	}
 	if agent.settings.Errors == nil {
 		agent.settings.Errors = map[string]string{}
@@ -2101,63 +2105,72 @@ func (agent *proxyAgent) speedTest(ids []string) proxyAgentStatus {
 	}
 	measureMethod := proxyNormalizeMeasureMethod(agent.settings.MeasureMethod)
 	measureURL := proxyMeasureURLOrDefault(agent.settings.MeasureURL)
+	busy := agent.speedTesting
 	agent.mu.Unlock()
-	if len(nodes) == 0 {
+
+	if len(nodes) == 0 || busy {
 		return agent.status()
 	}
-	semaphore := make(chan struct{}, proxyAgentSpeedLimit)
-	var wait sync.WaitGroup
-	var results sync.Map
-	for _, node := range nodes {
-		wait.Add(1)
-		go func(node proxyNode) {
-			defer wait.Done()
-			semaphore <- struct{}{}
-			defer func() { <-semaphore }()
-			delay, reason := proxyMeasureDelay(agent, node, measureMethod, measureURL)
-			results.Store(node.ID, proxyMeasureResult{Delay: delay, Reason: reason})
-		}(node)
-	}
-	wait.Wait()
+
 	agent.mu.Lock()
-	reachable := 0
-	results.Range(func(key, value any) bool {
-		result := value.(proxyMeasureResult)
-		agent.settings.Delays[key.(string)] = result.Delay
-		if result.Delay > 0 {
-			reachable++
-			delete(agent.settings.Errors, key.(string))
-		} else if result.Reason != "" {
-			agent.settings.Errors[key.(string)] = result.Reason
-		}
-		return true
-	})
-	agent.note(fmt.Sprintf("测速完成：%d/%d 可用", reachable, len(nodes)))
-	if reachable < len(nodes) {
-		names := make([]string, 0, 3)
-		for _, node := range nodes {
-			if agent.settings.Delays[node.ID] > 0 {
-				continue
-			}
-			reason := agent.settings.Errors[node.ID]
-			if reason == "" {
-				reason = "无响应"
-			}
-			names = append(names, node.displayName()+"："+reason)
-			if len(names) >= 3 {
-				break
-			}
-		}
-		if len(names) > 0 {
-			agent.note("不可用原因 " + strings.Join(names, "；"))
-		}
-	}
-	// 测速完成后，自动优选打开就把主用节点补位到最快可用的。
-	agent.autoSelectBestLocked("测速优选")
-	agent.saveLocked()
-	status := agent.statusLocked()
+	agent.speedTesting = true
 	agent.mu.Unlock()
-	return status
+
+	// 异步跑测速：命令立刻返回，不阻塞原生通道（前端调用有 70s 超时）；
+	// 每个节点测完就回写 Delays/Errors，前端轮询 status 渐进看到结果。
+	go func() {
+		semaphore := make(chan struct{}, proxyAgentSpeedLimit)
+		var wait sync.WaitGroup
+		var reachable int32
+		for _, node := range nodes {
+			wait.Add(1)
+			go func(node proxyNode) {
+				defer wait.Done()
+				semaphore <- struct{}{}
+				defer func() { <-semaphore }()
+				delay, reason := proxyMeasureDelay(agent, node, measureMethod, measureURL)
+				agent.mu.Lock()
+				agent.settings.Delays[node.ID] = delay
+				if delay > 0 {
+					atomic.AddInt32(&reachable, 1)
+					delete(agent.settings.Errors, node.ID)
+				} else if reason != "" {
+					agent.settings.Errors[node.ID] = reason
+				}
+				agent.mu.Unlock()
+			}(node)
+		}
+		wait.Wait()
+
+		agent.mu.Lock()
+		agent.speedTesting = false
+		agent.note(fmt.Sprintf("测速完成：%d/%d 可用", reachable, len(nodes)))
+		if int(reachable) < len(nodes) {
+			names := make([]string, 0, 3)
+			for _, node := range nodes {
+				if agent.settings.Delays[node.ID] > 0 {
+					continue
+				}
+				reason := agent.settings.Errors[node.ID]
+				if reason == "" {
+					reason = "无响应"
+				}
+				names = append(names, node.displayName()+"："+reason)
+				if len(names) >= 3 {
+					break
+				}
+			}
+			if len(names) > 0 {
+				agent.note("不可用原因 " + strings.Join(names, "；"))
+			}
+		}
+		// 测速完成后，自动优选打开就把主用节点补位到最快可用的。
+		agent.autoSelectBestLocked("测速优选")
+		agent.saveLocked()
+		agent.mu.Unlock()
+	}()
+
+	return agent.status()
 }
 
 func proxyModeLabel(mode string) string {

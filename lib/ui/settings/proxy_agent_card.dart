@@ -226,8 +226,8 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
     }
   }
 
-  /// 一键测速：后端一次遍历全部可测节点、内部并发控制，前端在等待期间定时
-  /// 拉状态渐进刷新，已测完的节点立刻显示延迟/原因。[onlyFailed] 为真时只
+  /// 一键测速：后端异步遍历全部可测节点、内部并发控制；命令立刻返回，前端
+  /// 定时轮询状态渐进刷新，直到后端 `testing` 结束。[onlyFailed] 为真时只
   /// 重测上一轮失败的节点（机场偶发限流时很有用）。
   Future<void> _speedTest({bool onlyFailed = false}) async {
     if (_busy) return;
@@ -244,23 +244,27 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
       _expanded = true;
     });
     Timer? poll;
+    final done = Completer<void>();
+    var sawTesting = false;
     try {
-      // 全量传空 ids，由后端遍历全部可测节点；onlyFailed 才传失败节点切片。
-      final future = _repository.proxyAgentSpeedTest(onlyFailed ? ids : const []);
-      // 等待后端测速期间，定时拉一次状态，让已测节点渐进显示，不必等全部跑完。
+      // 后端异步跑测速，这里不阻塞等待，靠轮询 status 的 testing 标志收尾。
+      unawaited(_repository.proxyAgentSpeedTest(onlyFailed ? ids : const []));
       poll = Timer.periodic(const Duration(milliseconds: 1200), (_) async {
         if (!mounted) return;
         final s = await _repository.proxyAgentStatus();
         if (!mounted) return;
         setState(() => _state = s);
+        if (s.testing) {
+          sawTesting = true;
+        } else if (sawTesting && !done.isCompleted) {
+          done.complete();
+        }
       });
-      final state = await future;
-      poll.cancel();
+      // 兜底：后端标志位异常时最多等 180 秒，避免一直转圈。
+      await done.future.timeout(const Duration(seconds: 180), onTimeout: () {});
+      poll?.cancel();
       if (!mounted) return;
-      setState(() {
-        _state = state;
-        _busyLabel = tr('测速完成 {0}', [ids.length]);
-      });
+      setState(() => _busyLabel = tr('测速完成 {0}', [ids.length]));
     } catch (failure) {
       if (mounted) setState(() => _error = '$failure');
     } finally {
