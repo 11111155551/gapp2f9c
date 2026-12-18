@@ -226,9 +226,9 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
     }
   }
 
-  /// 分批测速：每批 10 个，后端测完一批就回传并刷新列表，已测完的节点立刻显示
-  /// 延迟/原因，不用等 55 个全部跑完。
-  /// [onlyFailed] 为真时只重测上一轮失败的节点（机场偶发限流时很有用）。
+  /// 一键测速：后端一次遍历全部可测节点、内部并发控制，前端在等待期间定时
+  /// 拉状态渐进刷新，已测完的节点立刻显示延迟/原因。[onlyFailed] 为真时只
+  /// 重测上一轮失败的节点（机场偶发限流时很有用）。
   Future<void> _speedTest({bool onlyFailed = false}) async {
     if (_busy) return;
     final ids = [
@@ -243,23 +243,28 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
       _error = '';
       _expanded = true;
     });
-    const batch = 10;
+    Timer? poll;
     try {
-      for (var start = 0; start < ids.length; start += batch) {
-        final end = start + batch > ids.length ? ids.length : start + batch;
-        final slice = ids.sublist(start, end);
-        final state = await _repository.proxyAgentSpeedTest(slice);
+      // 全量传空 ids，由后端遍历全部可测节点；onlyFailed 才传失败节点切片。
+      final future = _repository.proxyAgentSpeedTest(onlyFailed ? ids : const []);
+      // 等待后端测速期间，定时拉一次状态，让已测节点渐进显示，不必等全部跑完。
+      poll = Timer.periodic(const Duration(milliseconds: 1200), (_) async {
         if (!mounted) return;
-        setState(() {
-          _state = state;
-          _busyLabel = tr('测速中 {0}/{1}', [end, ids.length]);
-        });
-        // 批与批之间喘一口气，别把机场打出 503。
-        await Future.delayed(const Duration(milliseconds: 150));
-      }
+        final s = await _repository.proxyAgentStatus();
+        if (!mounted) return;
+        setState(() => _state = s);
+      });
+      final state = await future;
+      poll.cancel();
+      if (!mounted) return;
+      setState(() {
+        _state = state;
+        _busyLabel = tr('测速完成 {0}', [ids.length]);
+      });
     } catch (failure) {
       if (mounted) setState(() => _error = '$failure');
     } finally {
+      poll?.cancel();
       if (mounted) {
         setState(() {
           _busy = false;
