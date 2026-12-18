@@ -1803,8 +1803,8 @@ class _ModulesPageState extends State<ModulesPage>
       else if (entries.isEmpty && listed.isNotEmpty)
         _Note(tr('这里的模块都需登录，已隐藏；打开上面的开关可查看。'))
       else
-        for (final category in moduleCategories) ...[
-          if (_categoryFilter != null && category != _categoryFilter) continue;
+        for (final category in moduleCategories)
+          if (_categoryFilter == null || category == _categoryFilter) ...[
           if ((byCategory[category] ?? const []).isNotEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
