@@ -4,6 +4,7 @@ import '../../app_language.dart';
 import '../../core_bridge.dart';
 import '../../local_store.dart';
 import '../../module_bundle_update.dart';
+import '../../module_category.dart';
 
 /// 模块更新页：分「可更新」「新增」「已是最新」三栏。
 /// 可更新和新增默认全勾；已是最新那一栏也能勾，勾上就是强制重装
@@ -526,40 +527,86 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
         ),
         const Divider(height: 1),
         Expanded(
-          child: ListView.separated(
-            itemCount: items.length,
-            separatorBuilder: (context, index) => const Divider(height: 1),
-            itemBuilder: (context, index) {
-              final item = items[index];
-              return CheckboxListTile(
-                value: _picked.contains(item.id),
-                onChanged: _installing
-                    ? null
-                    : (value) => setState(() {
-                        if (value == true) {
-                          _picked.add(item.id);
-                        } else {
-                          _picked.remove(item.id);
-                        }
-                      }),
-                title: Text(item.name),
-                subtitle: Text(_subtitle(item)),
-                secondary: badge && item.isNew
-                    ? Chip(
-                        label: Text(
-                          tr('新增'),
-                          style: theme.textTheme.labelSmall,
-                        ),
-                        visualDensity: VisualDensity.compact,
-                        padding: EdgeInsets.zero,
-                      )
-                    : null,
-                controlAffinity: ListTileControlAffinity.leading,
-              );
-            },
-          ),
+          child: ListView(children: _groupedTiles(theme, items, badge)),
         ),
       ],
+    );
+  }
+
+  /// 按固定分类顺序把条目分组：每组先一个小标题，再列该组模块。
+  List<Widget> _groupedTiles(
+    ThemeData theme,
+    List<ModuleBundlePending> items,
+    bool badge,
+  ) {
+    final groups = <String, List<ModuleBundlePending>>{};
+    for (final item in items) {
+      groups.putIfAbsent(item.category, () => []).add(item);
+    }
+    final children = <Widget>[];
+    for (final category in moduleCategories) {
+      final group = groups[category];
+      if (group == null || group.isEmpty) continue;
+      children.add(
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+          child: Text(
+            tr('{0}（{1}）', [category, group.length]),
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
+        ),
+      );
+      for (final item in group) {
+        children.add(_tile(theme, item, badge));
+      }
+    }
+    // 兜底：清单里出现不在固定类目内的分类，单独归到最后一组。
+    final extra = [
+      for (final entry in groups.entries)
+        if (!moduleCategories.contains(entry.key)) ...entry.value,
+    ];
+    if (extra.isNotEmpty) {
+      children.add(
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+          child: Text(
+            tr('{0}（{1}）', ['其他', extra.length]),
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
+        ),
+      );
+      for (final item in extra) {
+        children.add(_tile(theme, item, badge));
+      }
+    }
+    return children;
+  }
+
+  Widget _tile(ThemeData theme, ModuleBundlePending item, bool badge) {
+    return CheckboxListTile(
+      value: _picked.contains(item.id),
+      onChanged: _installing
+          ? null
+          : (value) => setState(() {
+              if (value == true) {
+                _picked.add(item.id);
+              } else {
+                _picked.remove(item.id);
+              }
+            }),
+      title: Text(item.name),
+      subtitle: Text(_subtitle(item)),
+      secondary: badge && item.isNew
+          ? Chip(
+              label: Text(
+                tr('新增'),
+                style: theme.textTheme.labelSmall,
+              ),
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+            )
+          : null,
+      controlAffinity: ListTileControlAffinity.leading,
     );
   }
 }

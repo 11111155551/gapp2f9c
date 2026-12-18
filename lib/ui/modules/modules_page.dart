@@ -17,6 +17,7 @@ import '../../local_store.dart';
 import '../../models.dart';
 import '../../module_auto_update.dart';
 import '../../module_bundle_update.dart';
+import '../../module_category.dart';
 import '../../python_spider_host.dart';
 import '../../source_modules.dart';
 import '../app_scope.dart';
@@ -1700,7 +1701,14 @@ class _ModulesPageState extends State<ModulesPage>
     // 按内容细分分组：在线仓库与内置页都按这套类目归并展示。
     final byCategory = <String, List<ModuleIndexEntry>>{};
     for (final entry in entries) {
-      byCategory.putIfAbsent(moduleCategoryOf(entry), () => []).add(entry);
+      byCategory.putIfAbsent(
+        moduleCategoryOf(
+          name: entry.name,
+          description: entry.description,
+          adult: entry.adult,
+        ),
+        () => [],
+      ).add(entry);
     }
     return _list([
       if (!bundled) ...[
@@ -2519,42 +2527,6 @@ class _ModuleCard extends StatelessWidget {
   _ => (settingsIconFor(name), settingsIconColor(name)),
 };
 
-/// 在线仓库模块分组顺序（按名称/描述/成人标记细分归类）。
-const List<String> moduleCategories = [
-  '影视点播',
-  'AI 短剧',
-  '日系AV',
-  '欧美综合',
-  '国产成人',
-  '动漫番剧',
-  '综合成人',
-  '其他',
-];
-
-/// 按模块名称、描述与成人标记细分归类，无法归入既有类目的落到「其他」。
-String moduleCategoryOf(ModuleIndexEntry entry) {
-  final text = '${entry.name} ${entry.description}'.toLowerCase();
-  bool has(List<String> kws) => kws.any(text.contains);
-  if (has(['动漫', '番剧', 'hanime', '动画', '漫画'])) return '动漫番剧';
-  if (has(['2048', 'ai', '智能'])) return 'AI 短剧';
-  if (has([
-    '日系', '日本', 'jable', 'missav', 'abjav', '321', '591', '素人',
-    '女优', '无码', 'jav', '免验证日系', '无码日系',
-  ])) return '日系AV';
-  if (has(['欧美', 'onlyfans', '白种', '拉丁', '黑人', '西语'])) {
-    return '欧美综合';
-  }
-  if (has([
-    '国产', '中文', '少妇', '91', '6chua', '肉视频', '熟女', '大妈',
-    '台湾', '香港', '国产成人',
-  ])) return '国产成人';
-  if (has([
-    '短剧', '影视', '影院', '点播', '4k', '花都', '黄果', '红果', '绿果',
-    '芽果', '橙果', '爱果', '果', 'tv', '电影',
-  ])) return '影视点播';
-  if (entry.adult) return '综合成人';
-  return '其他';
-}
 
 ButtonStyle _cardButton(ColorScheme colors, {bool primary = false}) =>
     FilledButton.styleFrom(

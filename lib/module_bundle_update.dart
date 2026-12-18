@@ -6,6 +6,7 @@ import 'app_language.dart';
 import 'core_bridge.dart';
 import 'diary_service.dart';
 import 'local_store.dart';
+import 'module_category.dart';
 import 'source_modules.dart';
 import 'ui/modules/module_bundle.dart';
 import 'ui/modules/module_install.dart';
@@ -135,6 +136,10 @@ class ModuleBundleManifest {
         name: '${value['name'] ?? id}',
         version: '${value['version'] ?? ''}',
         file: '${value['file'] ?? ''}',
+        description: '${value['description'] ?? ''}',
+        adult: value['adult'] == true,
+        api: value['api'] is int ? value['api'] as int : 1,
+        category: '${value['category'] ?? '其他'}',
       );
     }
     if (entries.isEmpty) return null;
@@ -147,12 +152,20 @@ class ModuleBundleEntry {
     required this.name,
     required this.version,
     required this.file,
+    this.description = '',
+    this.adult = false,
+    this.api = 1,
+    this.category = '其他',
   });
   final String name;
   final String version;
 
   /// 整包里的文件名（modules/ 下面那个 zip 的名字）。
   final String file;
+  final String description;
+  final bool adult;
+  final int api;
+  final String category;
 }
 
 /// 一次比对的结论：报给界面的数字 + 真正要装的文件名。
@@ -369,6 +382,13 @@ abstract final class ModuleBundleUpdate {
             hosts: source.hosts,
             entry: entry,
             indexUrl: source.indexUrl,
+            category: moduleCategoryOf(
+              name: entry.name,
+              description: entry.description,
+              adult: entry.adult,
+            ),
+            description: entry.description,
+            adult: entry.adult,
           );
           final previous = best[entry.id];
           if (previous == null ||
@@ -398,6 +418,9 @@ abstract final class ModuleBundleUpdate {
               _compareVersion(entry.value.version, current) > 0,
           sourceLabel: source.label,
           hosts: source.hosts,
+          category: entry.value.category,
+          description: entry.value.description,
+          adult: entry.value.adult,
         );
         final previous = best[entry.key];
         if (previous == null ||
@@ -811,6 +834,9 @@ class ModuleBundlePending {
     this.sourceLabel = '个人仓库',
     this.entry,
     this.indexUrl = '',
+    this.category = '其他',
+    this.description = '',
+    this.adult = false,
     List<String>? hosts,
   }) : hosts = hosts ?? ModuleBundleSource.own.hosts;
 
@@ -844,4 +870,9 @@ class ModuleBundlePending {
 
   /// 逐模块索引地址（index 型）。
   final String indexUrl;
+
+  /// 内容分类（影视/AI/日系/...）。
+  final String category;
+  final String description;
+  final bool adult;
 }
