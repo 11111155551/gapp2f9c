@@ -882,6 +882,12 @@ func proxyReadVLESSResponseHeader(conn net.Conn) error {
 	if _, err := io.ReadFull(conn, head); err != nil {
 		return err
 	}
+	// head[0] 是 VLESS 响应版本，规范值为 0；非 0 说明对端回的不是 VLESS 隧道
+	// （常见于节点前置 ALB/CDN 把流量转到伪装站，回了 HTTP 首字节）。这里必须
+	// 拦下，否则伪装站响应会被当成代理数据继续读，拨号/测速把死节点误判成可用。
+	if head[0] != 0 {
+		return fmt.Errorf("VLESS 响应版本不符（收到 0x%02X，期望 0x00）：对端未走代理隧道", head[0])
+	}
 	if head[1] == 0 {
 		return nil
 	}
