@@ -71,3 +71,49 @@ func TestSubscriptionLegacyMigratedOnLoad(t *testing.T) {
 		t.Fatalf("激活应指向迁移条目，实际 %s", a.settings.ActiveSubscription)
 	}
 }
+
+func TestIsValidUnicastIP(t *testing.T) {
+	invalid := []string{
+		"0.0.0.0", "0.1.2.3", "127.0.0.1", "169.254.1.1",
+		"224.0.0.1", "255.255.255.255", "240.1.2.3",
+		"", "not-an-ip", "::1",
+	}
+	for _, ip := range invalid {
+		if isValidUnicastIP(ip) {
+			t.Errorf("无效地址应被过滤：%q", ip)
+		}
+	}
+	valid := []string{"8.8.8.8", "1.1.1.1", "10.0.0.1", "2606:4700::4700"}
+	for _, ip := range valid {
+		if !isValidUnicastIP(ip) {
+			t.Errorf("合法地址应保留：%q", ip)
+		}
+	}
+}
+
+func TestSubscriptionDeletePersistsOnLoad(t *testing.T) {
+	dir := t.TempDir()
+	a := &proxyAgent{engine: &nativeEngine{directory: dir}}
+	a.load()
+	a.mu.Lock()
+	a.upsertSubscriptionLocked("https://a.com/sub", "A")
+	a.upsertSubscriptionLocked("https://b.com/sub", "B")
+	a.saveLocked()
+	a.mu.Unlock()
+
+	b := &proxyAgent{engine: &nativeEngine{directory: dir}}
+	b.load()
+	if len(b.settings.Subscriptions) != 2 {
+		t.Fatalf("重载应保留 2 条，实际 %d", len(b.settings.Subscriptions))
+	}
+	b.mu.Lock()
+	b.removeSubscriptionLocked("https://b.com/sub")
+	b.saveLocked()
+	b.mu.Unlock()
+
+	c := &proxyAgent{engine: &nativeEngine{directory: dir}}
+	c.load()
+	if len(c.settings.Subscriptions) != 1 || c.settings.Subscriptions[0].URL != "https://a.com/sub" {
+		t.Fatalf("删除后重载应只剩 a，实际 %+v", c.settings.Subscriptions)
+	}
+}

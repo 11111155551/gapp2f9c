@@ -132,32 +132,62 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
     final subs = _state.subscriptions;
     if (subs.isEmpty) return const [];
     final scheme = theme.colorScheme;
+    final enabled = widget.editable && !_busy;
     return [
       for (final sub in subs)
-        SettingsTile(
-          title: sub.name.isNotEmpty
-              ? sub.name
-              : (Uri.tryParse(sub.url)?.host ?? sub.url),
-          subtitle: sub.url,
-          enabled: widget.editable && !_busy,
-          onTap: widget.editable && !_busy
-              ? () => _applySubscription(sub.url)
-              : null,
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            spacing: 4,
-            children: [
-              if (sub.url == _state.activeSubscription)
-                Icon(Icons.check_rounded, size: 20, color: scheme.primary),
-              IconButton(
-                tooltip: tr('删除订阅'),
-                onPressed: widget.editable && !_busy
-                    ? () => _deleteSubscription(sub.url)
-                    : null,
-                icon: const Icon(Icons.delete_outline_rounded, size: 20),
-                color: scheme.onSurfaceVariant,
-              ),
-            ],
+        InkWell(
+          onTap: enabled ? () => _applySubscription(sub.url) : null,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            child: Row(
+              children: [
+                Icon(Icons.link_rounded, size: 20, color: scheme.primary),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        sub.name.isNotEmpty
+                            ? sub.name
+                            : (Uri.tryParse(sub.url)?.host ?? sub.url),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium
+                            ?.copyWith(color: scheme.onSurface),
+                      ),
+                      Text(
+                        sub.url,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall
+                            ?.copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                if (sub.url == _state.activeSubscription)
+                  Icon(Icons.check_rounded, size: 20, color: scheme.primary)
+                else
+                  IconButton(
+                    tooltip: tr('切换到这条订阅'),
+                    onPressed: enabled
+                        ? () => _applySubscription(sub.url)
+                        : null,
+                    icon: const Icon(Icons.swap_horiz_rounded, size: 20),
+                    color: scheme.primary,
+                  ),
+                IconButton(
+                  tooltip: tr('删除订阅'),
+                  onPressed: enabled
+                      ? () => _deleteSubscription(sub.url)
+                      : null,
+                  icon: const Icon(Icons.delete_outline_rounded, size: 20),
+                  color: scheme.onSurfaceVariant,
+                ),
+              ],
+            ),
           ),
         ),
     ];

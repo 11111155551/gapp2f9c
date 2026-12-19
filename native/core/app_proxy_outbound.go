@@ -4,7 +4,6 @@ package core
 // 只做「本机 -> 节点 -> 目标」的最小隧道，不含分流规则、不含 TUN。
 
 import (
-	"crypto/tls"
 	"bufio"
 	"context"
 	"crypto/aes"
@@ -13,13 +12,14 @@ import (
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/sha256"
-	utls "github.com/bogdanfinn/utls"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/json"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	utls "github.com/bogdanfinn/utls"
 	"io"
 	"net"
 	"net/http"
@@ -351,7 +351,7 @@ func proxyResolveNodeHosts(ctx context.Context, host string) []string {
 	list := make([]string, 0, 8)
 	collect := func(ips []string) {
 		for _, ip := range ips {
-			if ip == "" || seen[ip] {
+			if !isValidUnicastIP(ip) || seen[ip] {
 				continue
 			}
 			seen[ip] = true
@@ -378,6 +378,28 @@ func proxyResolveNodeHosts(ctx context.Context, host string) []string {
 	}
 	proxyDNSCache.Store(host, proxyResolvedIPs{list: list, expires: time.Now().Add(5 * time.Minute)})
 	return list
+}
+
+// isValidUnicastIP 过滤 DNS 污染/劫持常返回的无效地址：0.0.0.0 未指定、
+// 环回、链路本地、组播、广播、240/4 保留段，以及非法格式。这类地址拨上去
+// 必然 connection refused，留着只会把拨号拖到无效 IP 上。
+func isValidUnicastIP(s string) bool {
+	ip := net.ParseIP(s)
+	if ip == nil {
+		return false
+	}
+	if ip.IsUnspecified() || ip.IsLoopback() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+		return false
+	}
+	v4 := ip.To4()
+	if v4 == nil {
+		return true // 合法 IPv6 全局地址
+	}
+	if v4[0] == 0 || v4[0] >= 240 { // 0.0.0.0/8 本网络段；240.0.0.0/4 保留，含 255.255.255.255
+		return false
+	}
+	return true
 }
 
 type proxyResolvedIPs struct {
@@ -843,11 +865,11 @@ func dialVLESS(ctx context.Context, node proxyNode, target string) (net.Conn, er
 	// VLESS 头的顺序是「命令、端口、地址类型、地址」，端口在地址之前。
 	body := address[:len(address)-2]
 	header := make([]byte, 0, 1+16+1+len(addons)+1+2+len(body))
-	header = append(header, 0)               // 版本
-	header = append(header, uuid...)         // 用户 id
+	header = append(header, 0)                 // 版本
+	header = append(header, uuid...)           // 用户 id
 	header = append(header, byte(len(addons))) // 附加数据长度
-	header = append(header, addons...)        // 附加数据（flow）
-	header = append(header, 0x01)            // 命令：TCP
+	header = append(header, addons...)         // 附加数据（flow）
+	header = append(header, 0x01)              // 命令：TCP
 	header = binary.BigEndian.AppendUint16(header, uint16(port))
 	header = append(header, body...)
 	conn.SetWriteDeadline(time.Now().Add(proxyDialTimeout))

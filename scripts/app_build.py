@@ -86,10 +86,25 @@ def prepare_bundled_modules(extra=()):
                 shutil.rmtree(child)
             else:
                 child.unlink()
+    selected = []
+    # 默认内置 bundled-modules/ 目录下全部模块（带 manifest.json 即纳入）；
+    # 环境变量 BUNDLED_MODULES 与 extra 作为额外追加，保持向后兼容。
+    default_dir = ROOT / 'bundled-modules'
+    if default_dir.is_dir():
+        for child in sorted(default_dir.iterdir()):
+            if child.is_dir() and (child / 'manifest.json').is_file():
+                selected.append(str(child))
     for item in [*os.environ.get('BUNDLED_MODULES', '').split(','), *extra]:
-        if not item.strip():
+        if item.strip():
+            selected.append(item.strip())
+    # 按路径去重，避免环境变量重复列出默认模块时拷两遍。
+    seen = set()
+    for item in selected:
+        item = item.strip()
+        if not item or item in seen:
             continue
-        source = Path(item.strip())
+        seen.add(item)
+        source = Path(item)
         if not source.is_absolute():
             source = ROOT / source
         missing = [name for name in MODULE_FILES if not (source / name).is_file()]

@@ -1,0 +1,25 @@
+{
+  "id": "vidhub",
+  "name": "VidHub影视",
+  "version": "1.0.0",
+  "description": "VidHub影视：电影/电视剧/综艺/动漫/短剧/纪录片分类浏览、搜索与在线播放（官网 vidhub.tv，接口版本1）",
+  "runtime": "js",
+  "api": 1,
+  "adult": false,
+  "hosts": [
+    "vidhub.tv",
+    "www.vidhub.tv",
+    "p.lzp261211.com",
+    "*.lzp261211.com",
+    "v.cdnlz28.com",
+    "*.cdnlz28.com"
+  ],
+  "capabilities": [
+    "search"
+  ],
+  "baseUrl": "https://vidhub.tv",
+  "aliases": [
+    "vidhub.tv",
+    "www.vidhub.tv"
+  ]
+}

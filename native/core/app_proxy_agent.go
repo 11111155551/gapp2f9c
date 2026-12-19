@@ -101,6 +101,10 @@ const (
 	proxyAgentMaxNodes    = 2000
 	proxyAgentMaxBody     = 8 << 20
 	proxyAgentSpeedLimit  = 5
+	// 拉订阅整体超时：切换订阅要快，源卡死时最多等这个时长就快速失败，
+	// 不死等 30 秒。
+	proxySubFetchTimeout  = 12 * time.Second
+	proxySubHeaderTimeout = 12 * time.Second
 	// 同一节点连续几次出站被风控（403/CF 挑战/重置）就暂停优选。
 	proxyOutboundBlockFailStreak = 2
 )
@@ -761,6 +765,24 @@ func (agent *proxyAgent) dropXrayEndpoint(id string) {
 	agent.mu.Unlock()
 	if ep != nil {
 		ep.close()
+	}
+}
+
+// pruneEndpointsLocked 关闭并清掉不在新节点列表里的内核实例。切换/刷新订阅后，
+// 旧节点的隧道实例不再有用，留着只会占连接和内存，也避免下次拨号先撞一次旧实例。
+// 调用方持 mu。
+func (agent *proxyAgent) pruneEndpointsLocked(valid map[string]bool) {
+	for id, ep := range agent.xrayByID {
+		if !valid[id] {
+			ep.close()
+			delete(agent.xrayByID, id)
+		}
+	}
+	for id, ep := range agent.singboxByID {
+		if !valid[id] {
+			ep.close()
+			delete(agent.singboxByID, id)
+		}
 	}
 }
 
@@ -1838,39 +1860,77 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 	}
 	subResolveCtx, subResolveCancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer subResolveCancel()
+
+	// 判断代理此刻是否真的可用：已开启、在运行、有节点、不在直连模式、
+	// 选中节点有效、本地端口在接受连接。可用时订阅拉取走当前节点的拨号链路，
+	// 避免 raw.githubusercontent.com 这类墙外域名在直连下被 DNS 污染成
+	// 0.0.0.0 连不上；不可用则回退直连，保证没节点时也能拉国内订阅源。
+	agent.mu.Lock()
+	proxyActive := agent.settings.Enabled && agent.running &&
+		len(agent.settings.Nodes) > 0 && agent.settings.Mode != "direct"
+	if proxyActive {
+		if _, selErr := agent.selectedNodeLocked(); selErr != nil {
+			proxyActive = false
+		}
+	}
+	if proxyActive {
+		proxyActive = agent.localPortAlive(agent.settings.Port)
+	}
+	agent.mu.Unlock()
+
 	subIP := ""
-	if subHost != "" && net.ParseIP(subHost) == nil {
-		if ips := proxyResolveNodeHosts(subResolveCtx, subHost); len(ips) > 0 && net.ParseIP(ips[0]) != nil {
+	if subHost != "" && net.ParseIP(subHost) == nil && !proxyActive {
+		// 走节点时不在本地预解析域名，把域名交给远端节点解析，避免被污染的
+		// 本地 IP 带进隧道；只有直连拉取才用系统 DNS + DoH 竞速的结果落地。
+		if ips := proxyResolveNodeHosts(subResolveCtx, subHost); len(ips) > 0 && isValidUnicastIP(ips[0]) {
 			subIP = ips[0]
 		}
 	}
-	if subHost == "" {
+	switch {
+	case proxyActive:
+		agent.diag("info", "proxy.sub", subHost, "代理已连接，经节点拉取订阅")
+	case subHost == "":
 		agent.diag("info", "proxy.sub", "", "开始导入订阅（链接直连拉取）")
-	} else if subIP == "" {
+	case subIP == "":
 		agent.diag("warning", "proxy.sub", subHost, "域名未解析到 IP，回退系统 DNS 拨号")
-	} else {
+	default:
 		agent.diag("info", "proxy.sub", subHost, "解析到 IP "+subIP)
 	}
+
 	subDialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}
-	subTransport := &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if subIP == "" {
+	var subTransport *http.Transport
+	if proxyActive {
+		subTransport = &http.Transport{
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return agent.dial(addr)
+			},
+			TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, ServerName: subHost},
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: proxySubHeaderTimeout,
+			IdleConnTimeout:       15 * time.Second,
+			Proxy:                 nil,
+		}
+	} else {
+		subTransport = &http.Transport{
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if subIP == "" {
+					return subDialer.DialContext(ctx, network, addr)
+				}
+				if _, port, err := net.SplitHostPort(addr); err == nil {
+					addr = net.JoinHostPort(subIP, port)
+				} else {
+					addr = net.JoinHostPort(subIP, subPort)
+				}
 				return subDialer.DialContext(ctx, network, addr)
-			}
-			if _, port, err := net.SplitHostPort(addr); err == nil {
-				addr = net.JoinHostPort(subIP, port)
-			} else {
-				addr = net.JoinHostPort(subIP, subPort)
-			}
-			return subDialer.DialContext(ctx, network, addr)
-		},
-		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, ServerName: subHost},
-		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: 20 * time.Second,
-		IdleConnTimeout:       30 * time.Second,
-		Proxy:                 nil,
+			},
+			TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, ServerName: subHost},
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: proxySubHeaderTimeout,
+			IdleConnTimeout:       15 * time.Second,
+			Proxy:                 nil,
+		}
 	}
-	client := &http.Client{Transport: subTransport, Timeout: 30 * time.Second}
+	client := &http.Client{Transport: subTransport, Timeout: proxySubFetchTimeout}
 	// 机场常按 UA 或拉取频次判重：先按小火箭 UA 拉，被 4xx 挡掉再换默认 UA 重试一次。
 	// 两次都失败时把实际请求地址和响应开头一起写进提示，便于判断是链接写错还是服务端拒绝。
 	fetch := func(ua string) (int, []byte, error) {
@@ -2007,6 +2067,13 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 	}
 	agent.settings.SelectedID = keep
 	agent.settings.PinnedID = keep
+	// 新节点池确定后，关掉并清掉旧订阅里那些已不在列表的内核实例，
+	// 释放连接和内存，也避免下次拨号先撞一次过期实例。
+	validIDs := make(map[string]bool, len(agent.settings.Nodes))
+	for _, node := range agent.settings.Nodes {
+		validIDs[node.ID] = true
+	}
+	agent.pruneEndpointsLocked(validIDs)
 	agent.lastError = ""
 	agent.note(fmt.Sprintf("订阅导入成功：%d 个节点（%s）", len(agent.settings.Nodes), proxyNodeSummary(agent.settings.Nodes)))
 	if visionCount > 0 {
