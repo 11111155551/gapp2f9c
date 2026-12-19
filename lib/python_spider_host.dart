@@ -14,7 +14,8 @@ import 'app_language.dart';
 /// bs4/Crypto/pyquery/lxml/requests/json5 依赖与 host/ 共享源码），
 /// Dart 起子进程跑 desktop_host.py，stdin/stdout JSON-lines 通信，
 /// 与安卓 Chaquopy 同一份 spider_runner/base.spider 协议。
-/// iOS/iPad 无 Python 运行时，Python 站点在本机明确标注跳过。
+/// iOS/iPad 走内嵌 CPython 宿主（同名 MethodChannel `com.guoapp/spider`），
+/// 与安卓/PC 同一份 spider_runner/base.spider 协议。
 ///
 /// 安全：.py 是任意代码，PC 子进程以当前用户权限运行。
 

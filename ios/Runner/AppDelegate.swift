@@ -12,6 +12,7 @@ import MediaPlayer
   private var originalBrightness: CGFloat?
   private let volumeView = MPVolumeView(frame: CGRect(x: -100, y: -100, width: 1, height: 1))
   private var mediaControls: MediaControls?
+  private var pythonSpiderBridge: PythonSpiderBridge?
 
   private var keyWindow: UIWindow? {
     UIApplication.shared.connectedScenes
@@ -32,6 +33,9 @@ import MediaPlayer
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "PythonSpider") {
+      pythonSpiderBridge = PythonSpiderBridge(messenger: registrar.messenger())
+    }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "MediaControls") {
       mediaControls = MediaControls(messenger: registrar.messenger())
     }

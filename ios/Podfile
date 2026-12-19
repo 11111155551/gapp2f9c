@@ -23,6 +23,9 @@ flutter_ios_podfile_setup
 target 'Runner' do
   use_frameworks!
   pod 'DuanjuCore', :path => 'DuanjuCore'
+  # 内嵌 CPython 运行时；框架由 scripts/fetch_python_ios_framework.py
+  # 在 pod install 前下载解包到 PythonRuntime/Python.xcframework。
+  pod 'PythonRuntime', :path => 'PythonRuntime'
   flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
   target 'RunnerTests' do
     inherit! :search_paths

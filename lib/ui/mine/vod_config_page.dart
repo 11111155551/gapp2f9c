@@ -821,13 +821,9 @@ class _VodConfigPageState extends State<VodConfigPage> {
                 padding: EdgeInsets.fromLTRB(side, 12, side, 32),
                 children: [
                   Text(
-                    Platform.isIOS
-                        ? tr(
-                            '输入 FongMi 影视接口，站点由内置 JS 引擎运行（iOS 不支持 Python 爬虫，Java jar 站点已不支持）。换接口后旧接口的站点消失、不保留；下面只能启用或禁止站点。仅载入信任的接口。',
-                          )
-                        : tr(
-                            '输入 FongMi 影视接口，站点由内置 Python / JS 引擎运行（Java jar 站点已不支持）。换接口后旧接口的站点消失、不保留；下面只能启用或禁止站点。爬虫是第三方代码，可访问网络与本机文件，仅载入信任的接口。',
-                          ),
+                    tr(
+                      '输入 FongMi 影视接口，站点由内置 Python / JS 引擎运行（Java jar 站点已不支持）。换接口后旧接口的站点消失、不保留；下面只能启用或禁止站点。爬虫是第三方代码，可访问网络与本机文件，仅载入信任的接口。',
+                    ),
                     style: theme.textTheme.bodyMedium,
                   ),
                   const SizedBox(height: 16),

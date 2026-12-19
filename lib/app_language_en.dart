@@ -23,7 +23,6 @@ const englishTexts = <String, String>{
       'Smart load: found {0} local spiders and generated site entries (smart config file). Spiders are third-party code; only install trusted sources.',
   '全部安装智能加载站点': 'Install all smart-loaded sites',
   '共 {0} 个，装完自动启用': '{0} in total, enabled after install',
-  'iOS 不支持 Python 爬虫，已跳过': 'Python spiders are not supported on iOS; skipped',
   '安装这 {0} 个智能加载站点？': 'Install these {0} smart-loaded sites?',
   '本地爬虫会逐个校验并安装启用，可访问网络与本机文件，仅安装信任来源。\n{0}':
       'Local spiders are validated, installed and enabled one by one. They can access the network and local files; only install trusted sources.\n{0}',
@@ -51,14 +50,12 @@ const englishTexts = <String, String>{
       'Runs JS spiders and type4 API sites; built in on all platforms',
   '爬虫引擎已随应用内置（Python、JS 两个），不用单独下载，装上接口即可用。Java jar（csp_）站点已不支持。接口与站点在「模块 › 影视配置」里管。':
       'Spider engines (Python and JS) are built into the app; no separate download needed. Java jar (csp_) sites are no longer supported. Manage configs and sites in Modules › Video config.',
-  'iOS 不包含 Python 引擎，Python 站点会明确标注跳过；本平台请用 JS 爬虫与 type4 接口站。':
-      'iOS does not include the Python engine; Python sites are marked as skipped. Use JS spiders and type4 API sites on this platform.',
+  '本平台未内置 Python 引擎，Python 站点会标注跳过；请用 JS 爬虫与 type4 接口站。':
+      'The Python engine is not built in on this platform; Python sites are marked as skipped. Use JS spiders and type4 API sites.',
   'Python / JS / type4 引擎已内置，状态见模块中心':
       'Python / JS / type4 engines are built in; see Module Center for status',
   '在模块中心切换到另一个在线仓库（官方/个人）':
       'Switch to the other online repository (official/personal) in Module Center',
-  '输入 FongMi 影视接口，站点由内置 JS 引擎运行（iOS 不支持 Python 爬虫，Java jar 站点已不支持）。换接口后旧接口的站点消失、不保留；下面只能启用或禁止站点。仅载入信任的接口。':
-      'Enter a FongMi video interface; sites run on the built-in JS engine (Python spiders are not supported on iOS, and Java jar sites are no longer supported). Switching interfaces removes the old sites. Below you can only enable or disable sites. Only load interfaces you trust.',
   '输入 FongMi 影视接口，站点由内置 Python / JS 引擎运行（Java jar 站点已不支持）。换接口后旧接口的站点消失、不保留；下面只能启用或禁止站点。爬虫是第三方代码，可访问网络与本机文件，仅载入信任的接口。':
       'Enter a FongMi video interface; sites run on the built-in Python / JS engines (Java jar sites are no longer supported). Switching interfaces removes the old sites. Below you can only enable or disable sites. Spiders are third-party code with network and file access; only load interfaces you trust.',
   '高级': 'Advanced',

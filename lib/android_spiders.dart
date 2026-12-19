@@ -18,7 +18,7 @@ import 'web_sniff.dart';
 /// JS（type3）与 type4 站点全端走 Go 核心内置 JS 引擎；.py Python
 /// 爬虫安卓经 MethodChannel `com.guoapp/spider` 交壳内 Chaquopy、
 /// PC（Windows/macOS/Linux）交内置离线 Python 子进程宿主、
-/// iOS/iPad 无 Python 运行时明确标注跳过。Java jar（csp_）爬虫
+/// iOS/iPad 经内嵌 CPython 宿主走同名 MethodChannel。Java jar（csp_）爬虫
 /// 已不支持，导入时明确报错跳过。本服务负责下载 .py 脚本、
 /// 持久化站点记录与五入口分发。引擎全部随包内置，不再下载
 /// 运行时模块。
@@ -988,12 +988,14 @@ class AndroidSpiderService {
     MethodChannel? channel,
     bool? android,
     bool? desktop,
+    bool? ios,
     DesktopPythonSpiderHost? desktopHost,
     Future<List<int>> Function(String url, int maxBytes)? downloader,
     Future<String?> Function(String url, Map<String, String> headers)? sniffer,
   }) : _channel = channel ?? const MethodChannel(androidSpiderChannelName),
        _android = android ?? Platform.isAndroid,
        _desktop = desktop ?? isDesktopPlatform,
+       _ios = ios ?? Platform.isIOS,
        _desktopHost = desktopHost,
        _downloader = downloader,
        _sniffer = sniffer;
@@ -1001,6 +1003,7 @@ class AndroidSpiderService {
   final MethodChannel _channel;
   final bool _android;
   final bool _desktop;
+  final bool _ios;
   DesktopPythonSpiderHost? _desktopHost;
   DesktopPythonSpiderHost get _host =>
       _desktopHost ??= DesktopPythonSpiderHost();
@@ -1108,7 +1111,7 @@ class AndroidSpiderService {
   /// 导入单个站点（raw 为 Go catvodSites 下发的站点 JSON）：
   /// 下载 .py（上限 4MB），存 support/android-spiders/，经通道
   /// validate 校验后暂存，返回带 token 的 SourceModule 待用户
-  /// 确认 install。Java（csp_）与 iOS Python 直接报错说明跳过。
+  /// 确认 install。Java（csp_）直接报错说明跳过。
   Future<SourceModule> prepare(Map<String, dynamic> raw) async {
     final kind = androidSpiderKindOf(raw);
     if (kind == 'java') {
@@ -1117,7 +1120,7 @@ class AndroidSpiderService {
     if (kind.isEmpty) {
       throw AndroidSpiderFailure(tr('不是 Python 爬虫站点'));
     }
-    if (kind == 'python' && !_android && !_desktop) {
+    if (kind == 'python' && !_android && !_desktop && !_ios) {
       throw AndroidSpiderFailure(tr('本机不支持 Python 爬虫，已跳过该站点'));
     }
     if (kind == 'python' && _desktop && !_host.available) {
@@ -1457,15 +1460,19 @@ class AndroidSpiderService {
 
   Future<void> _validate(AndroidSpiderSite site) async {
     if (site.kind == 'python' && !_android) {
-      if (!_desktop) {
+      if (_desktop) {
+        try {
+          await _host.validate(site.scriptPath);
+        } on PythonSpiderHostFailure catch (failure) {
+          throw AndroidSpiderFailure(failure.message);
+        }
+        return;
+      }
+      // iOS 走同名 MethodChannel（内嵌 CPython 宿主）；无内嵌运行时的
+      // 其它环境在桥侧 MissingPlugin/PlatformException 收敛后报错。
+      if (!_ios) {
         throw AndroidSpiderFailure(tr('本机不支持 Python 爬虫，已跳过该站点'));
       }
-      try {
-        await _host.validate(site.scriptPath);
-      } on PythonSpiderHostFailure catch (failure) {
-        throw AndroidSpiderFailure(failure.message);
-      }
-      return;
     }
     try {
       // 原生侧单次 60 秒超时；Dart 侧再兜一层，通道无响应时
@@ -1550,27 +1557,31 @@ class AndroidSpiderService {
   ) async {
     final String? raw;
     if (site.kind == 'python' && !_android) {
-      if (!_desktop) {
+      if (_desktop) {
+        try {
+          raw = await _host.call(
+            site.scriptPath,
+            ext: spiderExtText(site.ext),
+            method: method,
+            args: args,
+            siteKey: site.siteKey,
+          );
+        } on PythonSpiderHostFailure catch (failure) {
+          throw AndroidSpiderFailure(failure.message);
+        }
+        return _decodeCallResult(raw);
+      }
+      if (!_ios) {
         throw AndroidSpiderFailure(tr('本机不支持 Python 爬虫，已跳过该站点'));
       }
-      try {
-        raw = await _host.call(
-          site.scriptPath,
-          ext: spiderExtText(site.ext),
-          method: method,
-          args: args,
-          siteKey: site.siteKey,
-        );
-      } on PythonSpiderHostFailure catch (failure) {
-        throw AndroidSpiderFailure(failure.message);
-      }
-      return _decodeCallResult(raw);
     }
     try {
       raw = await _channel.invokeMethod<String>(
         'call',
         _channelArgs(site, method: method, args: args),
-      );
+      ).timeout(const Duration(seconds: 75));
+    } on TimeoutException {
+      throw AndroidSpiderFailure(tr('爬虫调用超时，请重试或换站点'));
     } on PlatformException catch (failure) {
       throw AndroidSpiderFailure(
         failure.message?.isNotEmpty == true

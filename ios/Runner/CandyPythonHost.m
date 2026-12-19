@@ -1,0 +1,296 @@
+//
+//  CandyPythonHost.m
+//  Runner
+//
+//  iOS 内嵌 CPython 实现：进程内解释器，直接 import spider_runner，
+//  模型对齐安卓 PythonSpiderEngine（不跑 desktop_host.py 的子进程外壳）。
+//
+//  ⚠️ 必须在 macOS + 完整 Xcode 链接 Python.xcframework 后编译核对；
+//  ⚠️ 本机为 Linux 云主机，无 Python.h 与框架，C API 调用需在 macOS 复核。
+//
+//  运行时目录约定（随包打进 bundle，见 docs/python-ios-embed.md）：
+//    <bundle>/python/lib/python3.15/     标准库 + lib-dynload（官方 Run Script 安装）
+//    <bundle>/app_packages/              共享源码 spider_runner.py / base/ 等
+//    <bundle>/app_packages/site-packages/ 纯 Python wheel（requests/bs4/json5）
+//
+
+#import "CandyPythonHost.h"
+
+// 链接 Python.xcframework 后，头文件来自框架 Headers；
+// Header Search Paths 在 Build Settings 指向 $(BUILT_PRODUCTS_DIR)/Python.framework/Headers。
+#import <Python.h>
+
+NSErrorDomain const CandyPythonErrorDomain = @"CandyPythonError";
+
+@interface CandyPythonHost () {
+    NSLock *_lock;
+    BOOL _initialized;
+    /// 缓存 spider_runner 模块引用，避免每次调用重复 import。
+    PyObject *_runnerModule;
+}
+@end
+
+@implementation CandyPythonHost
+
++ (instancetype)shared {
+    static CandyPythonHost *instance;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        instance = [[CandyPythonHost alloc] init];
+    });
+    return instance;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _lock = [[NSLock alloc] init];
+        _initialized = NO;
+        _runnerModule = NULL;
+    }
+    return self;
+}
+
+#pragma mark - 路径
+
+/// App bundle 资源目录（Runner.app 内根）。
+- (NSString *)bundleRoot {
+    return [[NSBundle mainBundle] resourcePath];
+}
+
+/// CPython home：标准库在 <bundle>/python/lib/python3.15（官方 install_stdlib 落点）。
+- (NSString *)pythonHome {
+    return [self.bundleRoot stringByAppendingPathComponent:@"python"];
+}
+
+/// 共享爬虫源码目录（spider_runner.py、base/、jsonpath.py 等）。
+- (NSString *)appPackagesDir {
+    return [self.bundleRoot stringByAppendingPathComponent:@"app_packages"];
+}
+
+/// 纯 Python wheel 目录（requests/bs4/json5 及其传递依赖）。
+- (NSString *)sitePackagesDir {
+    return [self.appPackagesDir stringByAppendingPathComponent:@"site-packages"];
+}
+
+#pragma mark - 初始化
+
+- (BOOL)ensureInitialized:(NSError **)error {
+    [_lock lock];
+    if (_initialized) {
+        [_lock unlock];
+        return YES;
+    }
+
+    NSString *pythonHome = [self pythonHome];
+    NSString *appPackages = [self appPackagesDir];
+    NSString *sitePackages = [self sitePackagesDir];
+
+    PyConfig config;
+    PyConfig_InitPythonConfig(&config);
+
+    // 对齐官方 iOS 嵌入推荐：UTF-8、关 buffered stdio、关 bytecode、信号处理开、系统日志开。
+    config.isolated = 1;
+    config.use_environment = 0;
+    config.utf8_mode = 1;
+    config.buffered_stdio = 0;
+    config.write_bytecode = 0;
+    config.install_signal_handlers = 1;
+    config.use_system_logger = 1;
+
+    // home 指向 bundle 内 python/；标准库在 python/lib/python3.15。
+    if (PyConfig_SetBytesString(&config, &config.home, [pythonHome UTF8String]) < 0) {
+        PyConfig_Clear(&config);
+        [self setError:error code:CandyPythonErrorRuntime
+              message:@"Python home 路径配置失败"];
+        [_lock unlock];
+        return NO;
+    }
+
+    // 共享源码目录与 site-packages 加入模块搜索路径。
+    for (NSString *dir in @[ appPackages, sitePackages ]) {
+        wchar_t *wide = Py_DecodeLocale([dir UTF8String], NULL);
+        if (wide) {
+            PyWideStringList_Append(&config.module_search_paths, wide);
+            PyMem_RawFree(wide);
+        }
+    }
+
+    PyStatus status = Py_InitializeFromConfig(&config);
+    PyConfig_Clear(&config);
+    if (PyStatus_Exception(status)) {
+        [self setError:error code:CandyPythonErrorRuntime
+              message:[NSString stringWithFormat:@"Python 解释器初始化失败：%s", status.err_msg]];
+        [_lock unlock];
+        return NO;
+    }
+
+    // 校验解释器可被调用：import 共享源码入口并缓存模块引用。
+    PyObject *runner = PyImport_ImportModule("spider_runner");
+    if (!runner) {
+        PyErr_Clear();
+        [self setError:error code:CandyPythonErrorRuntime
+              message:@"Python 运行时初始化失败：无法加载 spider_runner"];
+        [_lock unlock];
+        return NO;
+    }
+    _runnerModule = runner;  // 移交引用，生命周期随宿主单例。
+
+    _initialized = YES;
+    [_lock unlock];
+    return YES;
+}
+
+#pragma mark - 对外接口
+
+- (BOOL)validateScript:(NSString *)scriptPath error:(NSError **)error {
+    if (![self ensureInitialized:error]) return NO;
+
+    PyGILState_STATE gstate = PyGILState_Ensure();
+    PyObject *result = [self callRunnerFunction:"validate"
+                                        args:@[ scriptPath ]
+                                       error:error];
+    PyGILState_Release(gstate);
+    if (!result) return NO;
+    Py_DECREF(result);
+    return YES;
+}
+
+- (nullable NSString *)callScript:(NSString *)scriptPath
+                               ext:(NSString *)ext
+                            method:(NSString *)method
+                          argsJson:(NSString *)argsJson
+                           siteKey:(NSString *)siteKey
+                             error:(NSError **)error {
+    if (![self ensureInitialized:error]) return nil;
+
+    if (method.length == 0) {
+        [self setError:error code:CandyPythonErrorMethod message:@"Python 爬虫方法为空"];
+        return nil;
+    }
+    // 对齐安卓：argsJson 原样传给 runner 解析，空 -> "[]"；ext 空 -> ""；siteKey 空 -> ""。
+    NSString *safeExt = ext.length ? ext : @"";
+    NSString *safeArgs = argsJson.length ? argsJson : @"[]";
+    NSString *safeSite = siteKey.length ? siteKey : @"";
+
+    PyGILState_STATE gstate = PyGILState_Ensure();
+    PyObject *result = [self callRunnerFunction:"call"
+                                        args:@[ scriptPath, safeExt, method, safeArgs, safeSite ]
+                                       error:error];
+    PyGILState_Release(gstate);
+    if (!result) return nil;
+
+    NSString *raw = [self stringFromPyObject:result];
+    Py_DECREF(result);
+    if (raw == nil || raw.length == 0) return @"{}";
+    return raw;
+}
+
+- (void)dispose {
+    if (Py_IsInitialized() == 0) return;
+    [_lock lock];
+    PyGILState_STATE gstate = PyGILState_Ensure();
+    PyObject *result = [self callRunnerFunction:"dispose" args:@[] error:nil];
+    PyGILState_Release(gstate);
+    if (result) Py_DECREF(result);
+    [_lock unlock];
+    // dispose 失败不影响宿主退出/重建（对齐安卓）。
+}
+
+#pragma mark - Python 调用辅助
+
+/// 调用缓存的 spider_runner 模块函数；返回新引用 PyObject*，失败返回 NULL 并填 error。
+/// 调用方负责 Py_DECREF 返回值。
+- (nullable PyObject *)callRunnerFunction:(NSString *)fnName
+                                      args:(NSArray<NSString *> *)args
+                                     error:(NSError **)error {
+    PyObject *module = _runnerModule ? _runnerModule : PyImport_ImportModule("spider_runner");
+    if (!module) {
+        [self capturePythonError:error];
+        return NULL;
+    }
+    PyObject *func = PyObject_GetAttrString(module, fnName.UTF8String);
+    if (!func) {
+        if (!_runnerModule) Py_DECREF(module);
+        [self capturePythonError:error];
+        return NULL;
+    }
+
+    // 构造参数元组（对齐安卓 callAttr 顺序）。
+    PyObject *tuple = PyTuple_New(args.count);
+    for (NSUInteger i = 0; i < args.count; i++) {
+        PyObject *arg = PyUnicode_FromString(args[i].UTF8String);
+        if (!arg) {
+            Py_DECREF(tuple); Py_DECREF(func);
+            if (!_runnerModule) Py_DECREF(module);
+            [self setError:error code:CandyPythonErrorRuntime
+                  message:@"Python 参数构造失败"];
+            return NULL;
+        }
+        PyTuple_SetItem(tuple, i, arg);  // 移交引用
+    }
+
+    PyObject *result = PyObject_Call(func, tuple, NULL);
+    Py_DECREF(tuple);
+    Py_DECREF(func);
+    if (!_runnerModule) Py_DECREF(module);
+
+    if (!result) {
+        [self capturePythonError:error];
+        return NULL;
+    }
+    return result;
+}
+
+/// PyObject -> NSString；不接管返回值引用。
+- (nullable NSString *)stringFromPyObject:(PyObject *)object {
+    if (object == NULL) return nil;
+    PyObject *str = PyObject_Str(object);
+    if (!str) { PyErr_Clear(); return nil; }
+    const char *utf8 = PyUnicode_AsUTF8(str);
+    NSString *out = utf8 ? [NSString stringWithUTF8String:utf8] : nil;
+    Py_DECREF(str);
+    return out;
+}
+
+/// 取 Python 异常并收敛成 NSError，错误码按消息关键词映射（对齐安卓 codeFor）。
+- (void)capturePythonError:(NSError **)error {
+    if (!PyErr_Occurred()) {
+        [self setError:error code:CandyPythonErrorRuntime message:@"Python 爬虫执行失败"];
+        return;
+    }
+    PyObject *type = NULL;
+    PyObject *value = NULL;
+    PyObject *trace = NULL;
+    PyErr_Fetch(&type, &value, &trace);
+
+    NSString *detail = [self stringFromPyObject:value] ?: [self stringFromPyObject:type];
+    Py_XDECREF(type); Py_XDECREF(value); Py_XDECREF(trace);
+    PyErr_Restore(NULL, NULL, NULL);
+
+    detail = detail ?: @"Python 爬虫执行失败";
+    // 截 300 字，不把堆栈泄给 UI。
+    if (detail.length > 300) detail = [detail substringToIndex:300];
+
+    CandyPythonErrorCode code = [self codeForDetail:detail];
+    [self setError:error code:code message:detail];
+}
+
+- (CandyPythonErrorCode)codeForDetail:(NSString *)detail {
+    if ([detail containsString:@"脚本不存在"]) return CandyPythonErrorNotFound;
+    if ([detail containsString:@"语法错误"] || [detail containsString:@"未找到 Spider"]
+        || [detail containsString:@"未实现入口"]) return CandyPythonErrorInvalid;
+    if ([detail containsString:@"未实现方法"] || [detail containsString:@"不支持的爬虫方法"])
+        return CandyPythonErrorMethod;
+    if ([detail containsString:@"ModuleNotFoundError"] || [detail containsString:@"ImportError"]
+        || [detail containsString:@"No module named"]) return CandyPythonErrorDependency;
+    return CandyPythonErrorRuntime;
+}
+
+- (void)setError:(NSError **)error code:(CandyPythonErrorCode)code message:(NSString *)message {
+    if (error == NULL) return;
+    NSDictionary *userInfo = @{ NSLocalizedDescriptionKey: message ?: @"Python 爬虫失败" };
+    *error = [NSError errorWithDomain:CandyPythonErrorDomain code:code userInfo:userInfo];
+}
+
+@end

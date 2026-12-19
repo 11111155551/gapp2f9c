@@ -44,6 +44,36 @@ def validate_package(package, prefix):
             raise SystemExit('iOS 压缩包损坏：' + corrupt)
 
 
+def prepare_python_runtime():
+    """pod install 前准备内嵌 CPython 运行时：
+
+    1. 下载解包官方 Python.xcframework 到 ios/PythonRuntime/（podspec 引用）；
+    2. 组装 app_packages（共享源码 + 纯 Python wheel）到 native/build/ios/python/。
+
+    标准库与 lib-dynload 扩展模块由官方 Run Script 在 Xcode 构建时处理；
+    app_packages 的拷贝落点见 docs/python-ios-embed.md。
+    """
+    run([sys.executable, str(root / 'scripts' / 'fetch_python_ios_framework.py')])
+    run([sys.executable, str(root / 'scripts' / 'build_python_ios_runtime.py'),
+         '--out', str(root / 'native' / 'build' / 'ios' / 'python')])
+
+
+def copy_app_packages(application):
+    """把组装好的 app_packages（共享爬虫源码 + 纯 Python wheel）拷进 Runner.app。
+
+    标准库与 lib-dynload 由 Xcode 的「Process Python libraries」阶段安装到
+    bundle python/lib/python3.15；这里只补纯 Python 内容（无 .so）。
+    产物来自 prepare_python_runtime() 组装的 native/build/ios/python/app_packages。
+    """
+    source = root / 'native' / 'build' / 'ios' / 'python' / 'app_packages'
+    if not source.is_dir():
+        raise SystemExit('iOS 内嵌 Python 的 app_packages 产物不存在：' + str(source))
+    target = application / 'app_packages'
+    if target.exists():
+        shutil.rmtree(target)
+    shutil.copytree(source, target)
+
+
 def write_app_config():
     display = app.display_name
     config = root / 'ios' / 'Flutter' / 'AppVariant.xcconfig'
@@ -117,6 +147,7 @@ def main():
         raise SystemExit('请安装 Flutter 和 CocoaPods。')
     run([flutter, 'pub', 'get'])
     run([sys.executable, str(root / 'native/darwin_mpv/build.py'), '--platform', 'ios'])
+    prepare_python_runtime()
     if options.simulator:
         run([sys.executable, str(root / 'native/darwin_mpv/build.py'),
              '--platform', 'iossimulator', '--arch', 'universal'])
@@ -172,6 +203,7 @@ def main():
                  'EXPANDED_CODE_SIGN_IDENTITY=',
                  'build'], cwd=root / 'ios')
             application = derived / 'Build' / 'Products' / 'Release-iphoneos' / 'Runner.app'
+        copy_app_packages(application)
         validate_unsigned_application(application)
         symbols = subprocess.check_output(['xcrun', 'nm', '-gU', str(application / 'Runner')], text=True)
         for symbol in ['_DuanjuRequest', '_DuanjuFree']:

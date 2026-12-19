@@ -21,6 +21,8 @@ windows/runner/duanju_core.h
 linux/runner/libduanju_core.so
 linux/runner/libduanju_core.h
 ios/DuanjuCore/*.xcframework/
+# 官方 CPython iOS 框架（CI 下载解包，体积大，不入库）
+ios/PythonRuntime/Python.xcframework/
 .wrangler/
 *.test
 *.out
@@ -64,3 +66,24 @@ desktop.ini
 /bundled-modules/
 # Widget Preview related
 .widget_preview/
+
+# 出包凭据 / 轮询脚本 / 运行缓存（禁止入库）
+.cm_*.sh
+cm_*.sh
+dl_cm.sh
+cm*.json
+poll_*.sh
+poll_trace.json
+race_poll.sh
+bitrise.yml
+cache.db
+**/cache.db
+probe-result.txt
+json.txt
+mods-latest.json
+modules-latest.json.bak
+guoapp-modules-*.zip*
+modules/mao51/
+modules/mao51*
+*.bak
+*.pre-hosts

@@ -1088,7 +1088,7 @@ class _ModulesPageState extends State<ModulesPage>
         modules?.where(test).length ?? 0;
     // PC 探活随包 Python 运行时（macOS 按架构目录）是否真在，缺包如实标缺失，
     // 不按平台写死「已内置」。
-    final pythonStatus = Platform.isAndroid
+    final pythonStatus = Platform.isAndroid || Platform.isIOS
         ? _RuntimeStatus.bundled
         : isDesktopPlatform
         ? (locatePythonRuntime() != null
@@ -1163,7 +1163,7 @@ class _ModulesPageState extends State<ModulesPage>
               '已随应用内置，随应用版本一起更新，不能单独下载或卸载。不用的站点请在「模块 › 影视配置」里禁止。',
             ),
             _RuntimeStatus.notOnPlatform => tr(
-              'iOS 不包含 Python 引擎，Python 站点会明确标注跳过；本平台请用 JS 爬虫与 type4 接口站。',
+              '本平台未内置 Python 引擎，Python 站点会标注跳过；请用 JS 爬虫与 type4 接口站。',
             ),
             _RuntimeStatus.missing => tr(
               '随应用内置的 Python 运行时不在包里，Python 站点无法运行；请重装应用恢复，JS 爬虫与 type4 接口站不受影响。',

@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""组装 iOS 内嵌 CPython 的 **app_packages** 目录（bundle 内纯 Python 内容）。
+
+⚠️ 与 build_python_runtime.py（PC 独立解释器 + 子进程）不同：
+iOS 沙箱不能 fork/exec 子进程，解释器来自下载接入的官方 Python.xcframework
+（见 scripts/fetch_python_ios_framework.py），本脚本只组装标准库旁的纯 Python
+内容：共享爬虫源码 + 纯 Python 依赖 wheel。
+
+产物 `<out>/app_packages/`：
+  spider_runner.py            爬虫运行器（与安卓/桌面同一份）
+  base/                       Spider 基类 / htmlParser
+  jsonpath.py cachetools.py ujson.py
+  site-packages/              pip --target 纯 Python wheel（py3-none-any）
+  runtime-manifest.json
+
+运行环境：macos CI runner（需 Python 3 与 pip）。Linux 云主机无法跑 iOS 构建。
+
+C 扩展（pycryptodome / pyquery→lxml）不在本脚本内：需在 macos 交叉编 .so，
+放入 app_packages 后由官方 Run Script `process_dylibs` 转独立 framework 并签名。
+"""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SHARED = os.path.join(REPO, "android", "shared", "python-spider")
+
+# 嵌入解释器版本（对齐接入的官方 Python.xcframework 3.15.2）。
+# 仅用于 pip --python-version 约束与 manifest；纯 Python wheel 不绑小版本。
+PY_VERSION = "3.15"
+
+# P1 纯 Python 包：wheel 标签 py3-none-any，可 --target 直接装进 iOS，无 C 编译。
+# requests 的传递依赖（urllib3/certifi/idna/charset-normalizer）由 pip 自动解析。
+# 清单与安卓 build.gradle.kts / build_python_runtime.py 对齐，剔除其中的 C 扩展。
+PURE_PYTHON_DEPS = [
+    "requests",
+    "beautifulsoup4",
+    "json5",
+]
+
+# P2 第三方 C 扩展：必须在 macos 上按 arm64-apple-ios 交叉编译成 .so，
+# 再经官方 process_dylibs 转 framework 签名。P0/P1 阶段不装，相关站点标注不支持。
+# 说明：pyquery 本体纯 Python，但硬依赖 lxml；lxml 就绪前 HTML 解析用 bs4 + 正则兜底。
+C_EXT_DEPS = [
+    "pycryptodome",   # Crypto，难度中
+    "pyquery",        # 连带 lxml / cssselect / cssutils；P2 随 lxml 就绪
+]
+
+# 随包拷贝的共享源码（desktop_host.py 是 PC 子进程外壳，iOS 不用）。
+SHARED_FILES = ["spider_runner.py", "jsonpath.py", "cachetools.py", "ujson.py"]
+SHARED_DIRS = ["base"]
+
+
+def copy_shared(app_packages: str) -> None:
+    for name in SHARED_FILES:
+        shutil.copy2(os.path.join(SHARED, name), os.path.join(app_packages, name))
+    for dirname in SHARED_DIRS:
+        src = os.path.join(SHARED, dirname)
+        dst = os.path.join(app_packages, dirname)
+        if os.path.exists(dst):
+            shutil.rmtree(dst)
+        shutil.copytree(src, dst)
+
+
+def install_pure_python(site_packages: str) -> None:
+    """纯 Python 包只下 py3-none-any wheel，不编译。
+
+    嵌入解释器 ABI 与构建机不同，不能跑目标解释器 pip；
+    用 --target + --platform py3-none-any 跨平台取 wheel。
+    """
+    os.makedirs(site_packages, exist_ok=True)
+    subprocess.run(
+        [sys.executable, "-m", "pip", "install", "--no-cache-dir",
+         "--disable-pip-version-check", "--upgrade",
+         "--target", site_packages,
+         "--platform", "py3-none-any",
+         "--implementation", "py",
+         "--abi", "none",
+         "--python-version", PY_VERSION,
+         "--only-binary=:all:", *PURE_PYTHON_DEPS],
+        check=True,
+    )
+    # iOS 无 shell 入口：删掉 pip 落的 bin/ 脚本与 __pycache__（不落地 .pyc）。
+    for junk in ["bin"]:
+        path = os.path.join(site_packages, junk)
+        if os.path.isdir(path):
+            shutil.rmtree(path)
+    for root, dirs, _files in os.walk(site_packages):
+        for dirname in list(dirs):
+            if dirname == "__pycache__":
+                shutil.rmtree(os.path.join(root, dirname))
+                dirs.remove(dirname)
+
+
+def build(out_dir: str) -> str:
+    app_packages = os.path.join(out_dir, "app_packages")
+    if os.path.exists(app_packages):
+        shutil.rmtree(app_packages)
+    site_packages = os.path.join(app_packages, "site-packages")
+    os.makedirs(site_packages, exist_ok=True)
+
+    copy_shared(app_packages)
+    install_pure_python(site_packages)
+
+    manifest = {
+        "python": PY_VERSION,
+        "platform": "ios-arm64",
+        "pure_python": PURE_PYTHON_DEPS,
+        "c_extensions": C_EXT_DEPS,
+        "note": "解释器来自 Python.xcframework；C 扩展待 P2 交叉编译入 app_packages。",
+    }
+    with open(os.path.join(app_packages, "runtime-manifest.json"), "w") as fh:
+        json.dump(manifest, fh, ensure_ascii=False, indent=2)
+    print("done", app_packages)
+    return app_packages
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--out", required=True, help="产物父目录")
+    args = parser.parse_args()
+    os.makedirs(args.out, exist_ok=True)
+    build(args.out)
+
+
+if __name__ == "__main__":
+    main()

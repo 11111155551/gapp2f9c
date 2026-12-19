@@ -3,3 +3,5 @@
 PRODUCT_BUNDLE_IDENTIFIER = com.guoapp.app
 APP_DISPLAY_NAME = 糖果
 #include? "AppVariant.xcconfig"
+FRAMEWORK_SEARCH_PATHS = $(inherited) $(PROJECT_DIR)
+HEADER_SEARCH_PATHS = $(inherited) "$(BUILT_PRODUCTS_DIR)/Python.framework/Headers"
