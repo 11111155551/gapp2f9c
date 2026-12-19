@@ -3,7 +3,7 @@ package core
 // FongMi 爬虫兼容（runtime: "catvod-js"）：JS 爬虫 + type4 JSON 接口站，
 // 全端在 Go 核心内置 JS 引擎运行。Python（.py）爬虫由 Dart 侧
 // AndroidSpiderService 交壳内内置引擎执行（安卓 Chaquopy、
-// PC 内置离线包；iOS 无 Python 运行时，分类时明确标注跳过）。
+// PC 内置离线包、iOS 内嵌 CPython）。
 // Java jar（csp_*）爬虫与 CatVod index.js 形态接口已不支持，
 // 分类/导入时明确报错，不静默丢站。Go 核心只负责配置分类，
 // 不下载不执行 Python 爬虫。配置顶层 spider/jar、wallpaper、
@@ -940,11 +940,8 @@ func classifyCatvodSiteFor(site *catvodSite, base *url.URL, goos string) {
 		}
 		resolveCatvodExt(site, base)
 		switch goos {
-		case "android", "windows", "linux", "darwin":
-			// 安卓 Chaquopy / PC 内置离线包，引擎随包内置。
-		case "ios":
-			site.Reason = "iOS 不支持 Python 爬虫，已跳过该站点（JS 与 type4 可用）"
-			return
+		case "android", "windows", "linux", "darwin", "ios":
+			// 安卓 Chaquopy / PC 内置离线包 / iOS 内嵌 CPython，引擎随包内置。
 		default:
 			site.Reason = "本机不支持 Python 爬虫，已跳过该站点（JS 与 type4 可用）"
 			return

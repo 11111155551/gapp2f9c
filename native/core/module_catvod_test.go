@@ -238,12 +238,12 @@ func TestCatvodConfigClassify(t *testing.T) {
 	if sites[3].Supported || sites[3].Reason == "" {
 		t.Fatalf("type1 应置灰：%+v", sites[3])
 	}
-	// iOS：Python 明确标注不支持，JS 仍可装。
+	// iOS：内嵌 CPython，Python 可装（走 Dart 侧桥接通道），JS 仍可装。
 	iosPy := catvodSite{Key: "py", Name: "Py站", Type: 3,
 		API: "https://example.com/spider.py"}
 	classifyCatvodSiteFor(&iosPy, base, "ios")
-	if iosPy.Supported || !strings.Contains(iosPy.Reason, "iOS 不支持 Python") {
-		t.Fatalf("iOS Python 应明确标注：%+v", iosPy)
+	if !iosPy.Supported {
+		t.Fatalf("iOS Python 内嵌引擎应可装：%+v", iosPy)
 	}
 	if id := catvodModuleID("My Site!"); id != "catvod-my-site" {
 		t.Fatalf("module id = %s", id)
