@@ -3,5 +3,8 @@
 PRODUCT_BUNDLE_IDENTIFIER = com.guoapp.app
 APP_DISPLAY_NAME = 糖果
 #include? "AppVariant.xcconfig"
-FRAMEWORK_SEARCH_PATHS = $(inherited) $(PROJECT_DIR)
-HEADER_SEARCH_PATHS = $(inherited) "$(BUILT_PRODUCTS_DIR)/Python.framework/Headers"
+FRAMEWORK_SEARCH_PATHS = $(inherited) "$(PROJECT_DIR)" "$(PROJECT_DIR)/PythonRuntime"
+# CPython 头文件扁平自包含（Python.h 内 #include "abstract.h" 等同目录头）。
+# PROJECT_DIR=ios/；产物侧：CocoaPods 把 vendored xcframework 拷到 XCFrameworkIntermediates/PythonRuntime/；
+# 源码侧：本地 :path pod 的 xcframework（CI 由 fetch 脚本解包）。两侧都列上兜底。
+HEADER_SEARCH_PATHS = $(inherited) "$(BUILT_PRODUCTS_DIR)/XCFrameworkIntermediates/PythonRuntime/Python.framework/Headers" "$(PROJECT_DIR)/PythonRuntime/Python.xcframework/ios-arm64/Python.framework/Headers"
