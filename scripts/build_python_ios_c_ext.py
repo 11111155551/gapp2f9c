@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""iOS arm64 C 扩展交叉编译（P2，#100）。
+
+⚠️ 只能在 macOS + Xcode CI runner 上运行；Linux 仓库侧无法编译/验证。
+
+产出：编出的 `.so` 与纯 Python `.py` 落到 `app_packages/site-packages`，
+由 Xcode Run Script 的官方 `process_dylibs` 递归扫描，转独立 framework
+（`.fwork` 占位 + `.origin` 回指）并签名——本脚本不负责打包/签名。
+
+开关：`build_python_ios_runtime.py` 在环境变量 `IOS_BUILD_C_EXT=1` 时调用本脚本；
+默认关闭，不影响现有 P1 纯 Python 包出包。
+
+阶段：
+  - pycryptodome：自包含 C 代码，无系统库依赖（优先）。
+  - lxml：硬依赖 libxml2/libxslt，需先交叉编这两个静态库，暂未实现（TODO）。
+
+未决（需 macOS 编译日志校准，本机 Linux 无法预判）：
+  - runner Python 3.12 跑 setuptools、编译 3.15 头、链接 3.15 libpython 的 ABI 兼容；
+  - setuptools 交叉编译的平台标签、.so 后缀、framework `-F` 路径、架构源选择；
+  - pycryptodome `compiler_opt` 的 CPU 特性探测按本机编译设计，交叉场景需适配。
+"""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# 对齐接入的官方 Python.xcframework 版本（fetch_python_ios_framework.py）。
+PY_VERSION = "3.15"
+PY_SHORT = "3.15"
+# 部署目标对齐 podspec / Dart 桥接；框架 sysconfig 基线是 13.0，这里按 App 部署目标取。
+DEPLOYMENT_TARGET = "15.5"
+
+# 固定版本，避免 CI 拉到不兼容的新版。版本号随安卓/PC 清单对齐后更新。
+PYCRYPTODOME_VERSION = "4.8.0"
+PYCRYPTODOME_SDIST = (
+    "https://files.pythonhosted.org/packages/76/a3/89358ba8afd920f9cda7043c5ef26bbb69a563a5b068a9df9e51c2dc0de/pycryptodome-4.8.0.tar.gz"
+)
+
+
+def _run(cmd, cwd=None, env=None, check=True):
+    print("$ " + " ".join(cmd), flush=True)
+    proc = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
+    if proc.stdout:
+        print(proc.stdout, flush=True)
+    if proc.stderr:
+        print(proc.stderr, flush=True)
+    if check and proc.returncode != 0:
+        raise SystemExit(f"命令失败（{proc.returncode}）：{cmd}")
+    return proc
+
+
+def resolve_framework(framework_dir: str, slice_name: str) -> dict:
+    """定位框架内交叉编译所需的头/库/stub/框架目录。"""
+    slice_dir = os.path.join(framework_dir, slice_name)
+    if not os.path.isdir(slice_dir):
+        raise SystemExit(f"框架切片目录不存在：{slice_dir}")
+
+    include_candidates = [
+        os.path.join(slice_dir, "include", f"python{PY_SHORT}"),
+        os.path.join(slice_dir, "Python.framework", "Headers"),
+    ]
+    include_dir = next((p for p in include_candidates if os.path.isdir(p)), None)
+    if not include_dir:
+        raise SystemExit("找不到 Python 头文件目录（include/python3.15 或 Headers）")
+
+    return {
+        "slice_dir": slice_dir,
+        "stub_bin": os.path.join(slice_dir, "bin"),
+        "include_dir": include_dir,
+        "libpython": os.path.join(slice_dir, "lib-arm64", "libpython3.15.dylib"),
+        "framework_dir": os.path.join(slice_dir, "Python.framework"),
+    }
+
+
+def cross_env(fw: dict, sdk_path: str) -> dict:
+    """构造交叉编译环境变量（取值来自框架 iOS sysconfigdata 实测）。
+
+    框架 stub 包装脚本：`xcrun --sdk iphoneos${IOS_SDK_VERSION} clang
+    -target arm64-apple-ios${IPHONEOS_DEPLOYMENT_TARGET} "$@"`。
+    """
+    env = os.environ.copy()
+    # 1. stub 工具链优先进 PATH（官方文档 7.1.5：避免 xcrun 路径含空格被切分）。
+    env["PATH"] = fw["stub_bin"] + os.pathsep + env["PATH"]
+
+    target = f"arm64-apple-ios{DEPLOYMENT_TARGET}"
+    common = [
+        f"-isysroot {sdk_path}",
+        f"-target {target}",
+        f"-I {fw['include_dir']}",
+        "-fPIC",
+    ]
+    env["CC"] = "arm64-apple-ios-clang"
+    env["CFLAGS"] = " ".join(common)
+    env["CPPFLAGS"] = f"-I {fw['include_dir']}"
+    # 链接动态库：-framework Python（-F 指向 Python.framework 所在目录）。
+    shared = (
+        f"arm64-apple-ios-clang -dynamiclib "
+        f"-F {fw['framework_dir']} -framework Python "
+        f"-mios-version-min={DEPLOYMENT_TARGET}"
+    )
+    env["LDSHARED"] = shared
+    env["BLDSHARED"] = shared
+    env["LDFLAGS"] = f"-mios-version-min={DEPLOYMENT_TARGET} -F {fw['framework_dir']}"
+    env["EXT_SUFFIX"] = f".cpython-{PY_SHORT.replace('.', '')}-iphoneos.so"
+    env["IPHONEOS_DEPLOYMENT_TARGET"] = DEPLOYMENT_TARGET
+    # 交叉编译不跑构建机原生探测；关闭 setuptools 构建隔离以复用本环境。
+    env["PYTHONNOUSERSITE"] = "1"
+    return env
+
+
+def _strip_pycache(root: str) -> None:
+    for dirpath, dirnames, _files in os.walk(root):
+        for name in list(dirnames):
+            if name == "__pycache__":
+                shutil.rmtree(os.path.join(dirpath, name))
+                dirnames.remove(name)
+
+
+def build_pycryptodome(site_packages: str, env: dict, work: str) -> None:
+    """下载 sdist → 交叉编译扩展 → 纯 Python 与 .so 落入 site-packages。"""
+    src_dir = os.path.join(work, "pycryptodome")
+    os.makedirs(src_dir, exist_ok=True)
+
+    tar_path = os.path.join(work, "pycryptodome.tar.gz")
+    print("下载 pycryptodome sdist：", PYCRYPTODOME_SDIST, flush=True)
+    urllib.request.urlretrieve(PYCRYPTODOME_SDIST, tar_path)
+    with tarfile.open(tar_path, "r:gz") as archive:
+        archive.extractall(src_dir)
+    unpacked = next(
+        name for name in os.listdir(src_dir) if os.path.isdir(os.path.join(src_dir, name))
+    )
+    src_root = os.path.join(src_dir, unpacked)
+
+    # 交叉环境下编译扩展（inplace：.so 落到 lib/Crypto/...）。
+    # 注：setuptools 能否完整采用上面注入的 LDSHARED/EXT_SUFFIX，需 macOS 编译日志校准。
+    _run(
+        [sys.executable, "setup.py", "build_ext", "--inplace", "--plat-name", "ios-arm64"],
+        cwd=src_root,
+        env=env,
+    )
+
+    # 纯 Python 包目录为 lib/Crypto（setup.py: package_dir={"": "lib"}）。
+    lib_crypto = os.path.join(src_root, "lib", "Crypto")
+    if not os.path.isdir(lib_crypto):
+        raise SystemExit(f"未找到 pycryptodome 纯 Python 目录：{lib_crypto}")
+
+    dst_crypto = os.path.join(site_packages, "Crypto")
+    if os.path.exists(dst_crypto):
+        shutil.rmtree(dst_crypto)
+    shutil.copytree(lib_crypto, dst_crypto)
+
+    # 去掉自测模块（嵌入包不携带测试密钥/证书）与字节码缓存。
+    selftest = os.path.join(dst_crypto, "SelfTest")
+    if os.path.isdir(selftest):
+        shutil.rmtree(selftest)
+    _strip_pycache(dst_crypto)
+
+    so_count = sum(1 for _r, _d, fs in os.walk(dst_crypto) for f in fs if f.endswith(".so"))
+    print(f"pycryptodome 落包完成：Crypto/ 下 {so_count} 个 .so", flush=True)
+
+
+def build_lxml(site_packages: str, env: dict, work: str) -> None:
+    """TODO(#100)：先交叉编 libxml2/libxslt 静态库，再编 lxml。
+
+    lxml 源码自带预生成 C（Cython 产物），但链接依赖 libxml2/libxslt；
+    链最长、风险最高，排在 pycryptodome 之后。
+    """
+    raise NotImplementedError("lxml 交叉编译尚未实现：需先编 libxml2/libxslt。")
+
+
+BUILDERS = {
+    "pycryptodome": build_pycryptodome,
+    "lxml": build_lxml,
+}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="iOS arm64 C 扩展交叉编译")
+    parser.add_argument("--framework", default=os.path.join(REPO, "ios", "PythonRuntime", "Python.xcframework"))
+    parser.add_argument("--out", required=True, help="site-packages 输出目录")
+    parser.add_argument("--slice", default="ios-arm64")
+    parser.add_argument("--packages", default="pycryptodome",
+                        help="逗号分隔：pycryptodome,lxml")
+    args = parser.parse_args()
+
+    if platform_is_linux():
+        raise SystemExit("iOS C 扩展只能在 macOS + Xcode 上交叉编译；当前为 Linux。")
+
+    fw = resolve_framework(args.framework, args.slice)
+    sdk_path = subprocess.check_output(
+        ["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True
+    ).strip()
+    env = cross_env(fw, sdk_path)
+
+    os.makedirs(args.out, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="ios-cext-") as work:
+        for pkg in [p.strip() for p in args.packages.split(",") if p.strip()]:
+            builder = BUILDERS.get(pkg)
+            if builder is None:
+                raise SystemExit(f"未知 C 扩展：{pkg}")
+            builder(args.out, env, work)
+
+    manifest = {
+        "python": PY_VERSION,
+        "platform": "ios-arm64",
+        "built_extensions": [p.strip() for p in args.packages.split(",") if p.strip()],
+    }
+    with open(os.path.join(args.out, "c-extensions-manifest.json"), "w") as fh:
+        json.dump(manifest, fh, ensure_ascii=False, indent=2)
+    print("done", args.out)
+
+
+def platform_is_linux() -> bool:
+    return sys.platform.startswith("linux")
+
+
+if __name__ == "__main__":
+    main()

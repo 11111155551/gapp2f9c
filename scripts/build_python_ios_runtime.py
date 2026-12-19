@@ -15,8 +15,9 @@ iOS 沙箱不能 fork/exec 子进程，解释器来自下载接入的官方 Pyth
 
 运行环境：macos CI runner（需 Python 3 与 pip）。Linux 云主机无法跑 iOS 构建。
 
-C 扩展（pycryptodome / pyquery→lxml）不在本脚本内：需在 macos 交叉编 .so，
-放入 app_packages 后由官方 Run Script `process_dylibs` 转独立 framework 并签名。
+C 扩展（pycryptodome / lxml）默认不编；`IOS_BUILD_C_EXT=1` 时调
+`build_python_ios_c_ext.py` 在 macos 交叉编 .so 入 site-packages，再由官方
+Run Script `process_dylibs` 转独立 framework 并签名。
 """
 
 import argparse
@@ -43,11 +44,12 @@ PURE_PYTHON_DEPS = [
 ]
 
 # P2 第三方 C 扩展：必须在 macos 上按 arm64-apple-ios 交叉编译成 .so，
-# 再经官方 process_dylibs 转 framework 签名。P0/P1 阶段不装，相关站点标注不支持。
-# 说明：pyquery 本体纯 Python，但硬依赖 lxml；lxml 就绪前 HTML 解析用 bs4 + 正则兜底。
+# 再经官方 process_dylibs 转 framework 签名。默认不装（IOS_BUILD_C_EXT=1 才编）。
+# 顺序：pycryptodome（自包含，先）→ lxml（连带 pyquery/cssselect/cssutils，
+# 需先编 libxml2/libxslt，后置）。lxml 就绪前 HTML 解析用 bs4 + 正则兜底。
 C_EXT_DEPS = [
-    "pycryptodome",   # Crypto，难度中
-    "pyquery",        # 连带 lxml / cssselect / cssutils；P2 随 lxml 就绪
+    "pycryptodome",   # Crypto，自包含 C 代码
+    "lxml",           # pyquery 依赖；需 libxml2/libxslt，难度高
 ]
 
 # 随包拷贝的共享源码（desktop_host.py 是 PC 子进程外壳，iOS 不用）。
@@ -96,6 +98,25 @@ def install_pure_python(site_packages: str) -> None:
                 dirs.remove(dirname)
 
 
+def install_c_ext(site_packages: str) -> list:
+    """可选：交叉编译 C 扩展进 site-packages（P2，#100）。
+
+    默认关闭；仅当环境变量 ``IOS_BUILD_C_EXT=1`` 时调用
+    ``build_python_ios_c_ext.py``。该脚本只能在 macOS + Xcode 上跑，
+    Linux 仓库侧会直接报错，因此不纳入现有 P1 出包链路。
+    清单可经 ``IOS_C_EXT_PACKAGES`` 覆盖（默认 pycryptodome）。
+    """
+    if os.environ.get("IOS_BUILD_C_EXT") != "1":
+        return []
+    packages = os.environ.get("IOS_C_EXT_PACKAGES", "pycryptodome")
+    script = os.path.join(REPO, "scripts", "build_python_ios_c_ext.py")
+    subprocess.run(
+        [sys.executable, script, "--out", site_packages, "--packages", packages],
+        check=True,
+    )
+    return [p.strip() for p in packages.split(",") if p.strip()]
+
+
 def build(out_dir: str) -> str:
     app_packages = os.path.join(out_dir, "app_packages")
     if os.path.exists(app_packages):
@@ -105,13 +126,14 @@ def build(out_dir: str) -> str:
 
     copy_shared(app_packages)
     install_pure_python(site_packages)
+    c_extensions = install_c_ext(site_packages)
 
     manifest = {
         "python": PY_VERSION,
         "platform": "ios-arm64",
         "pure_python": PURE_PYTHON_DEPS,
-        "c_extensions": C_EXT_DEPS,
-        "note": "解释器来自 Python.xcframework；C 扩展待 P2 交叉编译入 app_packages。",
+        "c_extensions": c_extensions,
+        "note": "解释器来自 Python.xcframework；C 扩展由 build_python_ios_c_ext.py 交叉编译。",
     }
     with open(os.path.join(app_packages, "runtime-manifest.json"), "w") as fh:
         json.dump(manifest, fh, ensure_ascii=False, indent=2)

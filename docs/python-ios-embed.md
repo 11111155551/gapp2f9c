@@ -69,10 +69,23 @@ Dart (lib/android_spiders.dart)
 ### 6.2 C 扩展（P2，iOS arm64 交叉编译 + 转 framework）
 | 包 | 用途 | C 依赖 | 难度 |
 |---|---|---|---|
-| pycryptodome | Crypto 加解密 | 自带 C 代码 | 中 |
+| pycryptodome | Crypto 加解密 | 自带 C 代码，无系统库 | 中 |
 | pyquery / lxml | XPath 解析 | 先编 libxml2、libxslt | 高 |
 
-编出的 `.so` 放 `app_packages/`，由官方 `process_dylibs` 转独立 framework（`.fwork` 占位 + `.origin` 回指）并签名。
+编出的 `.so` 放 `app_packages/`（含 site-packages），由官方 `process_dylibs` 递归扫描并转独立 framework（`.fwork` 占位 + `.origin` 回指）并签名——**无需额外打包动作**。
+
+**交叉编译权威配置（从官方框架 `_sysconfigdata__ios_arm64-iphoneos.py` 实测）**：
+- 工具链 stub：`ios-arm64/bin/`（`arm64-apple-ios-clang` 等），交叉编译前加入 `PATH`。
+- 头文件：`ios-arm64/include/python3.15/`（或 `Python.framework/Headers`）。
+- 动态库：`ios-arm64/lib-arm64/libpython3.15.dylib`；framework 目录 `ios-arm64/Python.framework`（链接 `-F <dir> -framework Python`）。
+- 链接命令：`arm64-apple-ios-clang -dynamiclib -F <frameworkdir> -framework Python -mios-version-min=15.5`。
+- 扩展后缀：`.cpython-315-iphoneos.so`；嵌入式不把 libpython 链进可执行（`BLDLIBRARY=''`）。
+
+**可行性与顺序**：
+- 官方明确 Linux/Windows 不能编 iOS，交叉编译只能在 macOS runner；本机仓库侧只能备脚本。
+- CI runner 为 Python 3.12、框架为 3.15，跨小版本跑 setuptools 编译 3.15 头/链 3.15 libpython 的 ABI 兼容性需 CI 实测。
+- pycryptodome 的 CPU 特性探测（`compiler_opt`）按本机编译设计，交叉场景下 `get_platform` 与架构源选择需人工校准；核心加密依赖 C 扩展，纯 Python 回退很弱。
+- 建议顺序：先 P0 真机通跑纯 Python → 再 pycryptodome（自包含）→ 最后 lxml（含 libxml2/libxslt）。
 
 ### 6.3 标准库
 json/ssl/urllib/http.server/hashlib/base64/re/tempfile/threading/importlib/hmac 等，框架自带。
