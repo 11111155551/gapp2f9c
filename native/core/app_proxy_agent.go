@@ -106,11 +106,15 @@ const (
 )
 
 type proxyAgentSettings struct {
-	SubscriptionURL  string      `json:"subscriptionUrl,omitempty"`
-	SubscriptionName string      `json:"subscriptionName,omitempty"`
-	UpdatedAt        int64       `json:"updatedAt,omitempty"`
-	Nodes            []proxyNode `json:"nodes,omitempty"`
-	SelectedID       string      `json:"selectedId,omitempty"`
+	SubscriptionURL  string `json:"subscriptionUrl,omitempty"`
+	SubscriptionName string `json:"subscriptionName,omitempty"`
+	// Subscriptions 是已保存的多条订阅链接；ActiveSubscription 是当前激活的那条。
+	// 旧版本只存单条 SubscriptionURL，load 时迁移进这个列表。
+	Subscriptions      []proxySubscription `json:"subscriptions,omitempty"`
+	ActiveSubscription string              `json:"activeSubscription,omitempty"`
+	UpdatedAt          int64               `json:"updatedAt,omitempty"`
+	Nodes              []proxyNode         `json:"nodes,omitempty"`
+	SelectedID         string              `json:"selectedId,omitempty"`
 	// PinnedID 是用户手动点选锁定的节点；自动优选不覆盖它，只有它也不可用
 	// 时才解除锁定交回自动选择。空表示当前主用节点是自动选的。
 	PinnedID     string            `json:"pinnedId,omitempty"`
@@ -171,6 +175,12 @@ type proxyScene struct {
 	NodeID string `json:"nodeId,omitempty"`
 }
 
+// proxySubscription 一条已保存的订阅链接：URL 去重，Name 用域名做展示。
+type proxySubscription struct {
+	URL  string `json:"url"`
+	Name string `json:"name"`
+}
+
 func proxyNormalizeMode(mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "global", "proxy":
@@ -213,29 +223,31 @@ type proxyAgentStatus struct {
 	Testing bool `json:"testing"`
 	Port    int  `json:"port"`
 	// WebPort 是 HTTP CONNECT 端口，内嵌浏览器用它走代理。
-	WebPort          int              `json:"webPort"`
-	SubscriptionURL  string           `json:"subscriptionUrl"`
-	SubscriptionName string           `json:"subscriptionName"`
-	UpdatedAt        int64            `json:"updatedAt"`
-	SelectedID       string           `json:"selectedId"`
-	SelectedName     string           `json:"selectedName"`
-	AutoSwitch       bool             `json:"autoSwitch"`
-	Summary          string           `json:"summary"`
-	Mode             string           `json:"mode"`
-	DirectRules      []string         `json:"directRules"`
-	ProxyRules       []string         `json:"proxyRules"`
-	MeasureMethod    string           `json:"measureMethod"`
-	MeasureURL       string           `json:"measureUrl"`
-	ProxyLogOn       bool             `json:"proxyLogOn"`
-	Scenes           []proxyScene     `json:"scenes"`
-	Nodes            []proxyAgentNode `json:"nodes"`
-	ProxyUp          int64            `json:"proxyUp"`
-	ProxyDown        int64            `json:"proxyDown"`
-	DirectUp         int64            `json:"directUp"`
-	DirectDown       int64            `json:"directDown"`
-	LastRoute        *proxyLastRoute  `json:"lastRoute,omitempty"`
-	Error            string           `json:"error,omitempty"`
-	Logs             []string         `json:"logs,omitempty"`
+	WebPort            int                 `json:"webPort"`
+	SubscriptionURL    string              `json:"subscriptionUrl"`
+	SubscriptionName   string              `json:"subscriptionName"`
+	Subscriptions      []proxySubscription `json:"subscriptions"`
+	ActiveSubscription string              `json:"activeSubscription"`
+	UpdatedAt          int64               `json:"updatedAt"`
+	SelectedID         string              `json:"selectedId"`
+	SelectedName       string              `json:"selectedName"`
+	AutoSwitch         bool                `json:"autoSwitch"`
+	Summary            string              `json:"summary"`
+	Mode               string              `json:"mode"`
+	DirectRules        []string            `json:"directRules"`
+	ProxyRules         []string            `json:"proxyRules"`
+	MeasureMethod      string              `json:"measureMethod"`
+	MeasureURL         string              `json:"measureUrl"`
+	ProxyLogOn         bool                `json:"proxyLogOn"`
+	Scenes             []proxyScene        `json:"scenes"`
+	Nodes              []proxyAgentNode    `json:"nodes"`
+	ProxyUp            int64               `json:"proxyUp"`
+	ProxyDown          int64               `json:"proxyDown"`
+	DirectUp           int64               `json:"directUp"`
+	DirectDown         int64               `json:"directDown"`
+	LastRoute          *proxyLastRoute     `json:"lastRoute,omitempty"`
+	Error              string              `json:"error,omitempty"`
+	Logs               []string            `json:"logs,omitempty"`
 }
 
 type proxyAgent struct {
@@ -375,6 +387,15 @@ func (agent *proxyAgent) load() {
 		settings.Port = proxyAgentDefaultPort
 	}
 	settings.Mode = proxyNormalizeMode(settings.Mode)
+	// 旧版本单条订阅迁移进多条列表。
+	if len(settings.Subscriptions) == 0 && strings.TrimSpace(settings.SubscriptionURL) != "" {
+		name := strings.TrimSpace(settings.SubscriptionName)
+		settings.Subscriptions = []proxySubscription{{URL: settings.SubscriptionURL, Name: name}}
+		settings.ActiveSubscription = settings.SubscriptionURL
+	}
+	if strings.TrimSpace(settings.ActiveSubscription) == "" && len(settings.Subscriptions) > 0 {
+		settings.ActiveSubscription = settings.Subscriptions[0].URL
+	}
 	agent.settings = settings
 	// 把上次学到的分流结论装回内存：重启后不用从零再试一遍，
 	// 该直连的一上来就直连，该走节点的一上来就进隧道。
@@ -1559,26 +1580,28 @@ func (agent *proxyAgent) status() proxyAgentStatus {
 
 func (agent *proxyAgent) statusLocked() proxyAgentStatus {
 	status := proxyAgentStatus{
-		Running:          agent.running,
-		Enabled:          agent.settings.Enabled,
-		Testing:          agent.speedTesting,
-		Port:             agent.settings.Port,
-		WebPort:          agent.webPort,
-		SubscriptionURL:  agent.settings.SubscriptionURL,
-		SubscriptionName: agent.settings.SubscriptionName,
-		UpdatedAt:        agent.settings.UpdatedAt,
-		SelectedID:       agent.settings.SelectedID,
-		AutoSwitch:       agent.settings.AutoSwitch,
-		Summary:          proxyNodeSummary(agent.settings.Nodes),
-		Mode:             proxyNormalizeMode(agent.settings.Mode),
-		MeasureMethod:    proxyNormalizeMeasureMethod(agent.settings.MeasureMethod),
-		MeasureURL:       proxyMeasureURLOrDefault(agent.settings.MeasureURL),
-		ProxyLogOn:       agent.proxyLogEnabled(),
-		DirectRules:      append([]string(nil), agent.settings.DirectRules...),
-		ProxyRules:       append([]string(nil), agent.settings.ProxyRules...),
-		Scenes:           append([]proxyScene(nil), agent.settings.Scenes...),
-		Error:            agent.lastError,
-		Logs:             append([]string(nil), agent.logs...),
+		Running:            agent.running,
+		Enabled:            agent.settings.Enabled,
+		Testing:            agent.speedTesting,
+		Port:               agent.settings.Port,
+		WebPort:            agent.webPort,
+		SubscriptionURL:    agent.settings.SubscriptionURL,
+		SubscriptionName:   agent.settings.SubscriptionName,
+		Subscriptions:      append([]proxySubscription(nil), agent.settings.Subscriptions...),
+		ActiveSubscription: agent.settings.ActiveSubscription,
+		UpdatedAt:          agent.settings.UpdatedAt,
+		SelectedID:         agent.settings.SelectedID,
+		AutoSwitch:         agent.settings.AutoSwitch,
+		Summary:            proxyNodeSummary(agent.settings.Nodes),
+		Mode:               proxyNormalizeMode(agent.settings.Mode),
+		MeasureMethod:      proxyNormalizeMeasureMethod(agent.settings.MeasureMethod),
+		MeasureURL:         proxyMeasureURLOrDefault(agent.settings.MeasureURL),
+		ProxyLogOn:         agent.proxyLogEnabled(),
+		DirectRules:        append([]string(nil), agent.settings.DirectRules...),
+		ProxyRules:         append([]string(nil), agent.settings.ProxyRules...),
+		Scenes:             append([]proxyScene(nil), agent.settings.Scenes...),
+		Error:              agent.lastError,
+		Logs:               append([]string(nil), agent.logs...),
 	}
 	for _, node := range agent.settings.Nodes {
 		view := proxyAgentNode{
@@ -1920,6 +1943,7 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 	}
 	agent.settings.SubscriptionURL = address
 	agent.settings.SubscriptionName = subscriptionName
+	agent.upsertSubscriptionLocked(address, subscriptionName)
 	agent.settings.Nodes = nodes
 	if len(nodes) > proxyAgentMaxNodes {
 		agent.settings.Nodes = nodes[:proxyAgentMaxNodes]
@@ -2476,6 +2500,84 @@ func (agent *proxyAgent) deleteScene(name string) (proxyAgentStatus, error) {
 	return status, nil
 }
 
+// upsertSubscriptionLocked 追加或更新一条订阅链接，按 URL 去重，上限 20 条。
+// 调用方持 mu。
+func (agent *proxyAgent) upsertSubscriptionLocked(url, name string) {
+	url = strings.TrimSpace(url)
+	if url == "" {
+		return
+	}
+	name = strings.TrimSpace(name)
+	for i := range agent.settings.Subscriptions {
+		if agent.settings.Subscriptions[i].URL == url {
+			if name != "" {
+				agent.settings.Subscriptions[i].Name = name
+			}
+			agent.settings.ActiveSubscription = url
+			return
+		}
+	}
+	agent.settings.Subscriptions = append(agent.settings.Subscriptions, proxySubscription{URL: url, Name: name})
+	if len(agent.settings.Subscriptions) > 20 {
+		agent.settings.Subscriptions = agent.settings.Subscriptions[len(agent.settings.Subscriptions)-20:]
+	}
+	agent.settings.ActiveSubscription = url
+}
+
+// removeSubscriptionLocked 移除一条订阅链接；删的是当前激活条时回退到首条。
+// 调用方持 mu。
+func (agent *proxyAgent) removeSubscriptionLocked(url string) {
+	url = strings.TrimSpace(url)
+	kept := make([]proxySubscription, 0, len(agent.settings.Subscriptions))
+	for _, s := range agent.settings.Subscriptions {
+		if s.URL != url {
+			kept = append(kept, s)
+		}
+	}
+	agent.settings.Subscriptions = kept
+	if agent.settings.ActiveSubscription == url {
+		agent.settings.ActiveSubscription = ""
+		if len(kept) > 0 {
+			agent.settings.ActiveSubscription = kept[0].URL
+		}
+	}
+}
+
+// applySubscription 切换到已保存的订阅链接并重新拉取导入。
+func (agent *proxyAgent) applySubscription(url string) (proxyAgentStatus, error) {
+	url = strings.TrimSpace(url)
+	if url == "" {
+		return agent.status(), errors.New("缺少订阅链接")
+	}
+	agent.mu.Lock()
+	found := false
+	for _, s := range agent.settings.Subscriptions {
+		if s.URL == url {
+			found = true
+			break
+		}
+	}
+	agent.mu.Unlock()
+	if !found {
+		return agent.status(), errors.New("订阅链接未保存")
+	}
+	return agent.importSubscription(url)
+}
+
+// deleteSubscription 删除一条已保存的订阅链接（不动当前已导入的节点）。
+func (agent *proxyAgent) deleteSubscription(url string) (proxyAgentStatus, error) {
+	url = strings.TrimSpace(url)
+	if url == "" {
+		return agent.status(), errors.New("缺少订阅链接")
+	}
+	agent.mu.Lock()
+	agent.removeSubscriptionLocked(url)
+	agent.saveLocked()
+	status := agent.statusLocked()
+	agent.mu.Unlock()
+	return status, nil
+}
+
 func (agent *proxyAgent) clear() proxyAgentStatus {
 	agent.mu.Lock()
 	if agent.running {
@@ -2484,6 +2586,8 @@ func (agent *proxyAgent) clear() proxyAgentStatus {
 	agent.settings.Nodes = nil
 	agent.settings.SubscriptionURL = ""
 	agent.settings.SubscriptionName = ""
+	agent.settings.Subscriptions = nil
+	agent.settings.ActiveSubscription = ""
 	agent.settings.SelectedID = ""
 	agent.settings.PinnedID = ""
 	agent.settings.Delays = map[string]int{}
@@ -3107,12 +3211,19 @@ func (engine *nativeEngine) proxyAgentAction(input nativeInput) (any, error) {
 		return agent.importSubscription(input.URL)
 	case "refresh":
 		agent.mu.Lock()
-		address := agent.settings.SubscriptionURL
+		address := strings.TrimSpace(agent.settings.ActiveSubscription)
+		if address == "" {
+			address = strings.TrimSpace(agent.settings.SubscriptionURL)
+		}
 		agent.mu.Unlock()
 		if address == "" {
 			return agent.status(), errors.New("还没有订阅地址")
 		}
 		return agent.importSubscription(address)
+	case "applySubscription":
+		return agent.applySubscription(input.Source)
+	case "deleteSubscription":
+		return agent.deleteSubscription(input.Source)
 	case "select":
 		return agent.selectNode(input.Source)
 	case "enable":

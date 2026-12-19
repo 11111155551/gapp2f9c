@@ -117,6 +117,76 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
     }
   }
 
+  Future<void> _applySubscription(String url) async {
+    if (url == _state.activeSubscription) return;
+    await _run(
+      (repository) => repository.proxyAgentApplySubscription(url),
+      label: tr('正在切换订阅…'),
+    );
+    if (mounted && _state.nodes.isNotEmpty) {
+      setState(() => _expanded = true);
+    }
+  }
+
+  List<Widget> _subscriptionTiles(ThemeData theme) {
+    final subs = _state.subscriptions;
+    if (subs.isEmpty) return const [];
+    final scheme = theme.colorScheme;
+    return [
+      for (final sub in subs)
+        SettingsTile(
+          title: sub.name.isNotEmpty
+              ? sub.name
+              : (Uri.tryParse(sub.url)?.host ?? sub.url),
+          subtitle: sub.url,
+          enabled: widget.editable && !_busy,
+          onTap: widget.editable && !_busy
+              ? () => _applySubscription(sub.url)
+              : null,
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 4,
+            children: [
+              if (sub.url == _state.activeSubscription)
+                Icon(Icons.check_rounded, size: 20, color: scheme.primary),
+              IconButton(
+                tooltip: tr('删除订阅'),
+                onPressed: widget.editable && !_busy
+                    ? () => _deleteSubscription(sub.url)
+                    : null,
+                icon: const Icon(Icons.delete_outline_rounded, size: 20),
+                color: scheme.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
+    ];
+  }
+
+  Future<void> _deleteSubscription(String url) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(tr('删除订阅')),
+        content: Text(tr('确定删除这条订阅链接吗？当前已导入的节点不会被清空。')),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(tr('取消')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(tr('删除')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await _run(
+      (repository) => repository.proxyAgentDeleteSubscription(url),
+    );
+  }
+
   Future<void> _toggle(bool enabled) async {
     await _run(
       (repository) => repository.proxyAgentEnable(enabled),
@@ -363,6 +433,7 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
                 )
               : null,
         ),
+        ..._subscriptionTiles(theme),
         ValueTile<String>(
           title: tr('连接模式'),
           subtitle: switch (_state.mode) {

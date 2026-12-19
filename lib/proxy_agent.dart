@@ -64,6 +64,20 @@ class ProxyScene {
   );
 }
 
+/// 一条已保存的订阅链接。
+class ProxySubscription {
+  const ProxySubscription({required this.url, this.name = ''});
+
+  final String url;
+  final String name;
+
+  factory ProxySubscription.fromJson(Map<String, dynamic> json) =>
+      ProxySubscription(
+        url: json['url'] as String? ?? '',
+        name: json['name'] as String? ?? '',
+      );
+}
+
 class ProxyAgentState {
   const ProxyAgentState({
     required this.running,
@@ -82,6 +96,8 @@ class ProxyAgentState {
     required this.proxyRules,
     required this.scenes,
     required this.nodes,
+    this.subscriptions = const [],
+    this.activeSubscription = '',
     required this.error,
     required this.logs,
     this.measureMethod = 'connect',
@@ -114,6 +130,8 @@ class ProxyAgentState {
       proxyRules = const [],
       scenes = const [],
       nodes = const [],
+      subscriptions = const [],
+      activeSubscription = '',
       error = '',
       logs = const [],
       webPort = 0,
@@ -149,6 +167,10 @@ class ProxyAgentState {
   final List<String> proxyRules;
   final List<ProxyScene> scenes;
   final List<ProxyAgentNode> nodes;
+
+  /// 已保存的多条订阅链接与当前激活的那条。
+  final List<ProxySubscription> subscriptions;
+  final String activeSubscription;
   final String error;
   final List<String> logs;
 
@@ -206,6 +228,11 @@ class ProxyAgentState {
           for (final item in (json['scenes'] as List? ?? const []))
             if (item is Map<String, dynamic>) ProxyScene.fromJson(item),
         ],
+        subscriptions: [
+          for (final item in (json['subscriptions'] as List? ?? const []))
+            if (item is Map<String, dynamic>) ProxySubscription.fromJson(item),
+        ],
+        activeSubscription: json['activeSubscription'] as String? ?? '',
         nodes: [
           for (final item in (json['nodes'] as List? ?? const []))
             if (item is Map<String, dynamic>) ProxyAgentNode.fromJson(item),
