@@ -148,7 +148,11 @@ func buildSingboxTLS(node proxyNode) *option.OutboundTLSOptions {
 	tlsOpt := &option.OutboundTLSOptions{
 		Enabled:    true,
 		ServerName: node.SNI,
-		Insecure:   node.Insecure,
+		// 这类 WS/TLS 节点的边缘 ALB 证书是私有 CA 签发（链不全、公网信任
+		// 链校验不到根），sing-box 默认走严格 CA 校验，握手阶段会一直挂住直到
+		// 超时；xray/Shadowrocket 对同类链宽松放行。这里 tls 出站统一放宽校验，
+		// 对齐 xray 与小火箭行为。reality 走独立握手校验，不受该字段影响。
+		Insecure: node.Security == "tls" || node.Insecure,
 		UTLS: &option.OutboundUTLSOptions{
 			Enabled:     true,
 			Fingerprint: fp,
