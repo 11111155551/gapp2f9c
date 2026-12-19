@@ -8,7 +8,7 @@ import '../app_scope.dart';
 import '../mine/vod_config_page.dart';
 import '../widgets/bar_button.dart';
 import '../widgets/page_header.dart';
-import '../widgets/settings_rows.dart';
+import '../settings/settings_rows.dart';
 import '../widgets/status_view.dart';
 
 /// 「影视」页：集中列出全部可用影视站源（Python 爬虫 / JS 爬虫 /
