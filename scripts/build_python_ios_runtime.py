@@ -15,9 +15,10 @@ iOS 沙箱不能 fork/exec 子进程，解释器来自下载接入的官方 Pyth
 
 运行环境：macos CI runner（需 Python 3 与 pip）。Linux 云主机无法跑 iOS 构建。
 
-C 扩展（pycryptodome / lxml）默认不编；`IOS_BUILD_C_EXT=1` 时调
+C 扩展（pycryptodome / lxml）默认开启编译；`IOS_BUILD_C_EXT=0` 可关。
 `build_python_ios_c_ext.py` 在 macos 交叉编 .so 入 site-packages，再由官方
-Run Script `process_dylibs` 转独立 framework 并签名。
+Run Script `process_dylibs` 转独立 framework 并签名。编译失败降级为纯 P1，
+不阻断主出包。
 """
 
 import argparse
@@ -98,23 +99,31 @@ def install_pure_python(site_packages: str) -> None:
                 dirs.remove(dirname)
 
 
-def install_c_ext(site_packages: str) -> list:
-    """可选：交叉编译 C 扩展进 site-packages（P2，#100）。
+def install_c_ext(site_packages: str) -> dict:
+    """交叉编译 C 扩展进 site-packages（P2，#100）。
 
-    默认关闭；仅当环境变量 ``IOS_BUILD_C_EXT=1`` 时调用
-    ``build_python_ios_c_ext.py``。该脚本只能在 macOS + Xcode 上跑，
-    Linux 仓库侧会直接报错，因此不纳入现有 P1 出包链路。
-    清单可经 ``IOS_C_EXT_PACKAGES`` 覆盖（默认 pycryptodome）。
+    默认开启；``IOS_BUILD_C_EXT=0`` 显式关闭。该脚本只能在 macOS + Xcode
+    上跑，Linux 仓库侧会直接报错。清单可经 ``IOS_C_EXT_PACKAGES`` 覆盖
+    （默认 pycryptodome；lxml 尚未实现，不要加入）。
+
+    容错降级：C 扩展编译失败只记录到 manifest，不抛断主出包流程，
+    保证 P1 纯 Python 包仍能产出。
     """
-    if os.environ.get("IOS_BUILD_C_EXT") != "1":
-        return []
+    if os.environ.get("IOS_BUILD_C_EXT", "1") == "0":
+        return {"built": [], "failed": [], "skipped": "IOS_BUILD_C_EXT=0"}
+
     packages = os.environ.get("IOS_C_EXT_PACKAGES", "pycryptodome")
+    pkg_list = [p.strip() for p in packages.split(",") if p.strip()]
     script = os.path.join(REPO, "scripts", "build_python_ios_c_ext.py")
-    subprocess.run(
-        [sys.executable, script, "--out", site_packages, "--packages", packages],
-        check=True,
-    )
-    return [p.strip() for p in packages.split(",") if p.strip()]
+    try:
+        subprocess.run(
+            [sys.executable, script, "--out", site_packages, "--packages", packages],
+            check=True,
+        )
+        return {"built": pkg_list, "failed": []}
+    except (Exception, SystemExit) as exc:  # 降级为纯 P1，不阻断出包
+        print(f"[warn] C 扩展编译失败，降级为纯 P1 包：{exc}", flush=True)
+        return {"built": [], "failed": pkg_list, "error": str(exc)}
 
 
 def build(out_dir: str) -> str:

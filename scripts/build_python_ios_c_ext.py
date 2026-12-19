@@ -35,8 +35,9 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # 对齐接入的官方 Python.xcframework 版本（fetch_python_ios_framework.py）。
 PY_VERSION = "3.15"
 PY_SHORT = "3.15"
-# 部署目标对齐 podspec / Dart 桥接；框架 sysconfig 基线是 13.0，这里按 App 部署目标取。
-DEPLOYMENT_TARGET = "15.5"
+# 部署目标对齐框架 sysconfig 实测基线 13.0（官方 lib-dynload 同基线）；
+# 低版本构建的 .so 可在更高版本系统运行。
+DEPLOYMENT_TARGET = "13.0"
 
 # 固定版本，避免 CI 拉到不兼容的新版。版本号随安卓/PC 清单对齐后更新。
 PYCRYPTODOME_VERSION = "4.8.0"

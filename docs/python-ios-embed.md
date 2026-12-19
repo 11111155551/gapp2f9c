@@ -74,11 +74,13 @@ Dart (lib/android_spiders.dart)
 
 编出的 `.so` 放 `app_packages/`（含 site-packages），由官方 `process_dylibs` 递归扫描并转独立 framework（`.fwork` 占位 + `.origin` 回指）并签名——**无需额外打包动作**。
 
+默认开启编译（`IOS_BUILD_C_EXT=0` 可关，`IOS_C_EXT_PACKAGES` 覆盖清单，默认 pycryptodome）；编译失败降级为纯 P1 包，不阻断主出包，结果记录在 `runtime-manifest.json` 的 `c_extensions`。
+
 **交叉编译权威配置（从官方框架 `_sysconfigdata__ios_arm64-iphoneos.py` 实测）**：
 - 工具链 stub：`ios-arm64/bin/`（`arm64-apple-ios-clang` 等），交叉编译前加入 `PATH`。
 - 头文件：`ios-arm64/include/python3.15/`（或 `Python.framework/Headers`）。
 - 动态库：`ios-arm64/lib-arm64/libpython3.15.dylib`；framework 目录 `ios-arm64/Python.framework`（链接 `-F <dir> -framework Python`）。
-- 链接命令：`arm64-apple-ios-clang -dynamiclib -F <frameworkdir> -framework Python -mios-version-min=15.5`。
+- 链接命令：`arm64-apple-ios-clang -dynamiclib -F <frameworkdir> -framework Python -mios-version-min=13.0`（部署目标对齐框架基线 13.0）。
 - 扩展后缀：`.cpython-315-iphoneos.so`；嵌入式不把 libpython 链进可执行（`BLDLIBRARY=''`）。
 
 **可行性与顺序**：
