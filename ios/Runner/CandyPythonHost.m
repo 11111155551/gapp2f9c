@@ -126,20 +126,44 @@ NSErrorDomain const CandyPythonErrorDomain = @"CandyPythonError";
         return NO;
     }
 
+    PyGILState_STATE gstate = PyGILState_Ensure();
+    // 显式把 app_packages / site-packages 追加进 sys.path，不依赖
+    // config.module_search_paths 在嵌入式配置下的填充语义（真机实测
+    // 仅靠 module_search_paths 会找不到 app_packages）。
+    [self appendSysPath:appPackages];
+    [self appendSysPath:sitePackages];
+
     // 校验解释器可被调用：import 共享源码入口并缓存模块引用。
     PyObject *runner = PyImport_ImportModule("spider_runner");
     if (!runner) {
-        PyErr_Clear();
+        NSError *importErr = nil;
+        [self capturePythonError:&importErr];
+        PyGILState_Release(gstate);
         [self setError:error code:CandyPythonErrorRuntime
-              message:@"Python 运行时初始化失败：无法加载 spider_runner"];
+              message:[NSString stringWithFormat:@"Python 运行时初始化失败：无法加载 spider_runner（%@）",
+                       importErr.localizedDescription ?: @"未知错误"]];
         [_lock unlock];
         return NO;
     }
+    PyGILState_Release(gstate);
     _runnerModule = runner;  // 移交引用，生命周期随宿主单例。
 
     _initialized = YES;
     [_lock unlock];
     return YES;
+}
+
+/// 把目录追加进 sys.path（已在持有 GIL 时调用）。
+- (void)appendSysPath:(NSString *)dir {
+    if (dir.length == 0) return;
+    PyObject *sysPath = PySys_GetObject("path");  // borrowed 引用
+    if (sysPath == NULL || !PyList_Check(sysPath)) return;
+    PyObject *entry = PyUnicode_FromString(dir.UTF8String);
+    if (entry == NULL) { PyErr_Clear(); return; }
+    if (PySequence_Contains(sysPath, entry) == 0) {
+        PyList_Append(sysPath, entry);
+    }
+    Py_DECREF(entry);
 }
 
 #pragma mark - 对外接口

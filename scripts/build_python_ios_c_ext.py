@@ -40,10 +40,20 @@ PY_SHORT = "3.15"
 DEPLOYMENT_TARGET = "13.0"
 
 # 固定版本，避免 CI 拉到不兼容的新版。版本号随安卓/PC 清单对齐后更新。
-PYCRYPTODOME_VERSION = "4.8.0"
-PYCRYPTODOME_SDIST = (
-    "https://files.pythonhosted.org/packages/76/a3/89358ba8afd920f9cda7043c5ef26bbb69a563a5b068a9df9e51c2dc0de/pycryptodome-4.8.0.tar.gz"
-)
+# 注：4.8.0 的 sdist 在 PyPI CDN 上 404（Incorrect project bucket），暂用 4.7.0。
+PYCRYPTODOME_VERSION = "4.7.0"
+PYCRYPTODOME_PROJECT = "pycryptodome"
+
+
+def resolve_sdist_url(project: str, version: str) -> str:
+    """从 PyPI JSON API 取指定版本的 sdist 下载地址（避免硬编码 CDN hash 失效）。"""
+    api = f"https://pypi.org/pypi/{project}/{version}/json"
+    with urllib.request.urlopen(api, timeout=30) as resp:
+        meta = json.load(resp)
+    for item in meta.get("urls", []):
+        if item.get("packagetype") == "sdist":
+            return item["url"]
+    raise SystemExit(f"PyPI 未找到 {project} {version} 的 sdist")
 
 
 def _run(cmd, cwd=None, env=None, check=True):
@@ -131,8 +141,9 @@ def build_pycryptodome(site_packages: str, env: dict, work: str) -> None:
     os.makedirs(src_dir, exist_ok=True)
 
     tar_path = os.path.join(work, "pycryptodome.tar.gz")
-    print("下载 pycryptodome sdist：", PYCRYPTODOME_SDIST, flush=True)
-    urllib.request.urlretrieve(PYCRYPTODOME_SDIST, tar_path)
+    sdist_url = resolve_sdist_url(PYCRYPTODOME_PROJECT, PYCRYPTODOME_VERSION)
+    print("下载 pycryptodome sdist：", sdist_url, flush=True)
+    urllib.request.urlretrieve(sdist_url, tar_path)
     with tarfile.open(tar_path, "r:gz") as archive:
         archive.extractall(src_dir)
     unpacked = next(

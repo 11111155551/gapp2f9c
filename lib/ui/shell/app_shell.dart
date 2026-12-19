@@ -24,7 +24,6 @@ import '../v3/v3_tokens.dart';
 import '../explore/source_actions.dart';
 import '../follow/follow_page.dart';
 import '../history/history_page.dart';
-import '../movies/movies_page.dart';
 import '../../live_page.dart';
 import '../mine/mine_page.dart';
 import '../ranking/ranking_page.dart';
@@ -451,7 +450,10 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       entryFocus: _followEntry,
       onExitUp: _tabFocus[AppTab.follow.index].requestFocus,
     ),
-    AppTab.movies => MoviesPage(store: widget.store),
+    AppTab.movies =>
+      _v3Ui
+          ? V3Home(key: _v3Home, store: widget.store, initialTabId: _startTab)
+          : ExplorePage(key: _explore, store: widget.store, initialTabId: _startTab),
     AppTab.live => LivePage(
       onOpenSite: (siteId) async {
         try {
