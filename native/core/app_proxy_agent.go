@@ -3271,7 +3271,10 @@ func proxyPipe(client net.Conn, clientReader io.Reader, upstream net.Conn) {
 
 func (engine *nativeEngine) proxyAgentAction(input nativeInput) (any, error) {
 	agent := engine.proxyAgent()
-	switch strings.ToLower(strings.TrimSpace(input.Command)) {
+	// 注意：前端命令名是驼峰（applySubscription/deleteSubscription/sceneSave…），
+	// 这里必须按原样精确匹配，不能再 ToLower，否则含大写的命令会全部落到
+	// default「未知的代理操作」（订阅删除/切换、场景、日志开关等失灵）。
+	switch strings.TrimSpace(input.Command) {
 	case "", "status":
 		return agent.status(), nil
 	case "import":
