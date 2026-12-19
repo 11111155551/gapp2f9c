@@ -305,6 +305,11 @@ func (d *Downloader) Fetch(ctx context.Context, input HTTPRequest) (HTTPResponse
 	if d.limiter != nil {
 		d.limiter.observe(request, response)
 	}
+	// 隧道通但被站点 CF 风控（挑战/拒绝）：通知代理内核给当前节点记一次风控，
+	// 连续几次就退出优选队首、换一条出口。直连请求没有节点，不记。
+	if blocked && !input.Direct && d.onOutboundBlocked != nil {
+		d.onOutboundBlocked(request.URL.Hostname())
+	}
 	isRedirect := input.NoRedirect && response.StatusCode >= 300 && response.StatusCode < 400
 	if !input.AnyStatus && !isRedirect && (response.StatusCode < 200 || response.StatusCode >= 300 || blocked) {
 		failure := d.catalogResponseError(request, response, data)

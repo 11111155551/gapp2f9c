@@ -101,6 +101,8 @@ const (
 	proxyAgentMaxNodes    = 2000
 	proxyAgentMaxBody     = 8 << 20
 	proxyAgentSpeedLimit  = 5
+	// 同一节点连续几次出站被风控（403/CF 挑战/重置）就暂停优选。
+	proxyOutboundBlockFailStreak = 2
 )
 
 type proxyAgentSettings struct {
@@ -266,6 +268,10 @@ type proxyAgent struct {
 	nodeAlive map[string]time.Time
 	// dialFails 记录各节点连续拨号失败次数，用来判断该不该换选中节点。
 	dialFails map[string]int
+	// blockFails 记录各节点连续「出站被站点风控」（隧道通、应用层 403/CF 挑战/
+	// 被重置）的次数：这种失败现有判废链路识别不到，单独记一份，连续几次就把
+	// 这个节点延迟清零、退出优选队首。内存计数，不落盘。
+	blockFails map[string]int
 	// directState 记住各域名「直连到底通不通」，避免每开一个请求都重试一遍。
 	directState sync.Map
 	// geoip 缓存"这个域名解析到国内还是境外"，用于按 IP 段分流。
@@ -1364,6 +1370,46 @@ func (agent *proxyAgent) noteNodeAlive(id string) {
 		agent.nodeFails[id] = 0
 	}
 	agent.mu.Unlock()
+}
+
+// reportOutboundBlocked 记一次「出站被站点风控」：隧道握手是通的，但应用层被
+// 站点 403 / CF 挑战 / 连接重置挡掉。现有判废链路只认拨号失败，识别不到这种
+// 情况，于是被风控的节点测速 RTT 正常、被误标可用，不会自动换线。这里单独
+// 记账：连续几次就把当前节点延迟清零、退出优选队首，交自动优选换一条出口。
+// host 仅用于诊断日志，不参与匹配。
+func (agent *proxyAgent) reportOutboundBlocked(host string) {
+	agent.mu.Lock()
+	if !agent.settings.Enabled || !agent.running || len(agent.settings.Nodes) == 0 ||
+		agent.settings.Mode == "direct" {
+		agent.mu.Unlock()
+		return
+	}
+	node, err := agent.selectedNodeLocked()
+	if err != nil {
+		agent.mu.Unlock()
+		return
+	}
+	if agent.blockFails == nil {
+		agent.blockFails = map[string]int{}
+	}
+	agent.blockFails[node.ID]++
+	agent.note(fmt.Sprintf("出站被风控（%s）：%s", host, node.displayName()))
+	deadID := node.ID
+	if agent.blockFails[node.ID] < proxyOutboundBlockFailStreak {
+		agent.mu.Unlock()
+		return
+	}
+	agent.blockFails[node.ID] = 0
+	if agent.settings.Delays != nil {
+		agent.settings.Delays[node.ID] = 0
+	}
+	agent.note(fmt.Sprintf("节点出站连续被风控，暂停优选：%s", node.displayName()))
+	agent.autoSelectBestLocked("出站风控切换")
+	agent.saveLocked()
+	agent.mu.Unlock()
+	// drop 方法自己加锁，必须在解锁后再清旧内核实例缓存。
+	agent.dropXrayEndpoint(deadID)
+	agent.dropSingboxEndpoint(deadID)
 }
 
 // acquireTunnel 占用一个隧道名额，最多等 8 秒；拿不到返回 nil。

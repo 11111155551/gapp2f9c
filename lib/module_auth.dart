@@ -59,6 +59,7 @@ const cloudflareVerifySources = <String>{
   'alicesw',
   'jmcomic',
   'wenku8',
+  'mao51',
 };
 
 /// 内嵌浏览器用的 UA：跟模块抓取用的桌面 Chrome 保持一致，

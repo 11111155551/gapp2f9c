@@ -47,6 +47,9 @@ type Downloader struct {
 	diagnostics        *diagnosticLog
 	disableHLSAdFilter atomic.Bool
 	incognito          atomic.Value
+	// 出站被站点风控（403/CF 挑战/重置）时回调代理内核记账、退出优选队首。
+	// 由 engine 装配时绑到 proxyAgent.reportOutboundBlocked；为空表示不记。
+	onOutboundBlocked func(host string)
 	// 诊断/代理日志总开关，默认开；关闭后不写 app.log、不记代理内存日志。
 	loggingEnabled atomic.Bool
 }
@@ -341,6 +344,10 @@ func newNativeEngine(directory, cache, downloads string) (*nativeEngine, error) 
 		engine.defaultDownloads = filepath.Clean(downloads)
 	}
 	router.mihomo = engine.mihomo().proxyURL
+	// 模块请求被站点 CF 风控时，回调代理内核给当前节点记一次风控、退出优选队首。
+	d.onOutboundBlocked = func(host string) {
+		engine.proxyAgent().reportOutboundBlocked(host)
+	}
 	d.loadModules()
 	engine.loadResourceSettings()
 	engine.mihomoAutoStart()
