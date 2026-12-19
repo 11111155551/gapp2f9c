@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -115,5 +116,34 @@ func TestSubscriptionDeletePersistsOnLoad(t *testing.T) {
 	c.load()
 	if len(c.settings.Subscriptions) != 1 || c.settings.Subscriptions[0].URL != "https://a.com/sub" {
 		t.Fatalf("删除后重载应只剩 a，实际 %+v", c.settings.Subscriptions)
+	}
+}
+
+// TestProxyAgentActionCamelCaseCommandMatches 锁定命令分发按驼峰原样匹配：
+// 前端发的是 deleteSubscription/applySubscription 这类驼峰命令，后端 switch
+// 不能再 ToLower，否则含大写的命令会全部落到 default「未知的代理操作」。
+func TestProxyAgentActionCamelCaseCommandMatches(t *testing.T) {
+	dir := t.TempDir()
+	eng := &nativeEngine{directory: dir}
+	a := eng.proxyAgent()
+	a.mu.Lock()
+	a.upsertSubscriptionLocked("https://a.com/sub", "A")
+	a.upsertSubscriptionLocked("https://b.com/sub", "B")
+	a.saveLocked()
+	a.mu.Unlock()
+
+	if _, err := eng.proxyAgentAction(nativeInput{
+		Command: "deleteSubscription", Source: "https://b.com/sub",
+	}); err != nil {
+		t.Fatalf("deleteSubscription 应命中对应分支，实际报错：%v", err)
+	}
+	if len(a.settings.Subscriptions) != 1 {
+		t.Fatalf("删除后应剩 1 条，实际 %d", len(a.settings.Subscriptions))
+	}
+
+	// 未识别命令仍应走 default 报未知操作。
+	_, err := eng.proxyAgentAction(nativeInput{Command: "noSuchCommand"})
+	if err == nil || !strings.Contains(err.Error(), "未知的代理操作") {
+		t.Fatalf("未识别命令应报未知操作，实际 %v", err)
 	}
 }
