@@ -29,7 +29,19 @@ type huangguoBrowserTransport struct {
 	record    func(diagnosticEvent)
 	mu        sync.Mutex
 	clients   map[string]browserHTTPClient
-	newClient func(string) (browserHTTPClient, error)
+	newClient func(string, profiles.ClientProfile) (browserHTTPClient, error)
+}
+
+// clientProfileForUA 让 TLS 握手指纹跟请求 UA 对齐：移动端 UA 用 Safari/iOS 指纹，
+// 桌面 UA 用 Chrome 指纹。CF 会把 UA 与 JA3/JA4 交叉比对，桌面 Chrome 握手配 iPhone
+// Safari UA 本身就是破绽。
+func clientProfileForUA(ua string) profiles.ClientProfile {
+	lower := strings.ToLower(ua)
+	if strings.Contains(lower, "iphone") || strings.Contains(lower, "ipad") ||
+		strings.Contains(lower, "android") || strings.Contains(lower, "mobile") {
+		return profiles.Safari_IOS_17_0
+	}
+	return profiles.Chrome_150
 }
 
 func newHuangguoBrowserTransport(base http.RoundTripper, downloader *Downloader) *huangguoBrowserTransport {
@@ -70,11 +82,11 @@ func (transport *huangguoBrowserTransport) source(address *url.URL) string {
 	return ""
 }
 
-func (transport *huangguoBrowserTransport) createClient(proxy string) (browserHTTPClient, error) {
+func (transport *huangguoBrowserTransport) createClient(proxy string, profile profiles.ClientProfile) (browserHTTPClient, error) {
 	idleTimeout := coreIdleConnTimeout
 	dialer := net.Dialer{Timeout: coreDialTimeout, KeepAlive: coreDialKeepAlive}
 	options := []tlsclient.HttpClientOption{
-		tlsclient.WithClientProfile(profiles.Chrome_150),
+		tlsclient.WithClientProfile(profile),
 		tlsclient.WithRandomTLSExtensionOrder(),
 		tlsclient.WithDisableHttp3(),
 		tlsclient.WithNotFollowRedirects(),
@@ -110,11 +122,14 @@ func (transport *huangguoBrowserTransport) client(request *http.Request) (browse
 	if proxy != nil {
 		proxyURL = proxy.String()
 	}
-	key := request.URL.Scheme + "://" + strings.ToLower(request.URL.Host) + "|" + proxyURL
+	profile := clientProfileForUA(request.Header.Get("User-Agent"))
+	// 缓存键带指纹类型：同站走桌面 Chrome 与走 iOS Safari 要分别复用连接，
+	// 不能让 iOS 请求复用到桌面指纹的空闲连接上。
+	key := request.URL.Scheme + "://" + strings.ToLower(request.URL.Host) + "|" + proxyURL + "|" + profile.GetClientHelloStr()
 	if client := transport.clients[key]; client != nil {
 		return client, nil
 	}
-	client, err := transport.newClient(proxyURL)
+	client, err := transport.newClient(proxyURL, profile)
 	if err != nil {
 		return nil, err
 	}
@@ -130,12 +145,22 @@ func (transport *huangguoBrowserTransport) client(request *http.Request) (browse
 }
 
 func huangguoBrowserHeaders(request *http.Request) fhttp.Header {
+	// 最终 UA：验证回填 > 请求自带 > 桌面 Chrome 默认。TLS 握手 profile 也按同一 UA
+	// 选（clientProfileForUA），保证 HTTP 头 UA 与 JA3/JA4 指纹一致，避免交叉比对露馅。
+	ua := sharedModuleUserAgents.userAgentFor(request.URL.String())
+	if ua == "" {
+		ua = request.Header.Get("User-Agent")
+	}
+	if ua == "" {
+		ua = desktopChromeUA
+	}
+	lowerUA := strings.ToLower(ua)
+	mobile := strings.Contains(lowerUA, "iphone") || strings.Contains(lowerUA, "ipad") ||
+		strings.Contains(lowerUA, "android") || strings.Contains(lowerUA, "mobile")
+
 	headers := fhttp.Header{
-		"sec-ch-ua":                 {`"Chromium";v="150", "Google Chrome";v="150", "Not_A Brand";v="24"`},
-		"sec-ch-ua-mobile":          {"?0"},
-		"sec-ch-ua-platform":        {`"macOS"`},
 		"upgrade-insecure-requests": {"1"},
-		"user-agent":                {"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"},
+		"user-agent":                {ua},
 		"accept":                    {"text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8"},
 		"sec-fetch-site":            {"same-origin"},
 		"sec-fetch-mode":            {"navigate"},
@@ -143,6 +168,14 @@ func huangguoBrowserHeaders(request *http.Request) fhttp.Header {
 		"sec-fetch-dest":            {"document"},
 		"accept-language":           {"zh-CN,zh;q=0.9"},
 		fhttp.HeaderOrderKey:        {"sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform", "upgrade-insecure-requests", "user-agent", "accept", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-user", "sec-fetch-dest", "referer", "accept-encoding", "accept-language", "cookie"},
+	}
+	if mobile {
+		// iOS Safari 不发 sec-ch-ua 客户端提示，移动端只标 mobile，去掉桌面品牌与平台。
+		headers["sec-ch-ua-mobile"] = []string{"?1"}
+	} else {
+		headers["sec-ch-ua"] = []string{`"Chromium";v="150", "Google Chrome";v="150", "Not_A Brand";v="24"`}
+		headers["sec-ch-ua-mobile"] = []string{"?0"}
+		headers["sec-ch-ua-platform"] = []string{`"macOS"`}
 	}
 	if mode := request.Header.Get("Sec-Fetch-Mode"); mode != "" && mode != "navigate" {
 		headers["accept"] = []string{FirstNonEmpty(request.Header.Get("Accept"), "*/*")}
@@ -163,19 +196,10 @@ func huangguoBrowserHeaders(request *http.Request) fhttp.Header {
 	} else if parsed, err := url.Parse(referer); err == nil && !strings.EqualFold(parsed.Host, request.URL.Host) {
 		headers["sec-fetch-site"] = []string{"cross-site"}
 	}
-	// 上面这套桌面 Chrome 指纹是写死的，会把验证时用的 UA 顶掉。
-	// cf_clearance 跟 UA 绑死，这边必须换回验证页那套 UA，否则一直 403。
-	if verified := sharedModuleUserAgents.userAgentFor(request.URL.String()); verified != "" {
-		headers["user-agent"] = []string{verified}
-		lowered := strings.ToLower(verified)
-		if strings.Contains(lowered, "iphone") || strings.Contains(lowered, "android") || strings.Contains(lowered, "mobile") {
-			headers["sec-ch-ua-mobile"] = []string{"?1"}
-			delete(headers, "sec-ch-ua")
-			delete(headers, "sec-ch-ua-platform")
-		}
-	}
 	return headers
 }
+
+const desktopChromeUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"
 
 func standardBrowserHeaders(headers fhttp.Header) http.Header {
 	result := make(http.Header, len(headers))

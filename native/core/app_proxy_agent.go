@@ -11,9 +11,8 @@ package core
 
 import (
 	"bufio"
-	"crypto/tls"
-	"sort"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +22,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -106,36 +106,36 @@ const (
 )
 
 type proxyAgentSettings struct {
-	SubscriptionURL  string         `json:"subscriptionUrl,omitempty"`
-	SubscriptionName string         `json:"subscriptionName,omitempty"`
-	UpdatedAt        int64          `json:"updatedAt,omitempty"`
-	Nodes            []proxyNode    `json:"nodes,omitempty"`
-	SelectedID       string         `json:"selectedId,omitempty"`
+	SubscriptionURL  string      `json:"subscriptionUrl,omitempty"`
+	SubscriptionName string      `json:"subscriptionName,omitempty"`
+	UpdatedAt        int64       `json:"updatedAt,omitempty"`
+	Nodes            []proxyNode `json:"nodes,omitempty"`
+	SelectedID       string      `json:"selectedId,omitempty"`
 	// PinnedID 是用户手动点选锁定的节点；自动优选不覆盖它，只有它也不可用
 	// 时才解除锁定交回自动选择。空表示当前主用节点是自动选的。
-	PinnedID         string         `json:"pinnedId,omitempty"`
-	Enabled          bool           `json:"enabled,omitempty"`
-	Port             int            `json:"port,omitempty"`
-	Delays           map[string]int    `json:"delays,omitempty"`
-	Errors           map[string]string `json:"errors,omitempty"`
-	PreviousMode     string         `json:"previousMode,omitempty"`
+	PinnedID     string            `json:"pinnedId,omitempty"`
+	Enabled      bool              `json:"enabled,omitempty"`
+	Port         int               `json:"port,omitempty"`
+	Delays       map[string]int    `json:"delays,omitempty"`
+	Errors       map[string]string `json:"errors,omitempty"`
+	PreviousMode string            `json:"previousMode,omitempty"`
 	// AutoSwitch 打开才允许「竞速换更快的节点」。默认关：用户选好哪个
 	// 节点就一直是哪个，出口 IP 不跳，播放和下载不会被机场切换掐断。
-	AutoSwitch bool `json:"autoSwitch,omitempty"`
-	PreviousURL      string         `json:"previousUrl,omitempty"`
+	AutoSwitch  bool   `json:"autoSwitch,omitempty"`
+	PreviousURL string `json:"previousUrl,omitempty"`
 
-	Mode        string       `json:"mode,omitempty"`
+	Mode string `json:"mode,omitempty"`
 	// RuleText 是用户自己写的规则（Clash 语法，见 app_proxy_ruleengine.go），
 	// 优先级最高；RuleURL 是规则订阅地址，拉下来的内容同样并进 RuleText。
-	RuleText    string       `json:"ruleText,omitempty"`
-	RuleURL     string       `json:"ruleUrl,omitempty"`
-	RuleUpdated int64        `json:"ruleUpdated,omitempty"`
-	DirectRules []string     `json:"directRules,omitempty"`
+	RuleText    string   `json:"ruleText,omitempty"`
+	RuleURL     string   `json:"ruleUrl,omitempty"`
+	RuleUpdated int64    `json:"ruleUpdated,omitempty"`
+	DirectRules []string `json:"directRules,omitempty"`
 	// Learned 是「哪个域名直连通不通」的长期结论，落盘保存。
 	// 不存的话每次重启都要从零再学一遍，表现就是刚开 App 时一会儿通一会儿卡。
-	Learned map[string]bool `json:"learned,omitempty"`
-	ProxyRules  []string     `json:"proxyRules,omitempty"`
-	Scenes      []proxyScene `json:"scenes,omitempty"`
+	Learned    map[string]bool `json:"learned,omitempty"`
+	ProxyRules []string        `json:"proxyRules,omitempty"`
+	Scenes     []proxyScene    `json:"scenes,omitempty"`
 
 	// MeasureMethod 测速方法：tcp（直连节点 TCP 握手 RTT）、icmp（ping 节点）、
 	// connect（经隧道对探测 URL 发请求验转发）。空值归一为 connect。
@@ -207,11 +207,11 @@ type proxyLastRoute struct {
 }
 
 type proxyAgentStatus struct {
-	Running          bool             `json:"running"`
-	Enabled          bool             `json:"enabled"`
+	Running bool `json:"running"`
+	Enabled bool `json:"enabled"`
 	// Testing 表示后台测速正在进行，前端据此持续轮询刷新。
-	Testing          bool             `json:"testing"`
-	Port             int              `json:"port"`
+	Testing bool `json:"testing"`
+	Port    int  `json:"port"`
 	// WebPort 是 HTTP CONNECT 端口，内嵌浏览器用它走代理。
 	WebPort          int              `json:"webPort"`
 	SubscriptionURL  string           `json:"subscriptionUrl"`
@@ -1089,9 +1089,9 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 		agent.mu.Unlock()
 		if engine := agent.engine; engine != nil && engine.downloader != nil {
 			engine.downloader.recordDiagnostic(diagnosticEvent{
-				Level:   "error",
-				Event:   "proxy.dial",
-				Host:    host,
+				Level: "error",
+				Event: "proxy.dial",
+				Host:  host,
 				Message: fmt.Sprintf("隧道失败：%s｜节点 %s｜%s",
 					proxyMeasureReason(lastErr), nodeLabel, PublicError(lastErr).Error()),
 			})
@@ -1605,7 +1605,7 @@ func (agent *proxyAgent) statusLocked() proxyAgentStatus {
 			ID: node.ID, Name: node.displayName(), Type: node.Type,
 			Server: node.Server, Port: node.Port,
 			Delay: agent.settings.Delays[node.ID], Unsupported: node.Unsupported,
-			Error: agent.settings.Errors[node.ID],
+			Error:    agent.settings.Errors[node.ID],
 			Selected: node.ID == agent.settings.SelectedID,
 		}
 		view.TrafficUp, view.TrafficDown = agent.trafficOfLocked(node.ID)
@@ -1681,7 +1681,7 @@ func (agent *proxyAgent) startLocked() error {
 	agent.settings.Enabled = true
 	if agent.settings.Delays == nil {
 		agent.settings.Delays = map[string]int{}
-	agent.settings.Errors = map[string]string{}
+		agent.settings.Errors = map[string]string{}
 	}
 	node, _ := agent.selectedNodeLocked()
 	agent.note(fmt.Sprintf("代理已开启，端口 %d，节点 %s", port, node.displayName()))
@@ -1864,8 +1864,8 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, ServerName: subHost},
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 20 * time.Second,
-		IdleConnTimeout:      30 * time.Second,
-		Proxy:                nil,
+		IdleConnTimeout:       30 * time.Second,
+		Proxy:                 nil,
 	}
 	client := &http.Client{Transport: subTransport, Timeout: 30 * time.Second}
 	// 机场常按 UA 或拉取频次判重：先按小火箭 UA 拉，被 4xx 挡掉再换默认 UA 重试一次。
@@ -2744,10 +2744,32 @@ func (agent *proxyAgent) measureOnceThroughNode(node proxyNode, measureURL strin
 			ch <- probeResult{0, "节点不转发（写入失败）"}
 			return
 		}
-		reader := bufio.NewReader(io.LimitReader(conn, 512))
+		reader := bufio.NewReader(io.LimitReader(conn, 2048))
 		line, err := reader.ReadString('\n')
 		if err != nil || !strings.HasPrefix(line, "HTTP/") {
 			ch <- probeResult{0, "节点不通（隧道无响应）"}
+			return
+		}
+		// 解析状态码：隧道握手成功 ≠ 出站能取到页面。探测站被拒（403/429/5xx）
+		// 或返回 CF 挑战页时，节点在真机上同样进不了模块站，必须判不可用，
+		// 不能把它当成低延迟可用节点误选为首线。
+		status := 0
+		if parts := strings.SplitN(strings.TrimSpace(line), " ", 3); len(parts) >= 2 {
+			status, _ = strconv.Atoi(parts[1])
+		}
+		headRest, _ := io.ReadAll(io.LimitReader(reader, 2048))
+		page := strings.ToLower(string(headRest))
+		switch {
+		case status == http.StatusForbidden || status == http.StatusTooManyRequests ||
+			status == http.StatusBadGateway || status == http.StatusServiceUnavailable:
+			ch <- probeResult{0, fmt.Sprintf("节点出站被风控（HTTP %d）", status)}
+			return
+		case status == http.StatusUnauthorized:
+			ch <- probeResult{0, "节点出站被拒（HTTP 401）"}
+			return
+		case strings.Contains(page, "_cf_chl_opt") || strings.Contains(page, "just a moment") ||
+			strings.Contains(page, "sorry, you have been blocked") || strings.Contains(page, "you are unable to access"):
+			ch <- probeResult{0, "节点出站遇 CF 挑战/拒绝"}
 			return
 		}
 		elapsed := int(time.Since(start).Milliseconds())
