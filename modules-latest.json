@@ -1,7 +1,7 @@
 {
  "format": "candy-module-pack",
  "bundle": "guoapp-modules-store.zip",
- "count": 405,
+ "count": 406,
  "modules": {
   "17rip": {
    "version": "1.0.453",
@@ -3647,6 +3647,15 @@
    "adult": true,
    "api": 1,
    "category": "影视点播"
+  },
+  "mao51": {
+   "version": "1.0.0",
+   "name": "51maoan 影院",
+   "file": "mao51-1.0.0.zip",
+   "description": "51maoan（ytkvhd.51maoan.com）：国产/日系/欧美等 32 个分类浏览、关键词搜索、详情与在线播放，静态 HTML 直解，player_aaaa 明文 m3u8，免登录无会员墙。",
+   "adult": true,
+   "api": 1,
+   "category": "综合成人"
   }
  }
 }
