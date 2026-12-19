@@ -92,14 +92,15 @@ NSErrorDomain const CandyPythonErrorDomain = @"CandyPythonError";
     // 对齐官方 iOS 嵌入推荐：UTF-8、关 buffered stdio、关 bytecode、信号处理开、系统日志开。
     config.isolated = 1;
     config.use_environment = 0;
-    config.utf8_mode = 1;
     config.buffered_stdio = 0;
     config.write_bytecode = 0;
     config.install_signal_handlers = 1;
     config.use_system_logger = 1;
 
     // home 指向 bundle 内 python/；标准库在 python/lib/python3.15。
-    if (PyConfig_SetBytesString(&config, &config.home, [pythonHome UTF8String]) < 0) {
+    // PyConfig_SetBytesString 返回 PyStatus，必须用 PyStatus_Exception 判断，不能 < 0。
+    PyStatus homeStatus = PyConfig_SetBytesString(&config, &config.home, [pythonHome UTF8String]);
+    if (PyStatus_Exception(homeStatus)) {
         PyConfig_Clear(&config);
         [self setError:error code:CandyPythonErrorRuntime
               message:@"Python home 路径配置失败"];
@@ -120,7 +121,7 @@ NSErrorDomain const CandyPythonErrorDomain = @"CandyPythonError";
     PyConfig_Clear(&config);
     if (PyStatus_Exception(status)) {
         [self setError:error code:CandyPythonErrorRuntime
-              message:[NSString stringWithFormat:@"Python 解释器初始化失败：%s", status.err_msg]];
+              message:[NSString stringWithFormat:@"Python 解释器初始化失败：%s", status.err_msg ? status.err_msg : "未知错误"]];
         [_lock unlock];
         return NO;
     }
@@ -147,7 +148,7 @@ NSErrorDomain const CandyPythonErrorDomain = @"CandyPythonError";
     if (![self ensureInitialized:error]) return NO;
 
     PyGILState_STATE gstate = PyGILState_Ensure();
-    PyObject *result = [self callRunnerFunction:"validate"
+    PyObject *result = [self callRunnerFunction:@"validate"
                                         args:@[ scriptPath ]
                                        error:error];
     PyGILState_Release(gstate);
@@ -174,7 +175,7 @@ NSErrorDomain const CandyPythonErrorDomain = @"CandyPythonError";
     NSString *safeSite = siteKey.length ? siteKey : @"";
 
     PyGILState_STATE gstate = PyGILState_Ensure();
-    PyObject *result = [self callRunnerFunction:"call"
+    PyObject *result = [self callRunnerFunction:@"call"
                                         args:@[ scriptPath, safeExt, method, safeArgs, safeSite ]
                                        error:error];
     PyGILState_Release(gstate);
@@ -190,7 +191,7 @@ NSErrorDomain const CandyPythonErrorDomain = @"CandyPythonError";
     if (Py_IsInitialized() == 0) return;
     [_lock lock];
     PyGILState_STATE gstate = PyGILState_Ensure();
-    PyObject *result = [self callRunnerFunction:"dispose" args:@[] error:nil];
+    PyObject *result = [self callRunnerFunction:@"dispose" args:@[] error:nil];
     PyGILState_Release(gstate);
     if (result) Py_DECREF(result);
     [_lock unlock];
