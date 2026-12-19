@@ -279,7 +279,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -e\nsource \"$PROJECT_DIR/PythonRuntime/Python.xcframework/build/utils.sh\"\ninstall_python PythonRuntime/Python.xcframework app_packages\n";
+			shellScript = "set -e\n# 未签包构建 EXPANDED_CODE_SIGN_IDENTITY 为空，codesign 会报 no identity found；\n# 空 identity 时兜底为 adhoc 签名（-），让 lib-dynload 的 .so 转 framework 能签过。\nif [ -z \"$EXPANDED_CODE_SIGN_IDENTITY\" ]; then\n  export EXPANDED_CODE_SIGN_IDENTITY=\"-\"\nfi\nsource \"$PROJECT_DIR/PythonRuntime/Python.xcframework/build/utils.sh\"\ninstall_python PythonRuntime/Python.xcframework app_packages\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
