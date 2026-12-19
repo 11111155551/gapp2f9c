@@ -47,9 +47,34 @@ func proxyHysteriaClient(node proxyNode) (client.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	instance, _, err := client.NewClient(config)
-	if err != nil {
-		return nil, err
+	// 库 NewClient 内部 connect 用 context.Background()，不接受外部 ctx，
+	// 握手卡住时外层无法取消。这里包 goroutine 套超时兜底：超时判失败、
+	// 不写缓存，下次拨号（端口跳跃）会换另一个 UDP 端口重建；后台迟到的
+	// 成功实例直接 Close，避免泄漏 QUIC 连接。
+	type hy2NewResult struct {
+		instance client.Client
+		err      error
+	}
+	ch := make(chan hy2NewResult, 1)
+	go func() {
+		instance, _, newErr := client.NewClient(config)
+		select {
+		case ch <- hy2NewResult{instance, newErr}:
+		default:
+			if instance != nil {
+				instance.Close()
+			}
+		}
+	}()
+	var instance client.Client
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			return nil, r.err
+		}
+		instance = r.instance
+	case <-time.After(proxyDialTimeout):
+		return nil, errors.New("Hysteria2 握手超时（QUIC 无响应）")
 	}
 	proxyHysteriaCache[node.ID] = &proxyHysteriaEntry{client: instance, lastSeen: time.Now()}
 	return instance, nil
@@ -101,6 +126,12 @@ func proxyHysteriaConfig(node proxyNode) (*client.Config, error) {
 			MaxConnectionReceiveWindow:     60 * 1024 * 1024,
 			MaxIdleTimeout:                 30 * time.Second,
 			KeepAlivePeriod:                10 * time.Second,
+			// 真机蜂窝网络兜底：GSO 分段卸载在部分移动网/虚拟化环境会让 UDP
+			// 大包被截断或发不出去；PMTU 探测依赖 ICMP，蜂窝中间盒常丢 ICMP，
+			// 探测黑洞会拖慢甚至卡死 QUIC 握手。关掉二者用保守分段与 MTU，
+			// 吞吐略降，换取握手/连通更稳。
+			DisableGSO:               true,
+			DisablePathMTUDiscovery:  true,
 		},
 		BandwidthConfig: client.BandwidthConfig{MaxTx: up, MaxRx: down},
 	}, nil
