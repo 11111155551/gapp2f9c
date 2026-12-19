@@ -29,11 +29,12 @@ final class PythonSpiderBridge {
         switch call.method {
         case "validate":
             let scriptPath = Self.text(arguments["scriptPath"])
-            var error: NSError?
-            if CandyPythonHost.shared.validateScript(scriptPath, error: &error) {
+            do {
+                // ObjC `validateScript:error:` 返回 BOOL + NSError**，Swift 自动桥接为 throws。
+                try CandyPythonHost.shared().validateScript(scriptPath)
                 result(true)
-            } else {
-                result(Self.flutterError(error))
+            } catch {
+                result(Self.flutterError(error as NSError))
             }
 
         case "call":
@@ -46,22 +47,21 @@ final class PythonSpiderBridge {
             let argsList = arguments["args"] as? [Any] ?? []
             let argsJson = Self.jsonString(argsList)
 
-            var error: NSError?
-            let raw = CandyPythonHost.shared.callScript(
-                scriptPath,
-                ext: ext,
-                method: method,
-                argsJson: argsJson,
-                siteKey: resolvedSiteKey,
-                error: &error)
-            if let error = error {
-                result(Self.flutterError(error))
-            } else {
+            do {
+                // ObjC `callScript:...error:` 返回对象 + NSError**，Swift 自动桥接为 throws。
+                let raw = try CandyPythonHost.shared().callScript(
+                    scriptPath,
+                    ext: ext,
+                    method: method,
+                    argsJson: argsJson,
+                    siteKey: resolvedSiteKey)
                 result(raw)
+            } catch {
+                result(Self.flutterError(error as NSError))
             }
 
         case "dispose":
-            CandyPythonHost.shared.dispose()
+            CandyPythonHost.shared().dispose()
             result(nil)
 
         default:
