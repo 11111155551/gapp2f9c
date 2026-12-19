@@ -10,6 +10,7 @@ package core
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -17,6 +18,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -53,9 +55,22 @@ func proxyHysteriaClient(node proxyNode) (client.Client, error) {
 	return instance, nil
 }
 
+// hy2DialPort 选 Hysteria2 实际拨号的 UDP 端口。配置了端口跳跃区间
+// （mport=min-max）时在区间内随机取一个，绕开运营商对单一 UDP 端口的
+// 限速/丢包；未配置区间则用固定端口。
+func (node proxyNode) hy2DialPort() int {
+	if node.PortMax > node.PortMin {
+		n := node.PortMax - node.PortMin + 1
+		var b [1]byte
+		_, _ = rand.Read(b[:])
+		return node.PortMin + int(b[0])%n
+	}
+	return node.Port
+}
+
 // proxyHysteriaConfig 由节点参数生成 Hysteria2 客户端配置。
 func proxyHysteriaConfig(node proxyNode) (*client.Config, error) {
-	serverAddr, err := net.ResolveUDPAddr("udp", node.address())
+	serverAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(node.Server, strconv.Itoa(node.hy2DialPort())))
 	if err != nil {
 		return nil, errors.New("Hysteria2 服务器地址解析失败")
 	}

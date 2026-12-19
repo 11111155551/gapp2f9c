@@ -207,11 +207,18 @@ func buildXrayConfig(node proxyNode) ([]byte, error) {
 		}
 	case "tls":
 		stream["security"] = "tls"
-		stream["tlsSettings"] = map[string]any{
-			"serverName":   node.SNI,
-			"fingerprint":  orDefault(node.Fingerprint, "chrome"),
+		tlsSettings := map[string]any{
+			"serverName":    node.SNI,
+			"fingerprint":   orDefault(node.Fingerprint, "chrome"),
 			"allowInsecure": node.Insecure,
 		}
+		// WS 子协议跑在 HTTP/1.1 之上：显式把 ALPN 钉到 http/1.1，避免真机
+		// 中间盒在 TLS 握手里协商出 h2 后按 HTTP/2 拆解 WebSocket 升级帧，
+		// 表现为握手后立刻 close 1005 / 收不到首包。
+		if network == "ws" {
+			tlsSettings["alpn"] = []string{"http/1.1"}
+		}
+		stream["tlsSettings"] = tlsSettings
 	default:
 		stream["security"] = "none"
 	}
@@ -223,8 +230,9 @@ func buildXrayConfig(node proxyNode) ([]byte, error) {
 			wsSettings["path"] = node.Path
 		}
 		if node.Host != "" {
+			// Host 走 wsSettings 顶层 host 字段；不再往 headers 里写 Host
+			//（xray 已弃用该写法，双写只会触发弃用警告，顶层 host 优先生效）。
 			wsSettings["host"] = node.Host
-			wsSettings["headers"] = map[string]any{"Host": node.Host}
 		}
 		stream["wsSettings"] = wsSettings
 	}

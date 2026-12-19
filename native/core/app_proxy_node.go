@@ -49,6 +49,10 @@ type proxyNode struct {
 	ObfsParam   string `json:"obfsParam,omitempty"`
 	UpMbps      int    `json:"upMbps,omitempty"`
 	DownMbps    int    `json:"downMbps,omitempty"`
+	// PortMin/PortMax 为 Hysteria2 端口跳跃区间（mport=35000-39000）。
+	// 非零时客户端在区间内选 UDP 端口，绕过运营商对单一 UDP 端口的 QoS。
+	PortMin     int    `json:"portMin,omitempty"`
+	PortMax     int    `json:"portMax,omitempty"`
 	Unsupported string `json:"unsupported,omitempty"`
 }
 
@@ -256,11 +260,17 @@ func parseHysteria2(uri string) (proxyNode, error) {
 			node.Password = parsed.User.Username()
 		}
 	}
-	// 端口跳跃：mport=35000-39000，取区间里第一个端口。
+	// 端口跳跃：mport=35000-39000，保留整个区间；客户端在区间内选 UDP 端口。
 	if mport := strings.TrimSpace(query.Get("mport")); mport != "" {
-		if first := strings.Split(strings.Split(mport, ",")[0], "-")[0]; first != "" {
-			if port := proxyIntString(first); port > 0 {
-				node.Port = port
+		segment := strings.Split(mport, ",")[0]
+		edges := strings.Split(segment, "-")
+		if first := proxyIntString(strings.TrimSpace(edges[0])); first > 0 {
+			node.Port = first
+			node.PortMin = first
+		}
+		if len(edges) > 1 {
+			if last := proxyIntString(strings.TrimSpace(edges[1])); last > 0 {
+				node.PortMax = last
 			}
 		}
 	}
