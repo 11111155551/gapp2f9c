@@ -208,12 +208,12 @@ func buildXrayConfig(node proxyNode) ([]byte, error) {
 	case "tls":
 		stream["security"] = "tls"
 		tlsSettings := map[string]any{
-			"serverName": node.SNI,
+			"serverName":  node.SNI,
 			"fingerprint": orDefault(node.Fingerprint, "chrome"),
-			// 边缘 ALB 证书为私有 CA、链不全，跳过严格 CA 校验对齐小火箭/sing-box，
-			// 避免真机走到证书校验阶段卡住；代理节点来自订阅、本身可信。
-			"allowInsecure": true,
 		}
+		// 注意：该 xray 版本在 2026-06-01 后已移除 allowInsecure 字段
+		// （写 true 会在配置 Build 阶段直接报 removed feature，整个出站构造失败）；
+		// 跳过校验无开关可用，证书校验走内核默认，不再写 allowInsecure。
 		// WS 子协议跑在 HTTP/1.1 之上：显式把 ALPN 钉到 http/1.1，避免真机
 		// 中间盒在 TLS 握手里协商出 h2 后按 HTTP/2 拆解 WebSocket 升级帧，
 		// 表现为握手后立刻 close 1005 / 收不到首包。
