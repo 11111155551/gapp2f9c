@@ -97,22 +97,25 @@ def prepare_bundled_modules(extra=()):
     for item in [*os.environ.get('BUNDLED_MODULES', '').split(','), *extra]:
         if item.strip():
             selected.append(item.strip())
-    # 按路径去重，避免环境变量重复列出默认模块时拷两遍。
+    # 按路径去重，避免环境变量重复列出默认模块时拷两遍（归一化绝对路径再比对）。
     seen = set()
     for item in selected:
         item = item.strip()
-        if not item or item in seen:
+        if not item:
             continue
-        seen.add(item)
         source = Path(item)
         if not source.is_absolute():
             source = ROOT / source
+        key = str(source.resolve())
+        if key in seen:
+            continue
+        seen.add(key)
         missing = [name for name in MODULE_FILES if not (source / name).is_file()]
         if missing:
             raise SystemExit(f'内置模块 {source} 缺少 {"、".join(missing)}')
         manifest = json.loads((source / 'manifest.json').read_text(encoding='utf-8'))
         target = BUNDLED_DIRECTORY / manifest['id']
-        target.mkdir()
+        target.mkdir(exist_ok=True)
         for name in MODULE_FILES:
             shutil.copy2(source / name, target / name)
         print(f'内置模块：{manifest["id"]} {manifest.get("version", "")}', flush=True)
