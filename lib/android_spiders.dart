@@ -1644,6 +1644,17 @@ class AndroidSpiderService {
     }
   }
 
+  /// 公开入口：播放器停滞/报错时按 source 回读站点脚本自带诊断
+  /// （红果等 action("diag") 返回最近失败摘要与最近打点）。容错静默。
+  Future<void> attachDiag(String source) async {
+    if (!isAndroidSource(source)) return;
+    try {
+      await _attachSiteDiag(siteForSource(source));
+    } catch (_) {
+      // 不支持诊断的站点忽略。
+    }
+  }
+
   final _firstCategoryCache = <String, String>{};
 
   Future<String> _firstCategoryId(AndroidSpiderSite site) async {

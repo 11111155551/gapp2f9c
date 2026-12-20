@@ -770,6 +770,8 @@ class PlaybackSession extends ChangeNotifier {
         '[Play] 停滞检测 位置=${player.state.position.inSeconds}s '
         '播放=${player.state.playing} 缓冲=${player.state.buffering}',
       );
+      // 卡住时回读 Python 爬虫站点自带诊断，定位本地服务卡在模型/moov/分片哪一步。
+      unawaited(repository.attachSpiderDiag(detail.drama.source));
       unawaited(_recover('position_stalled_20s'));
     }
   }

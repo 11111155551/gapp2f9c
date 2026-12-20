@@ -214,6 +214,9 @@ abstract class AppRepository {
 
   Future<ResourceSettings> resourceSettings() async => const ResourceSettings();
 
+  /// 播放器停滞/报错时回读 Python 爬虫站点自带诊断（红果等 action("diag")）。
+  Future<void> attachSpiderDiag(String source) async {}
+
   Future<ProxyAgentState> proxyAgentStatus() async =>
       const ProxyAgentState.empty();
   Future<ProxyAgentState> proxyAgentImport(String url) async =>
@@ -2175,6 +2178,12 @@ class NativeRepository extends AppRepository {
   }
 
   @override
+  Future<void> attachSpiderDiag(String source) async {
+    if (_androidSpiders.isAndroidSource(source)) {
+      await _androidSpiders.attachDiag(source);
+    }
+  }
+
   Future<PlaybackPlan> resolve(
     Drama drama,
     Episode episode, {
