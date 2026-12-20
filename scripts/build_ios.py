@@ -74,6 +74,38 @@ def copy_app_packages(application):
     shutil.copytree(source, target)
 
 
+def process_app_package_dylibs(application):
+    """把 app_packages 内三方 C 扩展 .so 转成独立 framework 并 adhoc 签名。
+
+    背景：Xcode Run Script 的 install_python/process_dylibs 在编译期执行，
+    而 app_packages 是编译结束后由 copy_app_packages 才拷进 bundle 的，
+    那时标准库 .so 已被转换，三方 .so 却扫不到、留在裸 .so 状态。iOS 只允许
+    加载 Frameworks 目录下签名的动态库，裸 .so 真机 dlopen 会被拒，故在此补跑
+    官方 utils.sh 的 process_dylibs，复用同一套 framework/.fwork/.origin 规则。
+    框架未下载（纯 P1、无 C 扩展）时直接跳过。
+    """
+    framework_rel = "PythonRuntime/Python.xcframework"
+    utils = root / 'ios' / framework_rel / 'build' / 'utils.sh'
+    if not utils.is_file():
+        return
+    env = os.environ.copy()
+    env.update({
+        "PROJECT_DIR": str(root / 'ios'),
+        "CODESIGNING_FOLDER_PATH": str(application),
+        "PLATFORM_FAMILY_NAME": "iOS",
+        # 未签包构建 identity 为空，兜底 adhoc（-），与 Xcode Run Script 一致。
+        "EXPANDED_CODE_SIGN_IDENTITY": "-",
+        "EXPANDED_CODE_SIGN_IDENTITY_NAME": "adhoc",
+        "PRODUCT_BUNDLE_IDENTIFIER": app.bundle_identifier,
+        "OTHER_CODE_SIGN_FLAGS": "",
+    })
+    script = (
+        f'source "{utils}"\n'
+        f'process_dylibs "{framework_rel}" app_packages\n'
+    )
+    subprocess.run(["/bin/sh", "-c", script], env=env, check=True)
+
+
 def write_app_config():
     display = app.display_name
     config = root / 'ios' / 'Flutter' / 'AppVariant.xcconfig'
@@ -204,6 +236,7 @@ def main():
                  'build'], cwd=root / 'ios')
             application = derived / 'Build' / 'Products' / 'Release-iphoneos' / 'Runner.app'
         copy_app_packages(application)
+        process_app_package_dylibs(application)
         validate_unsigned_application(application)
         symbols = subprocess.check_output(['xcrun', 'nm', '-gU', str(application / 'Runner')], text=True)
         for symbol in ['_DuanjuRequest', '_DuanjuFree']:
