@@ -50,6 +50,32 @@ LXML_PROJECT = "lxml"
 LIBXML2_VERSION = "2.15.4"
 LIBXSLT_VERSION = "1.1.43"
 
+# iOS 内嵌解释器识别的扩展后缀（对齐官方 lib-dynload / importlib 后缀表）。
+# 交叉编译产物默认带构建机 Python 版本后缀（如 .cpython-312-darwin.so），
+# 不在真机 loader 后缀表内，需统一改名对齐到本后缀。
+IOS_EXT_SUFFIX = f".cpython-{PY_SHORT.replace('.', '')}-iphoneos.so"
+
+
+def _align_ext_suffix(root: str) -> int:
+    """把目录内所有 .so 统一改名为 IOS_EXT_SUFFIX，返回改名数量。"""
+    renamed = 0
+    for dirpath, _dirnames, files in os.walk(root):
+        for name in files:
+            if not name.endswith(".so"):
+                continue
+            stem = name[:-3]
+            # 去掉已有的 cpython/abi3/darwin 等版本标签，保留模块名。
+            for tag in (".cpython", ".abi3", ".abi3t"):
+                if tag in stem:
+                    stem = stem[: stem.index(tag)]
+            new_name = stem + IOS_EXT_SUFFIX
+            old_path = os.path.join(dirpath, name)
+            new_path = os.path.join(dirpath, new_name)
+            if old_path != new_path:
+                os.rename(old_path, new_path)
+                renamed += 1
+    return renamed
+
 
 def resolve_sdist_url(project: str, version: str) -> str:
     """从 PyPI JSON API 取指定版本的 sdist 下载地址（避免硬编码 CDN hash 失效）。"""
@@ -440,6 +466,10 @@ def build_lxml(site_packages: str, env: dict, work: str) -> None:
     if os.path.exists(dst_lxml):
         shutil.rmtree(dst_lxml)
     shutil.copytree(src_lxml, dst_lxml)
+
+    # 对齐扩展后缀到真机 loader 表（产物默认 .cpython-312-darwin.so）。
+    renamed = _align_ext_suffix(dst_lxml)
+    print(f"lxml 扩展后缀对齐：改名 {renamed} 个 .so", flush=True)
 
     # 去掉测试模块与字节码缓存。
     tests = os.path.join(dst_lxml, "tests")

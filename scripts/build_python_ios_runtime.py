@@ -126,6 +126,72 @@ def install_c_ext(site_packages: str) -> dict:
         return {"built": [], "failed": pkg_list, "error": str(exc)}
 
 
+def _patch_pycryptodome_raw_api(site_packages: str) -> None:
+    """适配 iOS framework 打包：原生库目录里只剩 .fwork 占位。
+
+    pycryptodome 默认按 .so 后缀 ``os.path.isfile`` 直查目录再 CDLL/dlopen；
+    ``process_dylibs`` 把 .so 转成 framework 后，目录内无 .so，isfile 失败。
+    改写 ``load_pycryptodome_raw_lib``：把 .so 后缀替换为 .fwork 找占位，
+    读占位文本取 framework 二进制相对 bundle 根路径，拼绝对路径加载。
+    """
+    raw_api = os.path.join(site_packages, "Crypto", "Util", "_raw_api.py")
+    if not os.path.isfile(raw_api):
+        return
+    with open(raw_api, "r", encoding="utf-8") as fh:
+        lines = fh.readlines()
+
+    start = next(
+        (i for i, ln in enumerate(lines)
+         if ln.startswith("def load_pycryptodome_raw_lib(")),
+        None,
+    )
+    if start is None:
+        print("[warn] 未找到 load_pycryptodome_raw_lib，跳过 fwork 适配 patch", flush=True)
+        return
+    end = next(
+        (i for i in range(start + 1, len(lines))
+         if lines[i].startswith("def ")),
+        len(lines),
+    )
+
+    new_func = (
+        'def load_pycryptodome_raw_lib(name: str, cdecl: str) -> Any:\n'
+        '    """Load a shared library and return a handle to it.\n'
+        '\n'
+        '    iOS: 原生库被打包成独立 framework，包目录内只留 .fwork 占位（占位\n'
+        '    文本指向 Frameworks 下的 framework 二进制）。除常规 .so 后缀外，\n'
+        '    把 .so 后缀替换为 .fwork 再找占位；命中后解析 framework 二进制\n'
+        '    绝对路径加载。\n'
+        '    """\n'
+        '\n'
+        '    split = name.split(".")\n'
+        '    dir_comps, basename = split[:-1], split[-1]\n'
+        '    attempts = []\n'
+        '    candidates = [basename + ext for ext in extension_suffixes]\n'
+        '    candidates += [c.replace(".so", ".fwork") for c in candidates]\n'
+        '    for filename in candidates:\n'
+        '        try:\n'
+        '            full_name = pycryptodome_filename(dir_comps, filename)\n'
+        '            if not os.path.isfile(full_name):\n'
+        '                attempts.append("Not found \'%s\'" % filename)\n'
+        '                continue\n'
+        '            if filename.endswith(".fwork"):\n'
+        '                with open(full_name, "r", encoding="utf-8") as fh:\n'
+        '                    framework_binary = fh.read().strip()\n'
+        '                bundle_root = os.path.dirname(sys.executable)\n'
+        '                full_name = os.path.join(bundle_root, framework_binary)\n'
+        '            return load_lib(full_name, cdecl)\n'
+        '        except OSError as exp:\n'
+        '            attempts.append("Cannot load \'%s\': %s" % (filename, str(exp)))\n'
+        '    raise OSError("Cannot load native module \'%s\': %s" % (name, ", ".join(attempts)))\n'
+    )
+    lines[start:end] = [new_func]
+
+    with open(raw_api, "w", encoding="utf-8") as fh:
+        fh.writelines(lines)
+    print("patch: pycryptodome _raw_api 适配 iOS .fwork 占位", flush=True)
+
+
 def build(out_dir: str) -> str:
     app_packages = os.path.join(out_dir, "app_packages")
     if os.path.exists(app_packages):
@@ -136,6 +202,7 @@ def build(out_dir: str) -> str:
     copy_shared(app_packages)
     install_pure_python(site_packages)
     c_extensions = install_c_ext(site_packages)
+    _patch_pycryptodome_raw_api(site_packages)
 
     manifest = {
         "python": PY_VERSION,
