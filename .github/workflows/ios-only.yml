@@ -114,6 +114,11 @@ jobs:
           echo "--- CMake ---"
           command -v cmake >/dev/null 2>&1 && cmake --version | head -1 || echo "cmake: (missing)"
       - name: Build unsigned iOS packages
+        env:
+          # 诊断期临时把 lxml 加入编译清单（C 扩展失败降级纯 P1，不阻断出包）；
+          # dep 静态库（libxml2/libxslt/libexslt）交叉编译日志在此 step。
+          # lxml 链路打通后移除该 env，恢复默认 pycryptodome。
+          IOS_C_EXT_PACKAGES: pycryptodome,lxml
         run: python scripts/build_ios.py
       - uses: actions/upload-artifact@v4
         with:
