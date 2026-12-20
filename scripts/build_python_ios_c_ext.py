@@ -87,39 +87,44 @@ def resolve_framework(framework_dir: str, slice_name: str) -> dict:
         "stub_bin": os.path.join(slice_dir, "bin"),
         "include_dir": include_dir,
         "libpython": os.path.join(slice_dir, "lib-arm64", "libpython3.15.dylib"),
+        # Python.framework 本体；链接时 -F 指向其父目录 slice_dir（见 framework_parent）。
         "framework_dir": os.path.join(slice_dir, "Python.framework"),
+        # clang `-framework Python` 要求 -F 指向 framework 所在目录（父目录），
+        # 即 .../ios-arm64/，这样才会解析到 .../ios-arm64/Python.framework/Python。
+        # 之前误把 -F 指到 framework 内部，导致链接报 `framework 'Python' not found`。
+        "framework_parent": slice_dir,
     }
 
 
-def cross_env(fw: dict, sdk_path: str) -> dict:
-    """构造交叉编译环境变量（取值来自框架 iOS sysconfigdata 实测）。
+def cross_env(fw: dict) -> dict:
+    """构造交叉编译环境变量（取值对齐官方框架 sysconfigdata 实测）。
 
     框架 stub 包装脚本：`xcrun --sdk iphoneos${IOS_SDK_VERSION} clang
     -target arm64-apple-ios${IPHONEOS_DEPLOYMENT_TARGET} "$@"`。
+    -target / -isysroot 由 stub + xcrun 自带，这里不再重复注入，避免双 sdk 冲突。
     """
     env = os.environ.copy()
     # 1. stub 工具链优先进 PATH（官方文档 7.1.5：避免 xcrun 路径含空格被切分）。
     env["PATH"] = fw["stub_bin"] + os.pathsep + env["PATH"]
 
-    target = f"arm64-apple-ios{DEPLOYMENT_TARGET}"
     common = [
-        f"-isysroot {sdk_path}",
-        f"-target {target}",
         f"-I {fw['include_dir']}",
         "-fPIC",
+        f"-mios-version-min={DEPLOYMENT_TARGET}",
     ]
     env["CC"] = "arm64-apple-ios-clang"
     env["CFLAGS"] = " ".join(common)
     env["CPPFLAGS"] = f"-I {fw['include_dir']}"
-    # 链接动态库：-framework Python（-F 指向 Python.framework 所在目录）。
+    # 链接动态库：-F 指向 Python.framework 父目录（framework_parent），-framework Python；
+    # LIBPYTHON=''（嵌入式不链 libpython 进模块），MODLIBS=-lm 补数学库。
     shared = (
         f"arm64-apple-ios-clang -dynamiclib "
-        f"-F {fw['framework_dir']} -framework Python "
-        f"-mios-version-min={DEPLOYMENT_TARGET}"
+        f"-F {fw['framework_parent']} -framework Python "
+        f"-lm -mios-version-min={DEPLOYMENT_TARGET}"
     )
     env["LDSHARED"] = shared
     env["BLDSHARED"] = shared
-    env["LDFLAGS"] = f"-mios-version-min={DEPLOYMENT_TARGET} -F {fw['framework_dir']}"
+    env["LDFLAGS"] = f"-mios-version-min={DEPLOYMENT_TARGET} -F {fw['framework_parent']} -lm"
     env["EXT_SUFFIX"] = f".cpython-{PY_SHORT.replace('.', '')}-iphoneos.so"
     env["IPHONEOS_DEPLOYMENT_TARGET"] = DEPLOYMENT_TARGET
     # 交叉编译不跑构建机原生探测；关闭 setuptools 构建隔离以复用本环境。
@@ -215,10 +220,7 @@ def main() -> None:
         raise SystemExit("iOS C 扩展只能在 macOS + Xcode 上交叉编译；当前为 Linux。")
 
     fw = resolve_framework(args.framework, args.slice)
-    sdk_path = subprocess.check_output(
-        ["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True
-    ).strip()
-    env = cross_env(fw, sdk_path)
+    env = cross_env(fw)
 
     os.makedirs(args.out, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="ios-cext-") as work:

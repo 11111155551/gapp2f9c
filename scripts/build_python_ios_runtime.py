@@ -45,13 +45,11 @@ PURE_PYTHON_DEPS = [
 ]
 
 # P2 第三方 C 扩展：必须在 macos 上按 arm64-apple-ios 交叉编译成 .so，
-# 再经官方 process_dylibs 转 framework 签名。默认不装（IOS_BUILD_C_EXT=1 才编）。
+# 再经官方 process_dylibs 转 framework 签名。默认编译 pycryptodome；
+# ``IOS_BUILD_C_EXT=0`` 关闭，``IOS_C_EXT_PACKAGES`` 覆盖清单。
 # 顺序：pycryptodome（自包含，先）→ lxml（连带 pyquery/cssselect/cssutils，
-# 需先编 libxml2/libxslt，后置）。lxml 就绪前 HTML 解析用 bs4 + 正则兜底。
-C_EXT_DEPS = [
-    "pycryptodome",   # Crypto，自包含 C 代码
-    "lxml",           # pyquery 依赖；需 libxml2/libxslt，难度高
-]
+# 需先编 libxml2/libxslt，后置，脚本仍 NotImplemented，不要加入清单）。
+# lxml 就绪前 HTML 解析用 bs4 + 正则兜底。
 
 # 随包拷贝的共享源码（desktop_host.py 是 PC 子进程外壳，iOS 不用）。
 SHARED_FILES = ["spider_runner.py", "jsonpath.py", "cachetools.py", "ujson.py"]
@@ -115,9 +113,11 @@ def install_c_ext(site_packages: str) -> dict:
     packages = os.environ.get("IOS_C_EXT_PACKAGES", "pycryptodome")
     pkg_list = [p.strip() for p in packages.split(",") if p.strip()]
     script = os.path.join(REPO, "scripts", "build_python_ios_c_ext.py")
+    framework = os.path.join(REPO, "ios", "PythonRuntime", "Python.xcframework")
     try:
         subprocess.run(
-            [sys.executable, script, "--out", site_packages, "--packages", packages],
+            [sys.executable, script, "--framework", framework,
+             "--out", site_packages, "--packages", packages],
             check=True,
         )
         return {"built": pkg_list, "failed": []}
