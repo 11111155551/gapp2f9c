@@ -357,6 +357,26 @@ def build_dep_static_libs(env: dict, work: str) -> tuple:
     return include_dirs, library_dirs, binaries
 
 
+def _patch_lxml_setupinfo(src_root: str) -> None:
+    """去掉 lxml 链接阶段追加的 host macOS SDK ``-isysroot``。
+
+    setupinfo.py 124 行：``_ldflags = ['-isysroot', get_xcode_isysroot()] if
+    sys.platform == 'darwin' else None``。交叉编译时 stub 自带 iPhoneOS
+    sysroot，再追加 host macOS SDK 会让 libSystem/libz 取 Catalyst SDK，
+    链接报平台不符。改为 ``_ldflags = None``。
+    """
+    info_path = os.path.join(src_root, "setupinfo.py")
+    with open(info_path, "r", encoding="utf-8") as fh:
+        text = fh.read()
+    old = "_ldflags = ['-isysroot', get_xcode_isysroot()] if sys.platform == 'darwin' else None"
+    new = "_ldflags = None  # iOS 交叉编译：不追加 host macOS SDK isysroot"
+    if old in text:
+        text = text.replace(old, new)
+        with open(info_path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        print("patch: lxml setupinfo 关闭 host macOS -isysroot", flush=True)
+
+
 def build_lxml(site_packages: str, env: dict, work: str) -> None:
     """编 lxml C 扩展并落包到 site-packages。
 
@@ -390,6 +410,13 @@ def build_lxml(site_packages: str, env: dict, work: str) -> None:
         name for name in os.listdir(src_dir) if os.path.isdir(os.path.join(src_dir, name))
     )
     src_root = os.path.join(src_dir, unpacked)
+
+    # 交叉编译 patch：lxml setupinfo 默认给链接命令追加 host macOS SDK 的
+    # `-isysroot $(xcrun --show-sdk-path)`，会把 libSystem/libz 解析到 macOS
+    # Catalyst SDK，与 iOS 目标冲突（ld: building for 'iOS', but linking in
+    # dylib built for macOS）。iOS stub 已自带 iPhoneOS sysroot，这里把该
+    # host sysroot 追加关掉，`_ldflags=None`。
+    _patch_lxml_setupinfo(src_root)
 
     # 3. 静态模式环境变量（外部提供 libxml2/libxslt，不触发自带编库）。
     lxml_env = dict(env)
