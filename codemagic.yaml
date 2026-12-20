@@ -20,6 +20,8 @@ workflows:
         GOSUMDB: "off"
         PYTHONUTF8: "1"
         GOTOOLCHAIN: "auto"
+        # 与 GH workflow 对齐：诊断期把 lxml 加入编译清单（C 扩展失败降级纯 P1，不阻断出包）。
+        IOS_C_EXT_PACKAGES: "pycryptodome,lxml"
       flutter: "3.47.9"
       xcode: latest
       cocoapods: default
