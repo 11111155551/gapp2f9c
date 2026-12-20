@@ -36,7 +36,10 @@ void main() {
     expect(entries, hasLength(2));
     expect((entries[0] as Map)['api'], './py/甲站.py');
     expect((entries[1] as Map)['api'], './js/乙站.js');
-    expect(localConfigUrl, 'http://127.0.0.1:9979/local/config.json');
+    final fileUrl = localConfigFileUrl(root.path);
+    expect(fileUrl, startsWith('file://'));
+    expect(fileUrl, endsWith('/config.json'));
+    expect(isLocalConfigUrl(fileUrl), isTrue);
   });
 
   test(
@@ -117,7 +120,7 @@ void main() {
     expect(File('${root.path}/modules/config.json').existsSync(), isFalse);
   });
 
-  test('isLocalConfigUrl recognizes fallback ports only', () {
+  test('isLocalConfigUrl recognizes loopback and file:// manifest', () {
     expect(isLocalConfigUrl(localConfigUrl), isTrue);
     expect(
       isLocalConfigUrl('http://127.0.0.1:9983/local/config.json'),
@@ -125,6 +128,15 @@ void main() {
     );
     expect(isLocalConfigUrl('http://127.0.0.1:9979/other.json'), isFalse);
     expect(isLocalConfigUrl('https://example.com/local/config.json'), isFalse);
+    // 落盘清单 file://.../config.json 命中；模块包「智能接口.json」不命中。
+    expect(
+      isLocalConfigUrl('file:///var/mobile/Containers/Data/App/Candy/config.json'),
+      isTrue,
+    );
+    expect(
+      isLocalConfigUrl('file:///data/Candy/智能接口.json'),
+      isFalse,
+    );
     expect(isLocalConfigUrl(''), isFalse);
     expect(isLocalConfigUrl(null), isFalse);
   });

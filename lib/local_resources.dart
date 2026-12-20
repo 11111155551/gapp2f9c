@@ -18,22 +18,40 @@ import 'ui/modules/module_install.dart';
 /// Candy 目录下分三个文件夹：`modules/` 放压缩模块包、
 /// `py/` 放 Python 爬虫、`js/` 放 JS 爬虫（安卓
 /// `/storage/emulated/0/Download/Candy/{modules,py,js}`），
-/// 这里扫描两目录生成 FongMi 配置，经本机回环服务
-/// `http://127.0.0.1:9979/local/config.json` 提供，影视配置页
-/// 点「本地资源」即重新扫描生成并载入这个地址（启动时同样），
-/// 新放进去的爬虫热加载进来、删掉的随之消失。脚本 api 写
-/// 本机 file:// 绝对路径，安装走与接口导入相同的 prepareCatvod
-/// 链，同目录依赖文件也在原地可达。
+/// 这里扫描两目录生成 FongMi 配置并落盘 `Candy/config.json`，
+/// 内核直读该文件（file://），影视配置页点「本地资源」即重新
+/// 扫描生成并载入（启动时同样），新放进去的爬虫热加载进来、
+/// 删掉的随之消失。脚本 api 写本机 file:// 绝对路径，安装走
+/// 与接口导入相同的 prepareCatvod 链，同目录依赖文件也在原地可达。
+/// 本机回环服务（9979）仅作兜底保留，本地资源流程不再依赖它。
 const localConfigUrl = 'http://127.0.0.1:9979/local/config.json';
 const _localPort = 9979;
 
-/// 9979 被别的软件占时服务顺延到后续端口，实际地址随之变；
-/// 判断「当前接口是本地资源」认回环任意端口的这个路径。
-bool isLocalConfigUrl(String? address) =>
-    address != null &&
-    RegExp(
-      r'^http://127\.0\.0\.1:\d+/local/config\.json$',
-    ).hasMatch(address.trim());
+/// 本地资源清单落盘文件名（Candy/config.json）。
+const localConfigFileName = 'config.json';
+
+/// 本地清单落盘文件的 file:// 地址：内核直接读本地文件，
+/// 不依赖本机回环服务（iOS 上回环服务可能未监听，连 9979 被拒）。
+String localConfigFileUrl(String rootPath) =>
+    Uri.file('$rootPath/$localConfigFileName').toString();
+
+/// 判断「当前接口是本地资源」：认旧的回环地址，也认落盘的
+/// file:// .../config.json（本地清单）。模块包场景的「智能接口.json」
+/// 不是本地资源清单，不命中。
+bool isLocalConfigUrl(String? address) {
+  if (address == null) return false;
+  final text = address.trim();
+  if (RegExp(
+    r'^http://127\.0\.0\.1:\d+/local/config\.json$',
+  ).hasMatch(text)) {
+    return true;
+  }
+  if (text.startsWith('file://')) {
+    final path = Uri.tryParse(text)?.path ?? '';
+    return path.endsWith('/$localConfigFileName');
+  }
+  return false;
+}
 
 String localConfigUrlForPort(int port) =>
     'http://127.0.0.1:$port/local/config.json';
@@ -43,13 +61,13 @@ class LocalResourceScan {
   const LocalResourceScan({
     required this.rootPath,
     required this.sites,
-    this.configUrl = localConfigUrl,
+    this.configUrl = '',
   });
 
   final String rootPath;
   final List<SmartLoadSite> sites;
 
-  /// 回环服务实际地址：默认 9979，被占顺延后是实际端口。
+  /// 本地清单地址（file://.../config.json），内核直读。
   final String configUrl;
 
   int get pythonCount => sites.where((site) => site.isPython).length;
@@ -162,7 +180,7 @@ Future<LocalResourceScan> scanLocalResources() async {
   // 进影视配置页就把三文件夹建好，不等点「本地资源」。
   await ensureCandyDirectories(rootPath);
   return LocalResourceScan(
-    configUrl: localConfigUrlForPort(LocalResourceServer.port),
+    configUrl: localConfigFileUrl(rootPath),
     rootPath: rootPath,
     sites: scanLocalResourceSites(Directory(rootPath)),
   );
@@ -171,7 +189,7 @@ Future<LocalResourceScan> scanLocalResources() async {
 /// 配置文件落 Candy 根目录 `config.json`，与 modules/py/js
 /// 同级，不再建 local 文件夹；旧版 `modules/local/` 与
 /// `modules/config.json`（自家生成的那份）顺手删掉。
-/// 写不了不拦——回环服务动态生成同一份配置。
+/// 写不了不拦——内核直读落盘文件，读不到再按空清单处理。
 Future<void> writeLocalResourceConfigFile(
   String rootPath,
   List<SmartLoadSite> sites,
@@ -201,19 +219,20 @@ Future<void> writeLocalResourceConfigFile(
 
 /// 扫描 py/js 两目录并生成配置：建好 Candy 三文件夹、迁移旧版
 /// modules/py|js，配置落 `Candy/config.json`（与 py/js 同级，
-/// 不再建 local 文件夹；写不了不拦，服务动态生成同一份），
-/// 并确保回环服务在跑。返回扫描结果报数。
+/// 不再建 local 文件夹；写不了不拦）。返回扫描结果报数，
+/// 清单地址为 file:// 供内核直读。
 Future<LocalResourceScan> refreshLocalResources() async {
   final rootPath = await localResourceRootPath();
   await ensureCandyDirectories(rootPath);
   migrateLegacyLocalResourceDirs(rootPath);
   final sites = scanLocalResourceSites(Directory(rootPath));
   await writeLocalResourceConfigFile(rootPath, sites);
-  final port = await LocalResourceServer.ensureStarted(rootPath);
+  // 清单落盘后由内核直读 file://，不再启动本机回环服务（iOS 上
+  // 回环服务可能未监听，连 9979 被拒）。
   return LocalResourceScan(
     rootPath: rootPath,
     sites: sites,
-    configUrl: localConfigUrlForPort(port),
+    configUrl: localConfigFileUrl(rootPath),
   );
 }
 
