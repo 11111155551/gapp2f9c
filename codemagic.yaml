@@ -4,6 +4,8 @@ triggering:
   branch_patterns:
     - pattern: 'main'
       include: true
+    - pattern: 'feat/ios-python-embed'
+      include: true
   cancel_previous_builds: true
 workflows:
   ios-unsigned:
