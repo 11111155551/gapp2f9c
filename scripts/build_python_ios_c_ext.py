@@ -327,7 +327,10 @@ def build_dep_static_libs(env: dict, work: str) -> tuple:
         "-DLIBXSLT_WITH_CRYPTO=OFF",
         "-DLIBXSLT_WITH_MODULES=OFF",
         "-DLIBXSLT_WITH_DEBUGGER=OFF",
-        "-DLIBXSLT_WITH_PROFILER=OFF",
+        # profiler 必须开：lxml etree.c 无条件引用 xsltGetProfileInformation
+        # （xsltutils.h 内 #ifdef WITH_PROFILER 守卫）；关 profiler 会让该
+        # 声明被排除，编译报 implicit-function-declaration。
+        "-DLIBXSLT_WITH_PROFILER=ON",
         "-DLIBXSLT_WITH_THREADS=ON",
     ]
     _cmake_build(xslt_src, xslt_prefix, xslt_opts, env)
