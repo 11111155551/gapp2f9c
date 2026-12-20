@@ -261,7 +261,8 @@ def _write_libxml2_cmake_config(xml2_prefix: str) -> None:
         "add_library(LibXml2::LibXml2 STATIC IMPORTED)\n"
         "set_target_properties(LibXml2::LibXml2 PROPERTIES\n"
         f"    IMPORTED_LOCATION \"{xml2_a}\"\n"
-        f"    INTERFACE_INCLUDE_DIRECTORIES \"{xml2_inc}\")\n"
+        f"    INTERFACE_INCLUDE_DIRECTORIES \"{xml2_inc}\"\n"
+        "    INTERFACE_LINK_LIBRARIES \"iconv;pthread;dl\")\n"
     )
     with open(os.path.join(import_cmake_dir, "LibXml2Config.cmake"), "w") as fh:
         fh.write(config)
@@ -317,6 +318,9 @@ def build_dep_static_libs(env: dict, work: str) -> tuple:
     xslt_src = _download_extract(xslt_url, dep, "libxslt")
     xslt_opts = [
         f"-DCMAKE_PREFIX_PATH={xml2_prefix}",
+        # 显式指到手写 LibXml2Config.cmake 目录，绕过 prefix 标准子目录搜索
+        # （首轮 find_package(LibXml2 CONFIG) 未命中 lib/cmake/LibXml2）。
+        f"-DLibXml2_DIR={xml2_prefix}/lib/cmake/LibXml2",
         "-DLIBXSLT_WITH_PYTHON=OFF",
         "-DLIBXSLT_WITH_PROGRAMS=OFF",
         "-DLIBXSLT_WITH_TESTS=OFF",
