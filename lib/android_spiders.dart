@@ -1641,10 +1641,11 @@ class AndroidSpiderService {
       final result = await _call(site, 'action', ['diag']);
       if (result.isNotEmpty) {
         // 优先取脚本回读的原始文本（含最近若干条打点），避免整包 jsonEncode
-        // 转义吃掉篇幅；截断放宽到 800，带出 http/sign/stream 关键痕迹。
+        // 转义吃掉篇幅；截断放宽到 2400，完整带出最后 12 条建流打点
+        // （server listen / http request / session build / sign hit / quality try / route）。
         final raw = result['text'];
         final message = raw is String ? raw : jsonEncode(result);
-        _spiderDiag(site.id, 'diag', _truncDiag(message, 800));
+        _spiderDiag(site.id, 'diag', _truncDiag(message, 2400));
       }
     } catch (_) {
       // 不支持 action/diag 的站点忽略。

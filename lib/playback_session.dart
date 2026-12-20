@@ -400,6 +400,7 @@ class PlaybackSession extends ChangeNotifier {
   PlaybackFailureMode get _failureMode =>
       preview ? PlaybackFailureMode.off : store.playbackPreferences.failureMode;
   final _health = PlaybackHealth();
+  bool _spiderDiagReadPending = false;
   final int _epoch;
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   Timer? _saveTimer;
@@ -771,9 +772,26 @@ class PlaybackSession extends ChangeNotifier {
         '播放=${player.state.playing} 缓冲=${player.state.buffering}',
       );
       // 卡住时回读 Python 爬虫站点自带诊断，定位本地服务卡在模型/moov/分片哪一步。
-      unawaited(repository.attachSpiderDiag(detail.drama.source));
+      _readSpiderDiagTwice(detail.drama.source);
       unawaited(_recover('position_stalled_20s'));
     }
+  }
+
+  /// 卡住时回读两次站点脚本诊断：第一次立刻，间隔 3 秒第二次，
+  /// 抓建会话/选档/moov 阶段的推进打点。防重入：上一轮未回读完不重挂。
+  void _readSpiderDiagTwice(String source) {
+    if (_spiderDiagReadPending || source.isEmpty) return;
+    _spiderDiagReadPending = true;
+    unawaited(() async {
+      try {
+        await repository.attachSpiderDiag(source);
+        await Future.delayed(const Duration(seconds: 3));
+        await repository.attachSpiderDiag(source);
+      } catch (_) {
+      } finally {
+        _spiderDiagReadPending = false;
+      }
+    }());
   }
 
   void _notify() {
