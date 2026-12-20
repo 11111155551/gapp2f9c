@@ -1614,10 +1614,13 @@ class AndroidSpiderService {
     try {
       decoded = jsonDecode(raw);
     } catch (_) {
-      throw AndroidSpiderFailure(tr('爬虫返回了无法识别的数据'));
+      // action 等入口直接返回纯文本/多行诊断摘要，按文本带回来，
+      // 避免被当成无法识别的数据整段丢弃。
+      return {'text': raw.trim()};
     }
     if (decoded is Map) return Map<String, dynamic>.from(decoded);
     if (decoded is List) return {'list': decoded};
+    if (decoded is String) return {'text': decoded};
     return const {};
   }
 
@@ -1647,11 +1650,15 @@ class AndroidSpiderService {
   /// 公开入口：播放器停滞/报错时按 source 回读站点脚本自带诊断
   /// （红果等 action("diag") 返回最近失败摘要与最近打点）。容错静默。
   Future<void> attachDiag(String source) async {
-    if (!isAndroidSource(source)) return;
+    if (!isAndroidSource(source)) {
+      // 诊断期留标记：区分旧包（无此入口）、站点未匹配、回读报错。
+      _spiderDiag(source, 'diag', '站点未匹配');
+      return;
+    }
     try {
       await _attachSiteDiag(siteForSource(source));
-    } catch (_) {
-      // 不支持诊断的站点忽略。
+    } catch (e) {
+      _spiderDiag(source, 'diag', '回读异常: ${_truncDiag(e.toString(), 120)}');
     }
   }
 
