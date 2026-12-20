@@ -40,7 +40,6 @@ import '../widgets/motion/motion_widgets.dart';
 
 enum AppTab {
   explore('首页', Icons.home_outlined, Icons.home_rounded),
-  movies('影视', Icons.movie_outlined, Icons.movie_rounded),
   follow('追剧', Icons.bookmark_border_rounded, Icons.bookmark_rounded),
   live('直播', Icons.live_tv_outlined, Icons.live_tv_rounded),
   history('历史', Icons.history_rounded, Icons.history_rounded),
@@ -283,7 +282,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
         AppTab.explore => widget.store.canBrowse,
         AppTab.history =>
           widget.store.historyTab && !AppScope.of(context).television,
-        AppTab.follow || AppTab.live || AppTab.mine || AppTab.movies => true,
+        AppTab.follow || AppTab.live || AppTab.mine => true,
       })
         tab,
   ];
@@ -450,10 +449,6 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       entryFocus: _followEntry,
       onExitUp: _tabFocus[AppTab.follow.index].requestFocus,
     ),
-    AppTab.movies =>
-      _v3Ui
-          ? V3Home(key: _v3Home, store: widget.store, initialTabId: _startTab)
-          : ExplorePage(key: _explore, store: widget.store, initialTabId: _startTab),
     AppTab.live => LivePage(
       onOpenSite: (siteId) async {
         try {
@@ -568,7 +563,6 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                             _v3Ui
                                 ? switch (tab) {
                                     AppTab.explore => tr('发现'),
-                                    AppTab.movies => tr('影视'),
                                     AppTab.follow => tr('追剧'),
                                     AppTab.live => tr('直播'),
                                     AppTab.history => tr('最近观看'),
@@ -585,8 +579,6 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                                     ? switch (tab) {
                                         AppTab.explore =>
                                           Icons.explore_outlined,
-                                        AppTab.movies =>
-                                          Icons.movie_outlined,
                                         AppTab.follow =>
                                           Icons.bookmark_border_rounded,
                                         AppTab.live =>
@@ -606,7 +598,6 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                                 _v3Ui
                                     ? switch (tab) {
                                         AppTab.explore => Icons.explore_rounded,
-                                        AppTab.movies => Icons.movie_rounded,
                                         AppTab.follow => Icons.bookmark_rounded,
                                         AppTab.live => Icons.live_tv_rounded,
                                         AppTab.history => Icons.history_rounded,
@@ -659,8 +650,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                       AppTab.mine => _mineEntry,
                       AppTab.explore ||
                       AppTab.history ||
-                      AppTab.live ||
-                      AppTab.movies => null,
+                      AppTab.live => null,
                     };
                     if (event is KeyUpEvent ||
                         event.logicalKey != LogicalKeyboardKey.arrowRight ||
