@@ -44,6 +44,12 @@ DEPLOYMENT_TARGET = "13.0"
 PYCRYPTODOME_VERSION = "4.7.0"
 PYCRYPTODOME_PROJECT = "pycryptodome"
 
+# lxml 及其依赖静态库版本（libxml2/libxslt 版本对齐 lxml 自带 patch 表）。
+LXML_VERSION = "6.2.1"
+LXML_PROJECT = "lxml"
+LIBXML2_VERSION = "2.15.4"
+LIBXSLT_VERSION = "1.1.43"
+
 
 def resolve_sdist_url(project: str, version: str) -> str:
     """从 PyPI JSON API 取指定版本的 sdist 下载地址（避免硬编码 CDN hash 失效）。"""
@@ -192,13 +198,94 @@ def build_pycryptodome(site_packages: str, env: dict, work: str) -> None:
     print(f"pycryptodome 落包完成：Crypto/ 下 {so_count} 个 .so", flush=True)
 
 
-def build_lxml(site_packages: str, env: dict, work: str) -> None:
-    """TODO(#100)：先交叉编 libxml2/libxslt 静态库，再编 lxml。
+def build_dep_static_libs(env: dict, work: str) -> tuple:
+    """交叉编 libxml2 / libxslt / libexslt 静态库（arm64-apple-ios）。
 
-    lxml 源码自带预生成 C（Cython 产物），但链接依赖 libxml2/libxslt；
-    链最长、风险最高，排在 pycryptodome 之后。
+    返回 ``(include_dirs, library_dirs, binaries)``：
+      - include_dirs：xml2 / xslt 头文件目录
+      - library_dirs：静态库目录
+      - binaries：需 extra_objects 链入的 ``.a`` 全路径（xml2 / xslt / exslt）
+
+    ⚠️ 未实现，需 macOS/CI 实测迭代。要点：
+      - lxml 自带 ``buildlibxml.py`` 只编 macOS 本地胖二进制（-arch x86_64 -arch arm64）
+        和 Windows 二进制，**不产出 iOS 库**，不能复用；
+      - 工具链复用本脚本 ``cross_env``（CC=arm64-apple-ios-clang stub、sysroot、target）；
+      - 顺序：libxml2 → libxslt（后者依赖前者）；
+      - 配置方向：``--disable-shared --enable-static --without-python --without-lzma``，
+        iconv / zlib 取舍待定（iOS 系统 libz 可借；libiconv 需评估静态/系统库）；
+      - autotools/CMake 交叉编译 iOS 的探测、链接检查本机 Linux 无法验证，
+        必须在 macos runner 按首轮日志迭代。
     """
-    raise NotImplementedError("lxml 交叉编译尚未实现：需先编 libxml2/libxslt。")
+    raise NotImplementedError(
+        "libxml2/libxslt iOS 静态库交叉编译尚未实现：需先在 macos/CI 搭 toolchain。"
+    )
+
+
+def build_lxml(site_packages: str, env: dict, work: str) -> None:
+    """编 lxml C 扩展并落包到 site-packages。
+
+    lxml sdist 自带 Cython 生成的 ``src/lxml/*.c``（无需 Cython），走 ``--static``
+    外部静态库模式：不调 lxml 自带的 macOS 编库（``--static-deps``/STATICBUILD），
+    改用 ``build_dep_static_libs`` 交叉编好的 libxml2/libxslt 静态库，经
+    ``LXML_STATIC_BINARIES`` 以 extra_objects 链入。
+
+    命令方向（macos/CI 校准）::
+
+        python setup.py build_ext --inplace --static --without-cython \
+            --plat-name ios-arm64
+
+    环境变量：
+      - LXML_STATIC_INCLUDE_DIRS / LXML_STATIC_LIBRARY_DIRS / LXML_STATIC_BINARIES
+      - WITHOUT_CYTHON=1（用预生成 .c，避免 CI 缺 Cython）
+    """
+    # 1. 依赖静态库（未就绪会在此抛 NotImplementedError）。
+    inc_dirs, lib_dirs, binaries = build_dep_static_libs(env, work)
+
+    # 2. 下载解包 lxml sdist。
+    src_dir = os.path.join(work, "lxml")
+    os.makedirs(src_dir, exist_ok=True)
+    tar_path = os.path.join(work, "lxml.tar.gz")
+    sdist_url = resolve_sdist_url(LXML_PROJECT, LXML_VERSION)
+    print("下载 lxml sdist：", sdist_url, flush=True)
+    urllib.request.urlretrieve(sdist_url, tar_path)
+    with tarfile.open(tar_path, "r:gz") as archive:
+        archive.extractall(src_dir)
+    unpacked = next(
+        name for name in os.listdir(src_dir) if os.path.isdir(os.path.join(src_dir, name))
+    )
+    src_root = os.path.join(src_dir, unpacked)
+
+    # 3. 静态模式环境变量（外部提供 libxml2/libxslt，不触发自带编库）。
+    lxml_env = dict(env)
+    lxml_env["LXML_STATIC_INCLUDE_DIRS"] = os.pathsep.join(inc_dirs)
+    lxml_env["LXML_STATIC_LIBRARY_DIRS"] = os.pathsep.join(lib_dirs)
+    lxml_env["LXML_STATIC_BINARIES"] = os.pathsep.join(binaries)
+    lxml_env["WITHOUT_CYTHON"] = "1"
+
+    _run(
+        [sys.executable, "setup.py", "build_ext", "--inplace",
+         "--static", "--without-cython", "--plat-name", "ios-arm64"],
+        cwd=src_root,
+        env=lxml_env,
+    )
+
+    # 4. 落包：src/lxml -> site-packages/lxml。
+    src_lxml = os.path.join(src_root, "src", "lxml")
+    if not os.path.isdir(src_lxml):
+        raise SystemExit(f"未找到 lxml 源码目录：{src_lxml}")
+    dst_lxml = os.path.join(site_packages, "lxml")
+    if os.path.exists(dst_lxml):
+        shutil.rmtree(dst_lxml)
+    shutil.copytree(src_lxml, dst_lxml)
+
+    # 去掉测试模块与字节码缓存。
+    tests = os.path.join(dst_lxml, "tests")
+    if os.path.isdir(tests):
+        shutil.rmtree(tests)
+    _strip_pycache(dst_lxml)
+
+    so_count = sum(1 for _r, _d, fs in os.walk(dst_lxml) for f in fs if f.endswith(".so"))
+    print(f"lxml 落包完成：lxml/ 下 {so_count} 个 .so", flush=True)
 
 
 BUILDERS = {
