@@ -1532,8 +1532,9 @@ class AndroidSpiderService {
     List<Object?> args,
   ) async {
     final current = await _healSiteFile(site);
+    Map<String, dynamic> result;
     try {
-      final result = await _callOnce(current, method, args);
+      result = await _callOnce(current, method, args);
       if (current.failure.isNotEmpty &&
           _sites.any((item) => item.id == current.id)) {
         _sites = [
@@ -1542,12 +1543,23 @@ class AndroidSpiderService {
         ];
         await _save();
       }
-      return result;
     } on AndroidSpiderFailure catch (failure) {
       if (!_isMissingFileFailure(failure)) rethrow;
       final healed = await _healSiteFile(current, force: true);
-      return _callOnce(healed, method, args);
+      result = await _callOnce(healed, method, args);
     }
+    _spiderDiag(site.id, method, '成功 ${_resultBrief(result)}');
+    return result;
+  }
+
+  /// 调用结果摘要：列表条数 / 顶层键，供诊断判断爬虫返回是否为空。
+  String _resultBrief(Map<String, dynamic> result) {
+    if (result.isEmpty) return '空对象';
+    final list = result['list'];
+    if (list is List) return 'list=${list.length}';
+    final values = result['values'];
+    if (values is List) return 'values=${values.length}';
+    return '键=${result.keys.join(",")}';
   }
 
   Future<Map<String, dynamic>> _callOnce(
