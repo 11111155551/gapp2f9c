@@ -1581,14 +1581,16 @@ class AndroidSpiderService {
         _channelArgs(site, method: method, args: args),
       ).timeout(const Duration(seconds: 75));
     } on TimeoutException {
+      _spiderDiag(site.id, method, '调用超时(75s)');
       throw AndroidSpiderFailure(tr('爬虫调用超时，请重试或换站点'));
     } on PlatformException catch (failure) {
-      throw AndroidSpiderFailure(
-        failure.message?.isNotEmpty == true
-            ? failure.message!
-            : tr('爬虫调用失败，请重试'),
-      );
+      final detail = failure.message?.isNotEmpty == true
+          ? failure.message!
+          : tr('爬虫调用失败，请重试');
+      _spiderDiag(site.id, method, '原生异常[${failure.code}] ${_truncDiag(detail, 160)}');
+      throw AndroidSpiderFailure(detail);
     } on MissingPluginException {
+      _spiderDiag(site.id, method, '缺少爬虫通道插件');
       throw AndroidSpiderFailure(tr('当前版本缺少安卓爬虫通道'));
     }
     return _decodeCallResult(raw);
@@ -1605,6 +1607,29 @@ class AndroidSpiderService {
     if (decoded is Map) return Map<String, dynamic>.from(decoded);
     if (decoded is List) return {'list': decoded};
     return const {};
+  }
+
+  /// 诊断日记：爬虫调用 / 封面 / 播放地址落盘，供真机 0B/s、卡顿定位。
+  void _spiderDiag(String siteId, String stage, String message) {
+    DiaryService.add('[Spider] ${siteId.isEmpty ? "-" : siteId} $stage $message');
+  }
+
+  String _truncDiag(String? value, [int n = 60]) {
+    final text = _text(value);
+    return text.length <= n ? text : '${text.substring(0, n)}…';
+  }
+
+  /// 失败时拉一次脚本自带诊断（红果等站 action("diag") 返回最近失败
+  /// 摘要）；容错：不支持 / 失败都静默，不影响主流程。
+  Future<void> _attachSiteDiag(AndroidSpiderSite site) async {
+    try {
+      final result = await _call(site, 'action', ['diag']);
+      if (result.isNotEmpty) {
+        _spiderDiag(site.id, 'diag', _truncDiag(jsonEncode(result), 180));
+      }
+    } catch (_) {
+      // 不支持 action/diag 的站点忽略。
+    }
   }
 
   final _firstCategoryCache = <String, String>{};
@@ -1766,12 +1791,21 @@ class AndroidSpiderService {
         playId = _text(parsed['id']);
       }
     } catch (_) {}
-    final result = await _call(site, 'playerContent', [
-      flag,
-      playId,
-      const <String>[],
-    ]);
+    Map<String, dynamic> result;
+    try {
+      result = await _call(site, 'playerContent', [
+        flag,
+        playId,
+        const <String>[],
+      ]);
+    } on AndroidSpiderFailure {
+      _spiderDiag(site.id, 'playerContent', '取流失败，拉取脚本诊断');
+      await _attachSiteDiag(site);
+      rethrow;
+    }
     final target = spiderPlaybackTarget(result);
+    _spiderDiag(site.id, 'playerContent',
+        '地址=${_truncDiag(target.address, 80)} 嗅探=${target.needsSniff} 头=${target.headers.keys.join(",")}');
     if (!target.needsSniff) {
       return PlaybackPlan(
         url: target.address,
@@ -1789,6 +1823,7 @@ class AndroidSpiderService {
               android: _android,
             ));
     if (sniffed == null || sniffed.isEmpty) {
+      _spiderDiag(site.id, 'playerContent', '网页嗅探未找到直链');
       throw AndroidSpiderFailure(tr('网页嗅探未找到播放地址，请重试或换线路'));
     }
     final headers = {...target.headers};
@@ -1800,15 +1835,22 @@ class AndroidSpiderService {
   Future<List<int>> coverBytes(Drama drama) async {
     siteForSource(drama.source);
     if (isRemovedLocalProxyAddress(drama.cover)) {
+      _spiderDiag(drama.source, 'cover', '旧本地代理地址=${_truncDiag(drama.cover, 80)}');
       throw AndroidSpiderFailure(tr('海报暂不可用'));
     }
     final uri = Uri.tryParse(drama.cover);
     if (uri == null ||
         (uri.scheme != 'http' && uri.scheme != 'https') ||
         uri.host.isEmpty) {
+      _spiderDiag(drama.source, 'cover', '封面地址非法 raw=${_truncDiag(drama.cover, 80)}');
       throw AndroidSpiderFailure(tr('海报暂不可用'));
     }
-    return _fetch(drama.cover, androidSpiderCoverMaxBytes);
+    try {
+      return await _fetch(drama.cover, androidSpiderCoverMaxBytes);
+    } catch (e) {
+      _spiderDiag(drama.source, 'cover', '封面下载失败 ${_truncDiag(e.toString(), 120)}');
+      rethrow;
+    }
   }
 
   /// 刷新全部已装安卓爬虫：重拉订阅配置更新 ext/api 并

@@ -290,15 +290,58 @@ NSErrorDomain const CandyPythonErrorDomain = @"CandyPythonError";
     PyErr_Fetch(&type, &value, &trace);
 
     NSString *detail = [self stringFromPyObject:value] ?: [self stringFromPyObject:type];
+    NSString *tbText = [self formatTraceback:type value:value trace:trace];
     Py_XDECREF(type); Py_XDECREF(value); Py_XDECREF(trace);
     PyErr_Restore(NULL, NULL, NULL);
 
+    // 保留堆栈末尾几行（文件/行号/异常类型），便于真机日志定位；
+    // 仅消息文本看不出是脚本哪一行报错。
+    if (tbText.length > 0) {
+        NSArray<NSString *> *tbLines = [tbText componentsSeparatedByString:@"\n"];
+        NSUInteger tailCount = MIN((NSUInteger)4, tbLines.count);
+        NSString *tailText = [[tbLines subarrayWithRange:NSMakeRange(tbLines.count - tailCount, tailCount)]
+                              componentsJoinedByString:@" | "];
+        if (detail.length == 0) detail = tailText;
+        else detail = [NSString stringWithFormat:@"%@ || %@", detail, tailText];
+    }
+
     detail = detail ?: @"Python 爬虫执行失败";
-    // 截 300 字，不把堆栈泄给 UI。
-    if (detail.length > 300) detail = [detail substringToIndex:300];
+    // 截 400 字，不把完整堆栈泄给 UI。
+    if (detail.length > 400) detail = [detail substringToIndex:400];
 
     CandyPythonErrorCode code = [self codeForDetail:detail];
     [self setError:error code:code message:detail];
+}
+
+/// 用 traceback.format_exception 把 (type, value, trace) 格式化成可读文本；
+/// 调用方须已持有 GIL。失败返回 nil。
+- (nullable NSString *)formatTraceback:(PyObject *)type
+                                value:(PyObject *)value
+                                trace:(PyObject *)trace {
+    PyObject *tbModule = PyImport_ImportModule("traceback");
+    if (!tbModule) { PyErr_Clear(); return nil; }
+    PyObject *func = PyObject_GetAttrString(tbModule, "format_exception");
+    Py_DECREF(tbModule);
+    if (!func) { PyErr_Clear(); return nil; }
+
+    PyObject *list = PyObject_CallFunction(
+        func, "OOO",
+        type ? type : Py_None, value ? value : Py_None, trace ? trace : Py_None);
+    Py_DECREF(func);
+    if (!list) { PyErr_Clear(); return nil; }
+
+    PyObject *seq = PySequence_Fast(list, "traceback not sequence");
+    Py_DECREF(list);
+    if (!seq) { PyErr_Clear(); return nil; }
+
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    Py_ssize_t n = PySequence_Fast_GET_SIZE(seq);
+    for (Py_ssize_t i = 0; i < n; i++) {
+        NSString *line = [self stringFromPyObject:PySequence_Fast_GET_ITEM(seq, i)];
+        if (line) [lines addObject:line];
+    }
+    Py_DECREF(seq);
+    return lines.count ? [lines componentsJoinedByString:@""] : nil;
 }
 
 - (CandyPythonErrorCode)codeForDetail:(NSString *)detail {

@@ -87,3 +87,7 @@ modules/mao51/
 modules/mao51*
 *.bak
 *.pre-hosts
+
+# 解包核验临时目录与本地产物副本
+.ipa_check/
+*.ipa

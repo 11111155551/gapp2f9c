@@ -15,6 +15,13 @@ import Foundation
 final class PythonSpiderBridge {
     private let channel: FlutterMethodChannel
 
+    /// Python 调用串行后台队列：爬虫的网络请求 / 解密 / HTML 解析不能
+    /// 卡在 Flutter 主线程上（否则界面刷新被阻塞、点封面点列表都顿）。
+    /// 串行化同时对齐安卓与 CandyPythonHost 内部锁的单实例语义，避免
+    /// 并发抢占 GIL 与爬虫实例状态。
+    private let workQueue = DispatchQueue(
+        label: "com.guoapp.python-spider", qos: .userInitiated)
+
     init(messenger: FlutterBinaryMessenger) {
         channel = FlutterMethodChannel(
             name: "com.guoapp/spider", binaryMessenger: messenger)
@@ -29,12 +36,14 @@ final class PythonSpiderBridge {
         switch call.method {
         case "validate":
             let scriptPath = Self.text(arguments["scriptPath"])
-            do {
-                // ObjC `validateScript:error:` 返回 BOOL + NSError**，Swift 自动桥接为 throws。
-                try CandyPythonHost.shared().validateScript(scriptPath)
-                result(true)
-            } catch {
-                result(Self.flutterError(error as NSError))
+            workQueue.async {
+                do {
+                    // ObjC `validateScript:error:` 返回 BOOL + NSError**，Swift 自动桥接为 throws。
+                    try CandyPythonHost.shared().validateScript(scriptPath)
+                    self.respond(result, true)
+                } catch {
+                    self.respondError(result, error as NSError)
+                }
             }
 
         case "call":
@@ -47,26 +56,40 @@ final class PythonSpiderBridge {
             let argsList = arguments["args"] as? [Any] ?? []
             let argsJson = Self.jsonString(argsList)
 
-            do {
-                // ObjC `callScript:...error:` 返回对象 + NSError**，Swift 自动桥接为 throws。
-                let raw = try CandyPythonHost.shared().callScript(
-                    scriptPath,
-                    ext: ext,
-                    method: method,
-                    argsJson: argsJson,
-                    siteKey: resolvedSiteKey)
-                result(raw)
-            } catch {
-                result(Self.flutterError(error as NSError))
+            workQueue.async {
+                do {
+                    // ObjC `callScript:...error:` 返回对象 + NSError**，Swift 自动桥接为 throws。
+                    let raw = try CandyPythonHost.shared().callScript(
+                        scriptPath,
+                        ext: ext,
+                        method: method,
+                        argsJson: argsJson,
+                        siteKey: resolvedSiteKey)
+                    self.respond(result, raw)
+                } catch {
+                    self.respondError(result, error as NSError)
+                }
             }
 
         case "dispose":
-            CandyPythonHost.shared().dispose()
-            result(nil)
+            workQueue.async {
+                CandyPythonHost.shared().dispose()
+                self.respond(result, nil)
+            }
 
         default:
             result(FlutterMethodNotImplemented)
         }
+    }
+
+    // MARK: - 回主线程回调
+
+    private func respond(_ result: @escaping FlutterResult, _ value: Any?) {
+        DispatchQueue.main.async { result(value) }
+    }
+
+    private func respondError(_ result: @escaping FlutterResult, _ error: NSError?) {
+        DispatchQueue.main.async { result(Self.flutterError(error)) }
     }
 
     // MARK: - 辅助
