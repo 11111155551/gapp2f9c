@@ -86,6 +86,26 @@ jobs:
           go version
           flutter --version
           flutter precache --ios
+      - name: Probe iOS SDK xml2/xslt/iconv/zlib
+        shell: bash
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          echo "SDK=$SDK"
+          echo "SDK_VERSION=$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "--- libxml2 headers ---"
+          ls "$SDK/usr/include/libxml2" 2>/dev/null | head || echo "(no libxml2 headers)"
+          echo "--- libxml2 version ---"
+          grep -h "LIBXML_DOTTED_VERSION" "$SDK/usr/include/libxml2/libxml/xmlversion.h" 2>/dev/null || echo "(no xmlversion.h)"
+          echo "--- libxml2 libs ---"
+          ls "$SDK/usr/lib" 2>/dev/null | grep -i xml || echo "(no xml lib)"
+          echo "--- libxslt headers ---"
+          ls "$SDK/usr/include" 2>/dev/null | grep -i xslt || echo "(no xslt headers)"
+          echo "--- libxslt libs ---"
+          ls "$SDK/usr/lib" 2>/dev/null | grep -i xslt || echo "(no xslt lib)"
+          echo "--- iconv ---"
+          ls "$SDK/usr/lib" 2>/dev/null | grep -i iconv || echo "(no iconv)"
+          echo "--- zlib ---"
+          ls "$SDK/usr/lib" 2>/dev/null | grep -iE "libz|zlib" || echo "(no zlib)"
       - name: Build unsigned iOS packages
         run: python scripts/build_ios.py
       - uses: actions/upload-artifact@v4
