@@ -740,11 +740,11 @@ String spiderClearkeyHex(Object? drm) {
   }
 }
 
-/// playerContent 结果拆解：播放地址 + header + 是否需网页嗅探。
+/// playerContent 结果拆解：播放地址 + header + 是否需网页嗅探 + sample CENC 密钥。
 /// parse=1 且非直链时 address 是播放网页，需嗅探出直链（见 web_sniff）；
 /// url 可能是 {values,position} 形态；header 透传
 /// （Referer/Cookie/User-Agent/Origin 及其余键）。
-({String address, Map<String, String> headers, bool needsSniff, String decryptionKey})
+({String address, Map<String, String> headers, bool needsSniff, String decryptionKey, String cencKey})
 spiderPlaybackTarget(Map<String, dynamic> result) {
   var url = result['url'] ?? result['playUrl'] ?? result['data'];
   // 数组形态：[地址] 或 [名称, 地址, 名称, 地址...]（FongMi 多线路
@@ -803,18 +803,45 @@ spiderPlaybackTarget(Map<String, dynamic> result) {
     }
   }
   final decryptionKey = spiderClearkeyHex(result['drm']);
+  final cencKey = _extractCencKey(result);
   return (
     address: address,
     headers: headers,
     decryptionKey: decryptionKey,
+    cencKey: cencKey,
     // .ts 直链不嗅探（嗅探命中判定排除分片，但站源明确给的 ts 是直链）。
     // 带 drm clearkey 的是加密直链，嗅探会丢密钥/播放头，绝不嗅探。
     needsSniff:
+        cencKey.isEmpty &&
         decryptionKey.isEmpty &&
         intValue(result['parse']) == 1 &&
         !isSniffMediaUrl(address) &&
         !RegExp(r'\.ts(\?|$)', caseSensitive: false).hasMatch(address),
   );
+}
+
+/// sample 级 CENC 密钥（交壳原生 Go 代理分段解密，mpv 的整文件 decryption_key
+/// 解不了）：优先 result['cencKey']/['contentKey']，兼容 drm.type=="cenc"
+/// 时的 drm.key；与整文件 clearkey（drm）区分开。取不出返回空串。
+String _extractCencKey(Map<String, dynamic> result) {
+  for (final field in const ['cencKey', 'contentKey', 'cenc_key']) {
+    final value = _text(result[field]);
+    if (value.isNotEmpty) return value;
+  }
+  final drm = result['drm'];
+  if (drm is Map) {
+    final type = _text(drm['type']).toLowerCase();
+    if (type == 'cenc' || type == 'widevine' || type == 'playready') {
+      final key = drm['key'];
+      if (key is Map && key['keys'] is List && (key['keys'] as List).isNotEmpty) {
+        final first = (key['keys'] as List).first;
+        if (first is Map) return _text(first['k']);
+      } else if (key is String) {
+        return key.trim();
+      }
+    }
+  }
+  return '';
 }
 
 /// playerContent 结果 → PlaybackPlan（直链形态；需嗅探时报错，
@@ -992,6 +1019,7 @@ class AndroidSpiderService {
     DesktopPythonSpiderHost? desktopHost,
     Future<List<int>> Function(String url, int maxBytes)? downloader,
     Future<String?> Function(String url, Map<String, String> headers)? sniffer,
+    this.externalCencOpener,
   }) : _channel = channel ?? const MethodChannel(androidSpiderChannelName),
        _android = android ?? Platform.isAndroid,
        _desktop = desktop ?? isDesktopPlatform,
@@ -1010,6 +1038,18 @@ class AndroidSpiderService {
   final Future<List<int>> Function(String url, int maxBytes)? _downloader;
   final Future<String?> Function(String url, Map<String, String> headers)?
   _sniffer;
+
+  /// 外部直链 + sample 级 CENC 密钥 → 壳原生 Go 代理起本地代理。
+  /// 由宿主（NativeRepository）注入；为空时回退直连 mpv（桌面/安卓链路）。
+  Future<PlaybackPlan> Function({
+    required String source,
+    required String url,
+    required String cencKey,
+    Map<String, String> headers,
+    String referer,
+    String userAgent,
+    int quality,
+  })? externalCencOpener;
 
   File? _file;
   Directory? _directory;
@@ -1841,6 +1881,24 @@ class AndroidSpiderService {
     final target = spiderPlaybackTarget(result);
     _spiderDiag(site.id, 'playerContent',
         '地址=${_truncDiag(target.address, 80)} 嗅探=${target.needsSniff} 头=${target.headers.keys.join(",")}');
+    // sample 级 CENC 直链：mpv 的整文件 decryption_key 解不了，交壳原生 Go
+    // 代理起本地代理分段解密（与内置红果 JS 同口径）。opener 未注入时
+    // （桌面/安卓链路）回退直连，不阻断。
+    if (target.cencKey.isNotEmpty && externalCencOpener != null) {
+      final referer =
+          target.headers['Referer'] ?? target.headers['referer'] ?? '';
+      final userAgent =
+          target.headers['User-Agent'] ?? target.headers['user-agent'] ?? '';
+      return await externalCencOpener!(
+        source: site.id,
+        url: target.address,
+        cencKey: target.cencKey,
+        headers: target.headers,
+        referer: referer,
+        userAgent: userAgent,
+        quality: 0,
+      );
+    }
     if (!target.needsSniff) {
       return PlaybackPlan(
         url: target.address,

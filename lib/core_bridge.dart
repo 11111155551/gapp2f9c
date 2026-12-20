@@ -708,6 +708,33 @@ class NativeRepository extends AppRepository {
   @override
   Future<void> cancelPreload() => _cancelReads('preload');
 
+  /// Python/JS 爬虫给出的上游直链 + sample 级 CENC 密钥，交壳原生 Go 代理
+  /// 起本地代理分段解密；返回带本地代理 URL / session 的 PlaybackPlan。
+  Future<PlaybackPlan> _openExternalCenc({
+    required String source,
+    required String url,
+    required String cencKey,
+    Map<String, String> headers = const {},
+    String referer = '',
+    String userAgent = '',
+    int quality = 0,
+  }) async {
+    final data = await _call({
+      'action': 'openExternalCenc',
+      'source': source,
+      'quality': quality,
+      'url': url,
+      'external': {
+        'url': url,
+        'cencKey': cencKey,
+        'referer': referer,
+        'userAgent': userAgent,
+        'headers': headers,
+      },
+    });
+    return PlaybackPlan.fromJson(data);
+  }
+
   @override
   Future<PlaybackPlan?> preload(
     Drama drama,
@@ -1264,6 +1291,7 @@ class NativeRepository extends AppRepository {
     'resetNetwork',
     'recordVideoDiagnostic',
     'setIncognito',
+    'openExternalCenc',
   };
   static const _unrestrictedCastCommands = {'stop', 'active'};
   static const _unrestrictedLanCommands = {
@@ -1779,6 +1807,7 @@ class NativeRepository extends AppRepository {
         }
       }
     } catch (_) {}
+    _androidSpiders.externalCencOpener = _openExternalCenc;
     await _androidSpiders.load(directory);
     _installSources(build['sources']);
     if (!background) {

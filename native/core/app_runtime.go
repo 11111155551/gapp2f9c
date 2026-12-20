@@ -123,6 +123,9 @@ type nativeInput struct {
 	Since           string                  `json:"since"`
 	Account         json.RawMessage         `json:"account"`
 	Music           json.RawMessage         `json:"music"`
+	// External 承载外部（Python/JS 爬虫）直接给出的直链 + 分段密钥 + 播放头，
+	// 不经内置 provider 解析，复用原生 streamServer 起本地代理（openExternalCenc）。
+	External        json.RawMessage         `json:"external"`
 	Device          string                  `json:"device"`
 	File            string                  `json:"file"`
 	URL             string                  `json:"url"`
@@ -770,6 +773,8 @@ func nativeDispatch(input nativeInput) (any, error) {
 			return engine.nativeNextPlayback(playback, input.Session)
 		}
 		return engine.nativeResolve(playback, input)
+	case "openExternalCenc":
+		return engine.nativeOpenExternalPlayback(ctx, input)
 	case "cancelPlayback":
 		engine.nativeCancelPlayback(input.Sequence)
 		return true, nil

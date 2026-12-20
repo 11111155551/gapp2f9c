@@ -3,9 +3,12 @@ package core
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -300,4 +303,76 @@ func (engine *nativeEngine) nativeReleasePlayback(session string) {
 	if exists && stream != nil && choice.streamSession != "" {
 		stream.nativeRelease(choice.streamSession)
 	}
+}
+
+// externalPlaybackInput 外部（Python/JS 爬虫）直接给出的上游直链、sample 级
+// CENC 密钥与播放头，不经内置 provider 解析。
+type externalPlaybackInput struct {
+	URL       string            `json:"url"`
+	CENCKey   string            `json:"cencKey"`
+	Referer   string            `json:"referer"`
+	UserAgent string            `json:"userAgent"`
+	Headers   map[string]string `json:"headers"`
+}
+
+// nativeOpenExternalPlayback 复用原生 streamServer 起本地代理喂 mpv：
+// 外部脚本回上游直链 + 分段密钥，壳侧 Go 自己拉上游、按 sample CENC 解密，
+// 与内置红果 JS 同源同加密、解密口径一致。明文直链（无密钥）也走这条代理。
+func (engine *nativeEngine) nativeOpenExternalPlayback(ctx context.Context, input nativeInput) (nativePlan, error) {
+	if err := ctx.Err(); err != nil {
+		return nativePlan{}, err
+	}
+	var ext externalPlaybackInput
+	if len(input.External) > 0 {
+		if err := json.Unmarshal(input.External, &ext); err != nil {
+			return nativePlan{}, errors.New("外部播放参数无效")
+		}
+	}
+	if strings.TrimSpace(ext.URL) == "" {
+		ext.URL = strings.TrimSpace(input.URL)
+	}
+	if !IsProviderHTTPMediaURL(ext.URL) {
+		return nativePlan{}, errors.New("站源未返回有效的播放地址")
+	}
+	cencKey, err := decodeMediaKey(ext.CENCKey)
+	if err != nil {
+		return nativePlan{}, err
+	}
+	media := ProviderMedia{
+		URL:         ext.URL,
+		Referer:     ext.Referer,
+		CENCKey:     cencKey,
+		Quality:     input.Quality,
+		Credentials: &MediaCredentials{
+			UserAgent: ext.UserAgent,
+			Referer:   ext.Referer,
+			Headers:   sanitizeMediaHeaders(ext.Headers),
+		},
+	}
+	choice := nativePlaybackChoices(media, input.Quality)
+	choice.source = strings.TrimSpace(input.Source)
+	return engine.nativeOpenPlayback(ctx, choice)
+}
+
+// decodeMediaKey 容忍 hex(32/48/64) 与 base64(std/raw/url) 编码的 AES 密钥，
+// 返回原始字节；空串表示无密钥（明文直链）。
+func decodeMediaKey(encoded string) ([]byte, error) {
+	encoded = strings.TrimSpace(encoded)
+	if encoded == "" {
+		return nil, nil
+	}
+	if raw, err := hex.DecodeString(encoded); err == nil &&
+		(len(raw) == 16 || len(raw) == 24 || len(raw) == 32) {
+		return raw, nil
+	}
+	for _, decoder := range []*base64.Encoding{
+		base64.URLEncoding, base64.RawURLEncoding,
+		base64.StdEncoding, base64.RawStdEncoding,
+	} {
+		if raw, err := decoder.DecodeString(encoded); err == nil &&
+			(len(raw) == 16 || len(raw) == 24 || len(raw) == 32) {
+			return raw, nil
+		}
+	}
+	return nil, errors.New("CENC 密钥格式无效")
 }
