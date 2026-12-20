@@ -369,12 +369,12 @@ def _patch_lxml_setupinfo(src_root: str) -> None:
     with open(info_path, "r", encoding="utf-8") as fh:
         text = fh.read()
     old = "_ldflags = ['-isysroot', get_xcode_isysroot()] if sys.platform == 'darwin' else None"
-    new = "_ldflags = None  # iOS 交叉编译：不追加 host macOS SDK isysroot"
+    new = "_ldflags = ['-liconv']  # iOS 交叉编译：补 iconv（libxml2.a 引用）；不追加 host macOS sysroot"
     if old in text:
         text = text.replace(old, new)
         with open(info_path, "w", encoding="utf-8") as fh:
             fh.write(text)
-        print("patch: lxml setupinfo 关闭 host macOS -isysroot", flush=True)
+        print("patch: lxml setupinfo 关闭 host macOS -isysroot，补 -liconv", flush=True)
 
 
 def build_lxml(site_packages: str, env: dict, work: str) -> None:
