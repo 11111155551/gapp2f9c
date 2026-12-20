@@ -98,14 +98,21 @@ jobs:
           grep -h "LIBXML_DOTTED_VERSION" "$SDK/usr/include/libxml2/libxml/xmlversion.h" 2>/dev/null || echo "(no xmlversion.h)"
           echo "--- libxml2 libs ---"
           ls "$SDK/usr/lib" 2>/dev/null | grep -i xml || echo "(no xml lib)"
-          echo "--- libxslt headers ---"
-          ls "$SDK/usr/include" 2>/dev/null | grep -i xslt || echo "(no xslt headers)"
+          echo "--- libxslt/exslt header dirs ---"
+          ls -d "$SDK/usr/include/libxslt" "$SDK/usr/include/libexslt" 2>/dev/null || echo "(no xslt/exslt header dir)"
+          echo "--- xslt/exslt headers by name ---"
+          find "$SDK/usr/include" \( -name 'xslt.h' -o -name 'exslt.h' \) 2>/dev/null || echo "(no xslt/exslt header)"
           echo "--- libxslt libs ---"
           ls "$SDK/usr/lib" 2>/dev/null | grep -i xslt || echo "(no xslt lib)"
           echo "--- iconv ---"
           ls "$SDK/usr/lib" 2>/dev/null | grep -i iconv || echo "(no iconv)"
+          ls "$SDK/usr/include/iconv.h" 2>/dev/null || echo "(no iconv.h)"
           echo "--- zlib ---"
           ls "$SDK/usr/lib" 2>/dev/null | grep -iE "libz|zlib" || echo "(no zlib)"
+          echo "--- config scripts / pkg-config ---"
+          for t in xml2-config xslt-config pkg-config; do command -v "$t" >/dev/null 2>&1 && echo "$t: $(command -v $t)" || echo "$t: (missing)"; done
+          echo "--- CMake ---"
+          command -v cmake >/dev/null 2>&1 && cmake --version | head -1 || echo "cmake: (missing)"
       - name: Build unsigned iOS packages
         run: python scripts/build_ios.py
       - uses: actions/upload-artifact@v4
