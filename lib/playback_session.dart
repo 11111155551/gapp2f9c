@@ -31,6 +31,16 @@ final _mpvHardwareLog = RegExp(
   caseSensitive: false,
 );
 
+/// ffmpeg/mpv 打开流阶段的网络与协议错误关键词。
+/// 之前只放行硬件解码日志，回环取流失败时 ffmpeg 的连接拒绝/协议
+/// 白名单/HTTP 状态码报错被一并过滤，真机日志看不到真实失败原因。
+final _mpvNetErrorLog = RegExp(
+  r'protocol|whitelist|connection|refused|reset by peer|server returned|'
+  r'404|416|502|503|eof|read error|open failed|failed to|'
+  r'unable to|invalid (header|format)|demuxer|stream error|no route',
+  caseSensitive: false,
+);
+
 Size? videoDisplaySize(VideoParams parameters) {
   final width = (parameters.dw ?? 0) > 0 ? parameters.dw! : parameters.w ?? 0;
   final height = (parameters.dh ?? 0) > 0 ? parameters.dh! : parameters.h ?? 0;
@@ -271,9 +281,11 @@ class PlaybackSession extends ChangeNotifier {
 
   void _logMpvHardware(Player target, PlayerLog log) {
     final message = log.text.trim();
-    if (_closed ||
-        (!_mpvHardwareLog.hasMatch(log.prefix) &&
-            !_mpvHardwareLog.hasMatch(message))) {
+    final hw = _mpvHardwareLog.hasMatch(log.prefix) ||
+        _mpvHardwareLog.hasMatch(message);
+    final netErr = _mpvNetErrorLog.hasMatch(log.prefix) ||
+        _mpvNetErrorLog.hasMatch(message);
+    if (_closed || (!hw && !netErr)) {
       return;
     }
     final role = identical(target, _player) ? 'active' : 'standby';
