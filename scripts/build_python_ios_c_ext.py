@@ -151,6 +151,14 @@ def build_pycryptodome(site_packages: str, env: dict, work: str) -> None:
     )
     src_root = os.path.join(src_dir, unpacked)
 
+    # CI 构建 Python（3.12）未预装 setuptools/wheel，setup.py 直接
+    # ModuleNotFoundError；编译前先补齐构建工具链。
+    _run(
+        [sys.executable, "-m", "pip", "install", "--no-cache-dir",
+         "--disable-pip-version-check", "setuptools", "wheel"],
+        env=env,
+    )
+
     # 交叉环境下编译扩展（inplace：.so 落到 lib/Crypto/...）。
     # 注：setuptools 能否完整采用上面注入的 LDSHARED/EXT_SUFFIX，需 macOS 编译日志校准。
     _run(
