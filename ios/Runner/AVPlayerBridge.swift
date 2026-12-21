@@ -28,10 +28,10 @@ import QuartzCore
 final class AvTexture: NSObject, FlutterTexture {
     var currentBuffer: CVPixelBuffer?
 
-    func copyPixelBuffer() -> CVPixelBuffer? {
-        let buffer = currentBuffer
+    func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
+        guard let buffer = currentBuffer else { return nil }
         currentBuffer = nil
-        return buffer
+        return Unmanaged.passRetained(buffer)
     }
 }
 
@@ -77,7 +77,7 @@ final class AvInstance {
         try? session.setCategory(.playback, mode: .moviePlayback)
         try? session.setActive(true)
 
-        let options: [String: Any] = [AVURLAssetHTTPHeaderFieldsKey: headers]
+        let options: [String: Any] = ["AVURLAssetHTTPHeaderFieldsKey": headers]
         let asset = AVURLAsset(url: url, options: options)
         let item = AVPlayerItem(asset: asset)
         attach(item: item)
@@ -127,7 +127,7 @@ final class AvInstance {
     func advanceNext(play: Bool) -> Bool {
         guard let n = next else { return false }
         next = nil
-        let options: [String: Any] = [AVURLAssetHTTPHeaderFieldsKey: n.headers]
+        let options: [String: Any] = ["AVURLAssetHTTPHeaderFieldsKey": n.headers]
         let asset = AVURLAsset(url: n.url, options: options)
         let item = AVPlayerItem(asset: asset)
         attach(item: item)
@@ -173,7 +173,7 @@ final class AvInstance {
     // MARK: - 内部装配
 
     private func attach(item: AVPlayerItem) {
-        let attrs: [String: Any] = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA]
+        let attrs: [String: Any] = ["kCVPixelBufferPixelFormatTypeKey": kCVPixelFormatType_32BGRA]
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: attrs)
         item.add(output)
         self.output = output
