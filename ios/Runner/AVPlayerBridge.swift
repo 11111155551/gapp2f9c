@@ -203,7 +203,7 @@ final class AvInstance {
         // 超出部分由系统收敛。保持 VideoToolbox 硬解，不在选项里禁用。
         item.preferredForwardBufferDuration = 35
 
-        let attrs: [String: Any] = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA]
+        let attrs: [String: Any] = [String(kCVPixelBufferPixelFormatTypeKey): kCVPixelFormatType_32BGRA]
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: attrs)
         item.add(output)
         self.output = output
