@@ -14,7 +14,6 @@ import MediaPlayer
   private var mediaControls: MediaControls?
   private var pythonSpiderBridge: PythonSpiderBridge?
   private var avPlayerBridge: AVPlayerBridge?
-  private var avPlayerViewFactory: AvViewFactory?
 
   private var keyWindow: UIWindow? {
     UIApplication.shared.connectedScenes
@@ -39,9 +38,7 @@ import MediaPlayer
       pythonSpiderBridge = PythonSpiderBridge(messenger: registrar.messenger())
     }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "AvPlayer") {
-      avPlayerBridge = AVPlayerBridge(messenger: registrar.messenger())
-      avPlayerViewFactory = AvViewFactory(bridge: avPlayerBridge!)
-      registrar.register(avPlayerViewFactory!, withId: "duanju/avplayer_view")
+      avPlayerBridge = AVPlayerBridge(messenger: registrar.messenger(), registry: registrar.textures())
     }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "MediaControls") {
       mediaControls = MediaControls(messenger: registrar.messenger())

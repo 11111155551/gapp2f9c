@@ -5,9 +5,10 @@
 //  iOS 系统 AVPlayer 备选内核桥接。MethodChannel `duanju/avplayer`，
 // 协议与 lib/ios_av_player.dart 对齐。
 //
-// 视频面走 PlatformView（UIView + AVPlayerLayer）由系统直接渲染硬解帧，
-// 不走 CVPixelBuffer 帧采集；Dart 侧用 UiKitView 接入 viewType
-// `duanju/avplayer_view`，creationParams 带 playerId。
+// 视频面走 FlutterTexture 供帧：AVPlayerItemVideoOutput 取出 CVPixelBuffer，
+// 经 FlutterTexture 交给 Dart 侧 `Texture(textureId:)` 渲染。
+// （此前的 UiKitView 平台视图路线在本壳里视图挂不上窗口层级、bounds 0，
+// 表现为有声无画；对照 mpv 插件走 registrar.textures() 可正常出画，故回到纹理路线。）
 // mpv 仍是默认内核，本内核仅在设置里选中 PlayerEngine.avplayer 时启用。
 //
 // 能力边界：
@@ -22,53 +23,26 @@
 
 import Flutter
 import Foundation
-import UIKit
 import AVFoundation
 import CoreMedia
+import CoreVideo
+import QuartzCore
 
-// MARK: - 原生视图（AVPlayerLayer 直接渲染）
+// MARK: - Flutter 纹理供帧
 
-final class AvPlayerLayerView: UIView {
-    override class var layerClass: AnyClass { AVPlayerLayer.self }
-    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+/// 把 AVPlayerItemVideoOutput 取出的 CVPixelBuffer 交给 Flutter 渲染。
+/// 协议要求返回 `Unmanaged<CVPixelBuffer>?`，并用 passRetained 交付所有权。
+final class AvTexture: NSObject, FlutterTexture {
+    private var currentBuffer: CVPixelBuffer?
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        // 显式把 layer 帧同步到视图边界，避免平台视图容器重排后
-        // AVPlayerLayer 仍停留在零帧而不合成视频（表现为有声无画）。
-        playerLayer.frame = bounds
-    }
-}
-
-final class AvPlatformView: NSObject, FlutterPlatformView {
-    private let playerView: AvPlayerLayerView
-
-    init(view: AvPlayerLayerView) {
-        playerView = view
-        super.init()
+    func setBuffer(_ buffer: CVPixelBuffer) {
+        currentBuffer = buffer
     }
 
-    func view() -> UIView { playerView }
-}
-
-final class AvViewFactory: NSObject, FlutterPlatformViewFactory {
-    weak var bridge: AVPlayerBridge?
-
-    init(bridge: AVPlayerBridge) {
-        self.bridge = bridge
-        super.init()
-    }
-
-    func create(
-        withFrame frame: CGRect,
-        viewIdentifier viewId: Int64,
-        arguments args: Any?
-    ) -> FlutterPlatformView {
-        let pid = (args as? [String: Any])?["playerId"] as? Int ?? 0
-        // 视图与实例一一对应：直接返回实例持有的 layer，避免 factory 时机
-        // 取不到实例时绑到一个空 AVPlayer（表现为有声无画）。
-        let view = bridge?.view(byId: pid) ?? AvPlayerLayerView()
-        return AvPlatformView(view: view)
+    func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
+        guard let buffer = currentBuffer else { return nil }
+        currentBuffer = nil
+        return Unmanaged.passRetained(buffer)
     }
 }
 
@@ -77,26 +51,35 @@ final class AvViewFactory: NSObject, FlutterPlatformViewFactory {
 final class AvInstance {
     let id: Int
     let player: AVPlayer
-    let view = AvPlayerLayerView()
+    let texture: AvTexture
+    let textureId: Int64
     weak var bridge: AVPlayerBridge?
 
+    private weak var registry: FlutterTextureRegistry?
+    private var output: AVPlayerItemVideoOutput?
+    private var displayLink: CADisplayLink?
     private var observers: [NSObjectProtocol] = []
     private var timeObserver: Any?
     private var next: (url: URL, headers: [String: String], tag: String)?
     private var currentTag: String?
     private var disposed = false
     private var lastSize: CGSize = .zero
+    private var framesPumped: Int = 0
 
     init(
         id: Int,
         player: AVPlayer,
+        texture: AvTexture,
+        textureId: Int64,
+        registry: FlutterTextureRegistry,
         bridge: AVPlayerBridge
     ) {
         self.id = id
         self.player = player
+        self.texture = texture
+        self.textureId = textureId
+        self.registry = registry
         self.bridge = bridge
-        view.playerLayer.player = player
-        view.playerLayer.videoGravity = .resize
     }
 
     // MARK: - 播放控制
@@ -192,12 +175,7 @@ final class AvInstance {
             "height": Int(videoSize.height),
             "itemStatus": item?.status.rawValue ?? -1,
             "itemError": item?.error?.localizedDescription ?? "",
-            "viewInWindow": view.window != nil,
-            "playerAttached": view.playerLayer.player != nil,
-            "viewW": Int(view.bounds.width),
-            "viewH": Int(view.bounds.height),
-            "layerW": Int(view.playerLayer.frame.width),
-            "layerH": Int(view.playerLayer.frame.height),
+            "framesPumped": framesPumped,
         ]
     }
 
@@ -208,11 +186,14 @@ final class AvInstance {
     func dispose() {
         guard !disposed else { return }
         disposed = true
+        displayLink?.invalidate()
+        displayLink = nil
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers.removeAll()
         player.pause()
         player.replaceCurrentItem(with: nil)
+        if let registry { registry.unregisterTexture(textureId) }
     }
 
     // MARK: - 内部装配
@@ -221,6 +202,11 @@ final class AvInstance {
         // 前向预缓冲拉满（对齐 Exo 大缓冲档位）；AVPlayer 内部有自己的上限，
         // 超出部分由系统收敛。保持 VideoToolbox 硬解，不在选项里禁用。
         item.preferredForwardBufferDuration = 35
+
+        let attrs: [String: Any] = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA]
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: attrs)
+        item.add(output)
+        self.output = output
 
         observers.append(NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
@@ -236,6 +222,25 @@ final class AvInstance {
         ) { [weak self] _ in
             self?.emitProgress()
         }
+
+        if displayLink == nil {
+            displayLink = CADisplayLink(target: self, selector: #selector(pumpFrame))
+            displayLink?.add(to: .main, forMode: .common)
+        }
+    }
+
+    @objc private func pumpFrame() {
+        guard !disposed,
+              let output,
+              let item = player.currentItem,
+              item.status == .readyToPlay else { return }
+        let itemTime = item.currentTime()
+        guard itemTime.isValid,
+              output.hasNewPixelBuffer(forItemTime: itemTime) else { return }
+        guard let buffer = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) else { return }
+        framesPumped += 1
+        texture.setBuffer(buffer)
+        registry?.textureFrameAvailable(textureId)
     }
 
     private func emitProgress() {
@@ -333,15 +338,6 @@ final class AvInstance {
         ])
     }
 
-    private func emitVideoSize(width: Int, height: Int, rotation: Int) {
-        emit(progress: [
-            "type": "videoSize",
-            "width": width,
-            "height": height,
-            "rotation": rotation,
-        ])
-    }
-
     private func emitTracks(hasVideo: Bool, hasAudio: Bool) {
         emit(progress: [
             "type": "tracks",
@@ -357,17 +353,28 @@ final class AvInstance {
     private func emit(errorMessage: String) {
         emit(progress: ["type": "error", "message": errorMessage])
     }
+
+    private func emitVideoSize(width: Int, height: Int, rotation: Int) {
+        emit(progress: [
+            "type": "videoSize",
+            "width": width,
+            "height": height,
+            "rotation": rotation,
+        ])
+    }
 }
 
 // MARK: - 通道桥接
 
 final class AVPlayerBridge {
     private let channel: FlutterMethodChannel
+    private let registry: FlutterTextureRegistry
     private var instances: [Int: AvInstance] = [:]
     private var nextId = 1
 
-    init(messenger: FlutterBinaryMessenger) {
+    init(messenger: FlutterBinaryMessenger, registry: FlutterTextureRegistry) {
         channel = FlutterMethodChannel(name: "duanju/avplayer", binaryMessenger: messenger)
+        self.registry = registry
         channel.setMethodCallHandler { [weak self] call, result in
             self?.handle(call, result: result)
         }
@@ -375,10 +382,6 @@ final class AVPlayerBridge {
 
     func instance(byId id: Int) -> AvInstance? {
         instances[id]
-    }
-
-    func view(byId id: Int) -> AvPlayerLayerView? {
-        instances[id]?.view
     }
 
     private func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -391,13 +394,18 @@ final class AVPlayerBridge {
             let player = AVPlayer()
             player.automaticallyWaitsToMinimizeStalling = true
             player.preventsDisplaySleepDuringVideoPlayback = true
+            let texture = AvTexture()
+            let textureId = registry.register(texture)
             let instance = AvInstance(
                 id: id,
                 player: player,
+                texture: texture,
+                textureId: textureId,
+                registry: registry,
                 bridge: self
             )
             instances[id] = instance
-            result(["id": id, "useSurfaceView": true, "surfaceViewId": id])
+            result(["id": id, "useSurfaceView": false, "textureId": textureId])
 
         case "open":
             guard let id = args["id"] as? Int,
