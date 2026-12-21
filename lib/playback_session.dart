@@ -325,7 +325,9 @@ class PlaybackSession extends ChangeNotifier {
           'video=${info['videoCodec']} audio=${info['audioCodec']} '
           'fps=${info['fps']} size=${info['width']}x${info['height']} '
           'rendered=${info['renderedFrames']} '
-          'dropped=${info['droppedFrames']}',
+          'dropped=${info['droppedFrames']} '
+          'vTracks=${info['videoTracks']} aTracks=${info['audioTracks']} '
+          'itemStatus=${info['itemStatus']} itemError=${info['itemError']}',
         );
       }
       return;
@@ -749,7 +751,7 @@ class PlaybackSession extends ChangeNotifier {
         'heartbeat 位置=${position}ms 时长=${duration}ms 缓冲=${buffer}ms '
         '剩余=${duration > 0 ? (duration - position) ~/ 1000 : 0}s '
         '播放=$playing 缓冲中=$buffering 完成=${state.completed} '
-        '前台=$_foreground 引擎=${_engineFellBack ? "队列" : "mpv"} '
+        '前台=$_foreground 引擎=$activeEngineLabel '
         '速度=${_rate.toStringAsFixed(2)}x 集=${_index + 1} '
         '线路=${(current?.routeIndex ?? 0) + 1}/${current?.routeCount ?? 0} '
         'host=${_diagHost(address)} 路由=$_diagRouteLabel 节点=$_diagProxyNode '
@@ -2193,7 +2195,7 @@ class PlaybackSession extends ChangeNotifier {
             '起播=${startPlaying} 等画面=${waitForVideo} '
             '位置=${(position * 1000).round()}ms '
             '地址=${_diagnosticPlaybackTarget(plan.url)} '
-            '引擎=${_engineFellBack ? "队列" : "mpv"}',
+            '引擎=$activeEngineLabel',
           ),
         );
         await player.open(

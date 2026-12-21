@@ -36,10 +36,8 @@ final class AvPlayerLayerView: UIView {
 final class AvPlatformView: NSObject, FlutterPlatformView {
     private let playerView: AvPlayerLayerView
 
-    init(avPlayer: AVPlayer) {
-        playerView = AvPlayerLayerView()
-        playerView.playerLayer.player = avPlayer
-        playerView.playerLayer.videoGravity = .resize
+    init(view: AvPlayerLayerView) {
+        playerView = view
         super.init()
     }
 
@@ -60,8 +58,10 @@ final class AvViewFactory: NSObject, FlutterPlatformViewFactory {
         arguments args: Any?
     ) -> FlutterPlatformView {
         let pid = (args as? [String: Any])?["playerId"] as? Int ?? 0
-        let avPlayer = bridge?.instance(byId: pid)?.player ?? AVPlayer()
-        return AvPlatformView(avPlayer: avPlayer)
+        // 视图与实例一一对应：直接返回实例持有的 layer，避免 factory 时机
+        // 取不到实例时绑到一个空 AVPlayer（表现为有声无画）。
+        let view = bridge?.view(byId: pid) ?? AvPlayerLayerView()
+        return AvPlatformView(view: view)
     }
 }
 
@@ -70,6 +70,7 @@ final class AvViewFactory: NSObject, FlutterPlatformViewFactory {
 final class AvInstance {
     let id: Int
     let player: AVPlayer
+    let view = AvPlayerLayerView()
     weak var bridge: AVPlayerBridge?
 
     private var observers: [NSObjectProtocol] = []
@@ -87,6 +88,8 @@ final class AvInstance {
         self.id = id
         self.player = player
         self.bridge = bridge
+        view.playerLayer.player = player
+        view.playerLayer.videoGravity = .resize
     }
 
     // MARK: - 播放控制
@@ -164,6 +167,11 @@ final class AvInstance {
 
     func diagnostics() -> [String: Any] {
         let item = player.currentItem
+        let videoTracks = item?.tracks.filter { $0.assetTrack?.mediaType == .video }.count ?? 0
+        let audioTracks = item?.tracks.filter { $0.assetTrack?.mediaType == .audio }.count ?? 0
+        let videoSize = item?.tracks
+            .first(where: { $0.assetTrack?.mediaType == .video })?
+            .assetTrack?.naturalSize ?? .zero
         return [
             "engine": "avplayer",
             "playing": player.rate > 0,
@@ -171,6 +179,12 @@ final class AvInstance {
             "volume": Double(player.volume) * 100.0,
             "durationMs": (item?.duration.seconds ?? 0) * 1000.0,
             "positionMs": player.currentTime().seconds * 1000.0,
+            "videoTracks": videoTracks,
+            "audioTracks": audioTracks,
+            "videoWidth": Int(videoSize.width),
+            "videoHeight": Int(videoSize.height),
+            "itemStatus": item?.status.rawValue ?? -1,
+            "itemError": item?.error?.localizedDescription ?? "",
         ]
     }
 
@@ -342,6 +356,10 @@ final class AVPlayerBridge {
 
     func instance(byId id: Int) -> AvInstance? {
         instances[id]
+    }
+
+    func view(byId id: Int) -> AvPlayerLayerView? {
+        instances[id]?.view
     }
 
     private func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
