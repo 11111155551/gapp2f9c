@@ -74,6 +74,31 @@ def copy_app_packages(application):
     shutil.copytree(source, target)
 
 
+# 标准库内真机运行时用不到、且纯 Python 爬虫层不依赖的目录（首版只删零风险项）。
+# test 为标准库测试套件；__pycache__ 为字节码缓存（运行时按需内存编译，不落地）；
+# idlelib 为 IDLE 编辑器 GUI。其余 GUI/CLI 模块（tkinter/ensurepip/pydoc_data 等）
+# 待真机验证无碍后再扩。
+_PY_TRIM_DIRS = ("test", "idlelib")
+
+
+def trim_python_bundle(application):
+    """打包前剔除内嵌 Python 运行时里真机用不到的部分，压缩包体积。"""
+    py = application / 'python' / 'lib' / 'python3.15'
+    if not py.is_dir():
+        return
+    removed = 0
+    for name in _PY_TRIM_DIRS:
+        target = py / name
+        if target.is_dir():
+            shutil.rmtree(target)
+            removed += 1
+    for cache in py.rglob('__pycache__'):
+        if cache.is_dir():
+            shutil.rmtree(cache)
+            removed += 1
+    print(f'python bundle 裁剪：移除 {removed} 个测试/缓存/IDLE 目录', flush=True)
+
+
 def process_app_package_dylibs(application):
     """把 app_packages 内三方 C 扩展 .so 转成独立 framework 并 adhoc 签名。
 
@@ -237,6 +262,7 @@ def main():
             application = derived / 'Build' / 'Products' / 'Release-iphoneos' / 'Runner.app'
         copy_app_packages(application)
         process_app_package_dylibs(application)
+        trim_python_bundle(application)
         validate_unsigned_application(application)
         symbols = subprocess.check_output(['xcrun', 'nm', '-gU', str(application / 'Runner')], text=True)
         for symbol in ['_DuanjuRequest', '_DuanjuFree']:

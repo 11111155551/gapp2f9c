@@ -250,6 +250,8 @@ class PlaybackSession extends ChangeNotifier {
 
   // 起播诊断：点播放到首个画面帧的耗时、路由标签、流量采样。
   DateTime? _playStartedAt;
+  DateTime? _resolvedAt;
+  DateTime? _openReturnedAt;
   DateTime? _firstFrameAt;
   String _diagRouteLabel = '';
   String _diagProxyNode = '';
@@ -2114,6 +2116,8 @@ class PlaybackSession extends ChangeNotifier {
     _openedAt = position;
     // 起播诊断计时起点：本次点播放/换集/换线开始记。
     _playStartedAt = DateTime.now();
+    _resolvedAt = null;
+    _openReturnedAt = null;
     _firstFrameAt = null;
     _diagRouteLabel = '';
     _diagProxyNode = '';
@@ -2164,6 +2168,7 @@ class PlaybackSession extends ChangeNotifier {
               online: _online,
             );
       if (prepared == null) return;
+      _resolvedAt = DateTime.now();
       final plan = prepared;
       await _serialize(() async {
         if (!_current(ticket)) {
@@ -2214,6 +2219,7 @@ class PlaybackSession extends ChangeNotifier {
           ),
           play: startPlaying && !waitForVideo,
         );
+        _openReturnedAt = DateTime.now();
         if (!_current(ticket)) return;
         if (waitForVideo) _armReadyPlay(player, ticket);
         _openedIndex = index;
@@ -2846,6 +2852,16 @@ class PlaybackSession extends ChangeNotifier {
     final elapsed = started == null
         ? null
         : _firstFrameAt!.difference(started).inMilliseconds / 1000;
+    // 分段耗时：解析取链（点播放→plan 返回）、open 建立、首帧（open 返回→出画）。
+    final resolveMs = _resolvedAt == null || started == null
+        ? null
+        : _resolvedAt!.difference(started).inMilliseconds / 1000;
+    final openMs = _resolvedAt == null || _openReturnedAt == null
+        ? null
+        : _openReturnedAt!.difference(_resolvedAt!).inMilliseconds / 1000;
+    final frameMs = _openReturnedAt == null
+        ? null
+        : _firstFrameAt!.difference(_openReturnedAt!).inMilliseconds / 1000;
     final plan = _plan;
     final address = plan?.decryptedUrl.isNotEmpty == true
         ? plan!.decryptedUrl
@@ -2854,7 +2870,10 @@ class PlaybackSession extends ChangeNotifier {
       final speed = await networkSpeed();
       await _refreshProxyDiag();
       _recordVideoDiagnostic(
-        '起播 耗时=${elapsed == null ? "?" : "${elapsed.toStringAsFixed(2)}s"} '
+        '起播 总耗时=${elapsed == null ? "?" : "${elapsed.toStringAsFixed(2)}s"} '
+        '解析=${resolveMs == null ? "?" : "${resolveMs.toStringAsFixed(2)}s"} '
+        'open=${openMs == null ? "?" : "${openMs.toStringAsFixed(2)}s"} '
+        '首帧=${frameMs == null ? "?" : "${frameMs.toStringAsFixed(2)}s"} '
         '集=${_index + 1} '
         '线路=${(plan?.routeIndex ?? 0) + 1}/${plan?.routeCount ?? 1} '
         'host=${_diagHost(address)} 路由=$_diagRouteLabel 节点=$_diagProxyNode '

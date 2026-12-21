@@ -172,6 +172,23 @@ def _strip_pycache(root: str) -> None:
                 dirnames.remove(name)
 
 
+def _strip_compile_sources(root: str) -> int:
+    """剔除 Cython/编译中间产物源码（.c/.pyx/.pxi/.pxd）。
+
+    真机运行时只加载纯 Python 层（.py）与已交叉编译好的扩展（.so/.fwork），
+    这些 sdist 自带的 C 源码与接口定义文件不参与加载，可直接从包内删除。
+    """
+    src_ext = (".c", ".pyx", ".pxi", ".pxd", ".pxi.in")
+    removed = 0
+    for dirpath, _dirnames, files in os.walk(root):
+        for name in list(files):
+            if name.endswith(src_ext):
+                os.remove(os.path.join(dirpath, name))
+                removed += 1
+    print(f"编译源码剔除：{removed} 个", flush=True)
+    return removed
+
+
 def build_pycryptodome(site_packages: str, env: dict, work: str) -> None:
     """下载 sdist → 交叉编译扩展 → 纯 Python 与 .so 落入 site-packages。"""
     src_dir = os.path.join(work, "pycryptodome")
@@ -476,6 +493,7 @@ def build_lxml(site_packages: str, env: dict, work: str) -> None:
     if os.path.isdir(tests):
         shutil.rmtree(tests)
     _strip_pycache(dst_lxml)
+    _strip_compile_sources(dst_lxml)
 
     so_count = sum(1 for _r, _d, fs in os.walk(dst_lxml) for f in fs if f.endswith(".so"))
     print(f"lxml 落包完成：lxml/ 下 {so_count} 个 .so", flush=True)
