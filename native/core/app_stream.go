@@ -154,6 +154,7 @@ func (stream *nativeStreamServer) nativeRequest(request *http.Request) (*http.Re
 	}
 	response.Body = &nativeDiagnosticBody{
 		ReadCloser: response.Body, stream: stream, info: info, address: address, startedAt: time.Now(),
+		contentLength: response.ContentLength,
 	}
 	return response, nil
 }

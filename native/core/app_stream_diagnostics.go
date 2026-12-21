@@ -99,12 +99,14 @@ func nativePlaylistKind(body string) string {
 
 type nativeDiagnosticBody struct {
 	io.ReadCloser
-	stream      *nativeStreamServer
-	info        nativeStreamDiagnostic
-	address     string
-	startedAt   time.Time
-	firstLogged bool
-	total       int64
+	stream        *nativeStreamServer
+	info          nativeStreamDiagnostic
+	address       string
+	startedAt     time.Time
+	firstLogged   bool
+	doneLogged    bool
+	contentLength int64
+	total         int64
 }
 
 func (body *nativeDiagnosticBody) Read(buffer []byte) (int, error) {
@@ -116,6 +118,12 @@ func (body *nativeDiagnosticBody) Read(buffer []byte) (int, error) {
 			body.stream.nativeLog(body.info, "first_byte", body.address,
 				fmt.Sprintf("elapsed=%dms bytes=%d", time.Since(body.startedAt).Milliseconds(), n), 0, "")
 		}
+	}
+	if err == io.EOF && !body.doneLogged {
+		body.doneLogged = true
+		body.stream.nativeLog(body.info, "segment_done", body.address,
+			fmt.Sprintf("bytes=%d contentLength=%d elapsed=%dms",
+				body.total, body.contentLength, time.Since(body.startedAt).Milliseconds()), 0, "")
 	}
 	if err != nil && err != io.EOF {
 		body.stream.nativeLogError(body.info, "upstream_read_error", body.address, err, "")
