@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 
 import '../app_build.dart';
@@ -39,31 +37,7 @@ class TermsPage extends StatefulWidget {
 }
 
 class _TermsPageState extends State<TermsPage> {
-  final _checked = List.filled(_clauses.length, false);
-  late final Timer _timer;
-  var _remaining = 15;
   var _busy = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      setState(() => _remaining--);
-      if (_remaining == 0) timer.cancel();
-    });
-  }
-
-  @override
-  void dispose() {
-    _timer.cancel();
-    super.dispose();
-  }
-
-  bool get _reading => _remaining > 0;
-
-  bool get _allChecked => _checked.every((checked) => checked);
-
-  void _toggle(int index) => setState(() => _checked[index] = !_checked[index]);
 
   Future<void> _accept() async {
     setState(() => _busy = true);
@@ -115,66 +89,28 @@ class _TermsPageState extends State<TermsPage> {
                     ),
                   ),
                   Text(
-                    tr('请逐条阅读并勾选，全部勾选后才能继续。'),
+                    tr('请阅读以下条款，点击同意并继续。'),
                     textAlign: TextAlign.center,
                     style: body?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
                   ),
                   for (final (index, clause) in _clauses.indexed)
-                    MergeSemantics(
-                      child: FocusRing(
-                        radius: 8,
-                        scale: 1,
-                        child: Material(
-                          type: MaterialType.transparency,
-                          borderRadius: BorderRadius.circular(8),
-                          clipBehavior: Clip.antiAlias,
-                          child: InkWell(
-                            autofocus: television && index == 0,
-                            focusColor: television ? Colors.transparent : null,
-                            onTap: _busy ? null : () => _toggle(index),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                ExcludeFocus(
-                                  child: Checkbox(
-                                    value: _checked[index],
-                                    onChanged: _busy
-                                        ? null
-                                        : (_) => _toggle(index),
-                                  ),
-                                ),
-                                Expanded(
-                                  child: Padding(
-                                    padding: const EdgeInsets.fromLTRB(
-                                      0,
-                                      12,
-                                      8,
-                                      12,
-                                    ),
-                                    child: Text.rich(
-                                      TextSpan(
-                                        text: '${index + 1}. ',
-                                        children: [
-                                          for (final (part, text)
-                                              in clause.split('**').indexed)
-                                            TextSpan(
-                                              text: text,
-                                              style: part.isOdd
-                                                  ? emphasis
-                                                  : null,
-                                            ),
-                                        ],
-                                      ),
-                                      style: body,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(0, 12, 8, 12),
+                      child: Text.rich(
+                        TextSpan(
+                          text: '${index + 1}. ',
+                          children: [
+                            for (final (part, text)
+                                in clause.split('**').indexed)
+                              TextSpan(
+                                text: text,
+                                style: part.isOdd ? emphasis : null,
+                              ),
+                          ],
                         ),
+                        style: body,
                       ),
                     ),
                   const SizedBox(height: 8),
@@ -186,14 +122,8 @@ class _TermsPageState extends State<TermsPage> {
                           Size.fromHeight(46),
                         ),
                       ),
-                      onPressed: !_reading && _allChecked && !_busy
-                          ? _accept
-                          : null,
-                      child: Text(
-                        _reading
-                            ? tr('同意并继续（{0} 秒）', [_remaining])
-                            : tr('同意并继续'),
-                      ),
+                      onPressed: !_busy ? _accept : null,
+                      child: Text(tr('同意并继续')),
                     ),
                   ),
                 ],
