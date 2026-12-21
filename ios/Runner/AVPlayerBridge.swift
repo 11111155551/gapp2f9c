@@ -33,7 +33,8 @@ import QuartzCore
 /// 把 AVPlayerItemVideoOutput 取出的 CVPixelBuffer 交给 Flutter 渲染。
 /// 协议要求返回 `Unmanaged<CVPixelBuffer>?`，并用 passRetained 交付所有权。
 final class AvTexture: NSObject, FlutterTexture {
-    private var currentBuffer: CVPixelBuffer?
+    private let lock = NSLock()
+    private var latest: CVPixelBuffer?
 
     /// Flutter 侧取帧次数（copyPixelBuffer 被调用），与 framesPumped 对照判断
     /// 纹理是否真正绑定到 Flutter 渲染。
@@ -41,19 +42,55 @@ final class AvTexture: NSObject, FlutterTexture {
     var lastBufferW: Int = 0
     var lastBufferH: Int = 0
     var lastBufferFormat: String = ""
+    /// 中心区域平均亮度(0-255)与亮像素占比，用于判断 buffer 内容是否真的有画面。
+    var avgLuma: Int = 0
+    var brightRatio: Double = 0
 
     func setBuffer(_ buffer: CVPixelBuffer) {
-        currentBuffer = buffer
-    }
-
-    func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
-        guard let buffer = currentBuffer else { return nil }
-        currentBuffer = nil
-        copiedCount += 1
+        let (luma, bright) = AvTexture.sampleLuma(buffer)
+        lock.lock()
+        defer { lock.unlock() }
+        latest = buffer
         lastBufferW = CVPixelBufferGetWidth(buffer)
         lastBufferH = CVPixelBufferGetHeight(buffer)
         lastBufferFormat = AvTexture.fourCC(CVPixelBufferGetPixelFormatType(buffer))
+        avgLuma = luma
+        brightRatio = bright
+    }
+
+    func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let buffer = latest else { return nil }
+        copiedCount += 1
         return Unmanaged.passRetained(buffer)
+    }
+
+    private static func sampleLuma(_ buffer: CVPixelBuffer) -> (Int, Double) {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        let w = CVPixelBufferGetWidth(buffer)
+        let h = CVPixelBufferGetHeight(buffer)
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return (0, 0) }
+        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        let cw = min(48, w), ch = min(48, h)
+        let x0 = (w - cw) / 2, y0 = (h - ch) / 2
+        var sum = 0, bright = 0, n = 0
+        for y in 0..<ch {
+            let row = base.advanced(by: (y0 + y) * stride)
+            for x in 0..<cw {
+                let p = row.advanced(by: x0 * 4 + x * 4)
+                let b = p.load(as: UInt8.self)
+                let g = p.advanced(by: 1).load(as: UInt8.self)
+                let r = p.advanced(by: 2).load(as: UInt8.self)
+                let l = (Int(r) + Int(g) + Int(b)) / 3
+                sum += l
+                if l > 32 { bright += 1 }
+                n += 1
+            }
+        }
+        guard n > 0 else { return (0, 0) }
+        return (sum / n, Double(bright) / Double(n))
     }
 
     private static func fourCC(_ v: OSType) -> String {
@@ -197,6 +234,8 @@ final class AvInstance {
             "lastBufferW": texture.lastBufferW,
             "lastBufferH": texture.lastBufferH,
             "bufferFormat": texture.lastBufferFormat,
+            "avgLuma": texture.avgLuma,
+            "brightRatio": texture.brightRatio,
         ]
     }
 
