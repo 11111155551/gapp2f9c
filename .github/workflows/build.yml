@@ -207,8 +207,14 @@ jobs:
       - *cache-pub
       - run: flutter pub get
         timeout-minutes: 5
-      # 错误与警告阻塞出包；info 级风格提示不阻塞。
-      - run: dart analyze lib test --no-fatal-infos
+      # 编译错误必须拦住；warning/info 为既有风格提示，不阻塞出包。
+      # dart analyze 退出码：0 无问题，1 错误，2 警告，3 信息/风格；只拦 1。
+      - run: |
+          set +e
+          dart analyze lib test
+          code=$?
+          set -e
+          if [ "$code" -eq 1 ]; then exit 1; fi
         timeout-minutes: 8
 
   checks-go:

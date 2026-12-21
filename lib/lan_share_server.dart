@@ -56,7 +56,9 @@ class LanShareServer {
     }
     _server = server;
     _addresses = await _refreshAddresses();
-    unawaited(_server!.listen(_handle, onError: (_) => stop()));
+    _server!.listen(_handle, onError: (_) {
+      unawaited(stop());
+    });
     return _status();
   }
 
