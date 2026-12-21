@@ -367,10 +367,6 @@ Map<AndroidPlayerEngine, String> get _androidEngines => {
   AndroidPlayerEngine.exoplayer: tr('ExoPlayer（默认）'),
   AndroidPlayerEngine.mpv: tr('mpv（兼容）'),
 };
-Map<PlayerEngine, String> get _iosEngines => {
-  PlayerEngine.mpv: tr('mpv（默认）'),
-  PlayerEngine.avplayer: tr('系统播放器（兼容）'),
-};
 Map<TelevisionDecoder, String> get _exoDecoders => {
   TelevisionDecoder.optimized: tr('默认（硬解优先）'),
   TelevisionDecoder.software: tr('软解（兼容）'),
@@ -575,17 +571,6 @@ class SettingsSection extends StatelessWidget {
               value: preferences.androidEngine,
               onChanged: (engine) =>
                   savePreferences(preferences.copyWith(androidEngine: engine)),
-            ),
-          if (Platform.isIOS)
-            ValueTile<PlayerEngine>(
-              title: tr('播放内核'),
-              subtitle: tr(
-                'mpv 为默认；系统 AVPlayer 为备选兼容内核，部分加密流与连播能力可能降级，下次打开视频时生效',
-              ),
-              options: _iosEngines,
-              value: preferences.playerEngine,
-              onChanged: (engine) =>
-                  savePreferences(preferences.copyWith(playerEngine: engine)),
             ),
           ValueTile<TelevisionDecoder>(
             title: tr('解码方式'),

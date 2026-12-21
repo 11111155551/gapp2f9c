@@ -8,7 +8,6 @@ import 'package:path/path.dart' as path;
 import '../../android_exo_player.dart';
 import '../../core_bridge.dart';
 import '../../current_playback.dart';
-import '../../ios_av_player.dart';
 import '../../ios_mpv_queue_player.dart';
 import '../../local_store.dart';
 import '../../models.dart';
@@ -62,20 +61,6 @@ Player _exoPlayer({required bool software, required bool lowMemory}) {
   );
 }
 
-Player _avPlayer() {
-  ensureMediaKitInitialized();
-  final configuration = PlayerConfiguration(
-    bufferSize: 64 * 1024 * 1024,
-    logLevel: Platform.isIOS && !kReleaseMode
-        ? MPVLogLevel.v
-        : MPVLogLevel.error,
-  );
-  return Player(
-    configuration: configuration,
-    platformPlayer: IOSAvPlayer(configuration: configuration),
-  );
-}
-
 class PlaybackHandle {
   PlaybackHandle({
     required AppRepository repository,
@@ -93,8 +78,6 @@ class PlaybackHandle {
     final useExoPlayer =
         Platform.isAndroid &&
         preferences.androidEngine == AndroidPlayerEngine.exoplayer;
-    final useAvPlayer =
-        Platform.isIOS && preferences.playerEngine == PlayerEngine.avplayer;
     final Player main;
     final Player? standby;
     if (useExoPlayer) {
@@ -102,10 +85,6 @@ class PlaybackHandle {
         software: decoder == TelevisionDecoder.software,
         lowMemory: television,
       );
-      standby = null;
-    } else if (useAvPlayer) {
-      // 系统 AVPlayer 备选内核：暂不预开备用内核，失败由 nativeFallback 回退 mpv。
-      main = _avPlayer();
       standby = null;
     } else {
       main = _mpv(decoder);
@@ -117,7 +96,7 @@ class PlaybackHandle {
       detail: detail,
       player: main,
       standby: standby,
-      nativeFallback: (useExoPlayer || useAvPlayer) ? () => _mpv(decoder) : null,
+      nativeFallback: useExoPlayer ? () => _mpv(decoder) : null,
       index: index,
       position: position,
       autoplay: autoplay,

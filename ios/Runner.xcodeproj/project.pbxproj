@@ -14,7 +14,6 @@
 		7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */; };
 		4B34B8E2C11B7D3797A2231D /* CandyPythonHost.m in Sources */ = {isa = PBXBuildFile; fileRef = B6A55CCB3ACEFF618DDC283D /* CandyPythonHost.m */; };
 		7BD601D7883BD7C4C6514F7E /* PythonSpiderBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39D52D5D3EFCAAB21EA562B6 /* PythonSpiderBridge.swift */; };
-		AB43A1D4B12B4F6EB9116137 /* AVPlayerBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62DE16963FF947D1B914AD4C /* AVPlayerBridge.swift */; };
 		97C146FC1CF9000F007C117D /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FA1CF9000F007C117D /* Main.storyboard */; };
 		97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FD1CF9000F007C117D /* Assets.xcassets */; };
 		97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */; };
@@ -55,7 +54,6 @@
 		313A881C751695EC6B6E1754 /* CandyPythonHost.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CandyPythonHost.h; sourceTree = "<group>"; };
 		B6A55CCB3ACEFF618DDC283D /* CandyPythonHost.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = CandyPythonHost.m; sourceTree = "<group>"; };
 		39D52D5D3EFCAAB21EA562B6 /* PythonSpiderBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PythonSpiderBridge.swift; sourceTree = "<group>"; };
-		62DE16963FF947D1B914AD4C /* AVPlayerBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AVPlayerBridge.swift; sourceTree = "<group>"; };
 		7AFA3C8E1D35360C0083082E /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Release.xcconfig; path = Flutter/Release.xcconfig; sourceTree = "<group>"; };
 		9740EEB21CF90195004384FC /* Debug.xcconfig */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.xcconfig; name = Debug.xcconfig; path = Flutter/Debug.xcconfig; sourceTree = "<group>"; };
 		9740EEB31CF90195004384FC /* Generated.xcconfig */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.xcconfig; name = Generated.xcconfig; path = Flutter/Generated.xcconfig; sourceTree = "<group>"; };
@@ -130,7 +128,6 @@
 				313A881C751695EC6B6E1754 /* CandyPythonHost.h */,
 				B6A55CCB3ACEFF618DDC283D /* CandyPythonHost.m */,
 				39D52D5D3EFCAAB21EA562B6 /* PythonSpiderBridge.swift */,
-				62DE16963FF947D1B914AD4C /* AVPlayerBridge.swift */,
 			);
 			path = Runner;
 			sourceTree = "<group>";
@@ -304,7 +301,6 @@
 				7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */,
 				4B34B8E2C11B7D3797A2231D /* CandyPythonHost.m in Sources */,
 				7BD601D7883BD7C4C6514F7E /* PythonSpiderBridge.swift in Sources */,
-				AB43A1D4B12B4F6EB9116137 /* AVPlayerBridge.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
