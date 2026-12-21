@@ -1593,6 +1593,7 @@ class AndroidSpiderService {
     String method,
     List<Object?> args,
   ) async {
+    final sw = Stopwatch()..start();
     Map<String, dynamic> result;
     try {
       result = await _callOnce(site, method, args);
@@ -1605,11 +1606,16 @@ class AndroidSpiderService {
         await _save();
       }
     } on AndroidSpiderFailure catch (failure) {
-      if (!_isMissingFileFailure(failure)) rethrow;
+      if (!_isMissingFileFailure(failure)) {
+        _spiderDiag(
+            site.id, method, '失败 ${sw.elapsedMilliseconds}ms ${_truncDiag(failure.message, 120)}');
+        rethrow;
+      }
       final healed = await _healSiteFile(site, force: true);
       result = await _callOnce(healed, method, args);
     }
-    _spiderDiag(site.id, method, '成功 ${_resultBrief(result)}');
+    sw.stop();
+    _spiderDiag(site.id, method, '成功 ${_resultBrief(result)} ${sw.elapsedMilliseconds}ms');
     return result;
   }
 

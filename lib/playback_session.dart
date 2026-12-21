@@ -414,6 +414,8 @@ class PlaybackSession extends ChangeNotifier {
   Timer? _resumeTimer;
   Timer? _seekWatchdog;
   Timer? _diagTimer;
+  Timer? _readyPlayTimer;
+  StreamSubscription<Tracks>? _readyPlaySub;
   DateTime? _diagLoggedAt;
   bool _diagBuffering = false;
   bool _diagPlaying = false;
@@ -2064,6 +2066,7 @@ class PlaybackSession extends ChangeNotifier {
     }
     _dropStandby();
     _dropQueuedNext();
+    _clearReadyPlay();
     final warmed = recovery == null
         ? _preloader.take(
             detail.drama,
@@ -2158,12 +2161,17 @@ class PlaybackSession extends ChangeNotifier {
           _notify();
         }
         final startPlaying = _foreground && _playIntent;
+        final waitForVideo = startPlaying &&
+            Platform.isIOS &&
+            !_listenOnly &&
+            !_videoHidden &&
+            player.platform is NativePlayer;
         unawaited(
           _recordVideoDiagnostic(
             'open 集=${index + 1}/${detail.episodes.length} '
             '线路=${plan.routeIndex + 1}/${plan.routeCount} '
             '本地=${plan.local} 解密=${plan.decryptedUrl.isNotEmpty} '
-            '起播=${startPlaying} '
+            '起播=${startPlaying} 等画面=${waitForVideo} '
             '位置=${(position * 1000).round()}ms '
             '地址=${_diagnosticPlaybackTarget(plan.url)} '
             '引擎=${_engineFellBack ? "队列" : "mpv"}',
@@ -2183,9 +2191,10 @@ class PlaybackSession extends ChangeNotifier {
               plan: plan,
             ),
           ),
-          play: startPlaying,
+          play: startPlaying && !waitForVideo,
         );
         if (!_current(ticket)) return;
+        if (waitForVideo) _armReadyPlay(player, ticket);
         _openedIndex = index;
         _health.reset();
         await _applySubtitles(player, plan);
@@ -2193,7 +2202,9 @@ class PlaybackSession extends ChangeNotifier {
         if (!_current(ticket)) return;
         _loading = false;
         final keepPlaying = _foreground && _playIntent;
-        if (Platform.isIOS && startPlaying != keepPlaying) {
+        if (!waitForVideo &&
+            Platform.isIOS &&
+            startPlaying != keepPlaying) {
           await (keepPlaying ? player.play() : player.pause());
           if (!_current(ticket)) return;
         }
@@ -2203,6 +2214,7 @@ class PlaybackSession extends ChangeNotifier {
       });
     } catch (error) {
       if (_current(ticket)) {
+        _clearReadyPlay();
         if (prepared != null && identical(_plan, prepared)) {
           _acceptErrors = true;
           if (_canFallbackEngine) {
@@ -2826,6 +2838,39 @@ class PlaybackSession extends ChangeNotifier {
         '首速=${_fmtSpeed(speed)}',
       );
     }());
+  }
+
+  /// 先开后播：open 时保持暂停，等视频轨就绪再统一放，避免音频先出声、画面晚出。
+  /// 仅 iOS mpv 主引擎、前台、有意向、非听剧/隐藏时启用；其余沿用原起播。
+  void _armReadyPlay(Player target, int ticket) {
+    void clear() {
+      _readyPlayTimer?.cancel();
+      _readyPlayTimer = null;
+      unawaited(_readyPlaySub?.cancel());
+      _readyPlaySub = null;
+    }
+
+    Future<void> beginPlay() async {
+      if (!_current(ticket)) return clear();
+      clear();
+      unawaited(target.play());
+    }
+
+    _readyPlaySub = target.stream.tracks.listen((tracks) {
+      if (!_current(ticket)) return;
+      if (_hasVideoTrack(tracks)) {
+        unawaited(beginPlay());
+      }
+    });
+    // 兜底：就绪信号迟迟不到，也强制起播，避免长时间无声。
+    _readyPlayTimer = Timer(const Duration(seconds: 4), () => beginPlay());
+  }
+
+  void _clearReadyPlay() {
+    _readyPlayTimer?.cancel();
+    _readyPlayTimer = null;
+    unawaited(_readyPlaySub?.cancel());
+    _readyPlaySub = null;
   }
 
   Future<void> _selectAudio(Player target, bool enabled) async {
@@ -3693,6 +3738,7 @@ class PlaybackSession extends ChangeNotifier {
     _sleepTimer?.cancel();
     _standbyIdleTimer?.cancel();
     _resumeTimer?.cancel();
+    _clearReadyPlay();
     if (_volumeTimer != null) _saveVolume();
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
