@@ -181,10 +181,15 @@ final class AvInstance {
             "positionMs": player.currentTime().seconds * 1000.0,
             "videoTracks": videoTracks,
             "audioTracks": audioTracks,
-            "videoWidth": Int(videoSize.width),
-            "videoHeight": Int(videoSize.height),
+            "width": Int(videoSize.width),
+            "height": Int(videoSize.height),
             "itemStatus": item?.status.rawValue ?? -1,
             "itemError": item?.error?.localizedDescription ?? "",
+            "viewInWindow": view.window != nil,
+            "viewW": Int(view.bounds.width),
+            "viewH": Int(view.bounds.height),
+            "layerW": Int(view.playerLayer.frame.width),
+            "layerH": Int(view.playerLayer.frame.height),
         ]
     }
 
@@ -258,6 +263,9 @@ final class AvInstance {
     }
 
     private func checkVideoSize(item: AVPlayerItem) {
+        let hasVideo = item.tracks.contains { $0.assetTrack?.mediaType == .video }
+        let hasAudio = item.tracks.contains { $0.assetTrack?.mediaType == .audio }
+        emitTracks(hasVideo: hasVideo, hasAudio: hasAudio)
         for track in item.tracks {
             guard track.assetTrack?.mediaType == .video else { continue }
             let size = track.assetTrack?.naturalSize ?? .zero
@@ -324,10 +332,13 @@ final class AvInstance {
             "height": height,
             "rotation": rotation,
         ])
+    }
+
+    private func emitTracks(hasVideo: Bool, hasAudio: Bool) {
         emit(progress: [
             "type": "tracks",
-            "hasVideo": true,
-            "hasAudio": player.currentItem?.asset.tracks.contains { $0.mediaType == .audio } ?? true,
+            "hasVideo": hasVideo,
+            "hasAudio": hasAudio,
         ])
     }
 

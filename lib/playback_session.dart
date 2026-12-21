@@ -327,7 +327,9 @@ class PlaybackSession extends ChangeNotifier {
           'rendered=${info['renderedFrames']} '
           'dropped=${info['droppedFrames']} '
           'vTracks=${info['videoTracks']} aTracks=${info['audioTracks']} '
-          'itemStatus=${info['itemStatus']} itemError=${info['itemError']}',
+          'itemStatus=${info['itemStatus']} itemError=${info['itemError']} '
+          'view=${info['viewInWindow']} ${info['viewW']}x${info['viewH']} '
+          'layer=${info['layerW']}x${info['layerH']}',
         );
       }
       return;
