@@ -1917,6 +1917,11 @@ class PlaybackSession extends ChangeNotifier {
     // 点播弱网首帧偏慢：超时从 20s 放宽到 30s，避免第一分片还没到就被误判失败；
     // 直播维持 8s 保低延迟。
     await platform.setProperty('network-timeout', liveStream ? '8' : '30');
+    // 回环喂流（127.0.0.1）不暴露可 seek 元信息，mpv 拖进度会报
+    // "Cannot seek in this stream"；强制按可 seek 处理，避免拖动直接报错。
+    try {
+      await platform.setProperty('force-seekable', 'yes');
+    } catch (_) {}
     // 有些源站的 m3u8 分片必须带 Referer 才给下一片，
     // 少这一个头就是“能播一两秒、拖一下就又有一两秒”那种怪现象。
     if (!plan.local) {

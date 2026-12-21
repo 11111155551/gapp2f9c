@@ -135,19 +135,26 @@ func (stream *nativeStreamServer) nativeRequest(request *http.Request) (*http.Re
 	client := *stream.downloader.client
 	client.Timeout = 0
 	info, _ := request.Context().Value(nativeStreamDiagnosticKey{}).(nativeStreamDiagnostic)
+	t0 := time.Now()
 	response, err := stream.downloader.doMediaRequestWithClient(request, &client)
 	if err != nil {
 		stream.nativeLogError(info, "upstream_error", request.URL.String(), err, "")
 		return response, err
 	}
+	elapsed := time.Since(t0)
 	address := request.URL.String()
 	if response.Request != nil && response.Request.URL != nil {
 		address = response.Request.URL.String()
 	}
+	stream.nativeLog(info, "dial_ok", address,
+		fmt.Sprintf("elapsed=%dms status=%d", elapsed.Milliseconds(), response.StatusCode),
+		response.StatusCode, response.Header.Get("Content-Type"))
 	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusPartialContent {
 		stream.nativeLog(info, "upstream_status", address, "", response.StatusCode, response.Header.Get("Content-Type"))
 	}
-	response.Body = &nativeDiagnosticBody{ReadCloser: response.Body, stream: stream, info: info, address: address}
+	response.Body = &nativeDiagnosticBody{
+		ReadCloser: response.Body, stream: stream, info: info, address: address, startedAt: time.Now(),
+	}
 	return response, nil
 }
 
@@ -481,6 +488,8 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 		http.NotFound(writer, request)
 		return
 	}
+	stream.nativeLog(info, "serve_enter", asset.address,
+		fmt.Sprintf("method=%s kind=%s localData=%d", request.Method, asset.kind, len(asset.data)), 0, asset.contentType)
 	ctx, cancel := context.WithCancel(providerMediaContext(withProxySource(request.Context(), session.source), session.credentials))
 	defer cancel()
 	ctx = context.WithValue(ctx, nativeStreamDiagnosticKey{}, info)

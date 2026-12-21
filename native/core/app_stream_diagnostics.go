@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"time"
 )
 
 type nativeStreamDiagnosticKey struct{}
@@ -98,13 +99,24 @@ func nativePlaylistKind(body string) string {
 
 type nativeDiagnosticBody struct {
 	io.ReadCloser
-	stream  *nativeStreamServer
-	info    nativeStreamDiagnostic
-	address string
+	stream      *nativeStreamServer
+	info        nativeStreamDiagnostic
+	address     string
+	startedAt   time.Time
+	firstLogged bool
+	total       int64
 }
 
 func (body *nativeDiagnosticBody) Read(buffer []byte) (int, error) {
 	n, err := body.ReadCloser.Read(buffer)
+	if n > 0 {
+		body.total += int64(n)
+		if !body.firstLogged {
+			body.firstLogged = true
+			body.stream.nativeLog(body.info, "first_byte", body.address,
+				fmt.Sprintf("elapsed=%dms bytes=%d", time.Since(body.startedAt).Milliseconds(), n), 0, "")
+		}
+	}
 	if err != nil && err != io.EOF {
 		body.stream.nativeLogError(body.info, "upstream_read_error", body.address, err, "")
 	}
