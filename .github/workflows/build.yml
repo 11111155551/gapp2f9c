@@ -19,7 +19,6 @@ on:
         options:
           - all
           - android-mobile
-          - android-tv
 
 permissions:
   contents: read
@@ -95,7 +94,7 @@ jobs:
             platforms="${INPUT_PLATFORMS:-all}"
           fi
           case "$platforms" in
-            all|android-mobile|android-tv) ;;
+            all|android-mobile) ;;
             *) echo "不支持的 platforms：$platforms" >&2; exit 1 ;;
           esac
           echo "platforms=$platforms" >> "$GITHUB_OUTPUT"
@@ -297,11 +296,11 @@ jobs:
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/release.jks"
           echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
       - run: |
-          case "${{ needs.prepare.outputs.platforms }}" in
-            android-mobile) python scripts/build_android.py --device mobile ;;
-            android-tv) python scripts/build_android.py --device tv ;;
-            *) python scripts/build_android.py ;;
-          esac
+          if [ "${{ needs.prepare.outputs.platforms }}" = "android-mobile" ]; then
+            python scripts/build_android.py --device mobile
+          else
+            python scripts/build_android.py
+          fi
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
@@ -546,7 +545,6 @@ jobs:
       && needs.analyze.result == 'success'
       && needs.android.result == 'success'
       && (needs.prepare.outputs.platforms == 'android-mobile'
-        || needs.prepare.outputs.platforms == 'android-tv'
         || (needs.windows.result == 'success'
           && needs.ios.result == 'success'
           && needs.macos.result == 'success'
@@ -579,18 +577,6 @@ jobs:
               echo "::error::仅安卓手机版不应包含电视包。"
               missing=1
             fi
-          elif [ "$PLATFORMS" = "android-tv" ]; then
-            patterns=('*-tv-arm64-v8a.apk' '*-tv-armeabi-v7a.apk')
-            if compgen -G 'release/*-x86_64.apk' >/dev/null; then
-              echo "::error::电视版不应包含 x86_64 模拟器包。"
-              missing=1
-            fi
-            for apk in release/*.apk; do
-              case "$(basename "$apk")" in
-                *-tv-*) ;;
-                *) echo "::error::电视版不应包含手机包：$(basename "$apk")"; missing=1 ;;
-              esac
-            done
           else
             patterns=('*-arm64-v8a.apk' '*-windows-x64-setup.exe' '*-ios-unsigned.ipa' '*-macos-universal.dmg' '*-linux-x86_64.AppImage')
           fi
@@ -620,20 +606,6 @@ jobs:
           - *-arm64-v8a.apk：适用于较新的安卓设备
           - *-armeabi-v7a.apk：适用于较老的安卓设备
           - *-x86_64.apk：适用于模拟器
-
-          国内下载加速：在任意安装包直链前加上镜像前缀即可下载，例如 https://gh-proxy.org/、https://gh-proxy.com/、https://edgeone.gh-proxy.org/、https://ghfast.top/ 。
-
-          Android 签名证书 SHA-256：${SIGNING_CERT_SHA256}
-          EOF
-          elif [ "$PLATFORMS" = "android-tv" ]; then
-          cat > notes.md <<EOF
-          版本 ${VERSION}。本次发布安卓电视 / 投影仪版（TV 界面，遥控器操作）。安装包内置红果站源，其余站源在 模块 › 影视配置 载入。
-
-          Android 电视 / 投影仪 / 平板：
-          - *-tv-arm64-v8a.apk：适用于较新的 64 位设备
-          - *-tv-armeabi-v7a.apk：适用于较老的 32 位设备
-
-          说明：此版本仅支持 JS / Python / 纯接口站源，Java jar（csp_）大全配置不支持。
 
           国内下载加速：在任意安装包直链前加上镜像前缀即可下载，例如 https://gh-proxy.org/、https://gh-proxy.com/、https://edgeone.gh-proxy.org/、https://ghfast.top/ 。
 
