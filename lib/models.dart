@@ -573,6 +573,7 @@ class PlaybackPlan {
     this.routeIndex = 0,
     this.routeCount = 1,
     this.local = false,
+    this.live = false,
     this.subtitles = const [],
   });
   final String url;
@@ -589,6 +590,7 @@ class PlaybackPlan {
   final int routeIndex;
   final int routeCount;
   final bool local;
+  final bool live;
   final List<ExternalSubtitle> subtitles;
   bool get hasDanmaku => session.isNotEmpty && danmakuId.isNotEmpty;
   bool get hasAlternative => session.isNotEmpty && routeIndex + 1 < routeCount;
@@ -597,6 +599,7 @@ class PlaybackPlan {
     url: json['url'] as String? ?? '',
     decryptedUrl: json['decryptedUrl'] as String? ?? '',
     local: json['local'] == true,
+    live: json['live'] == true,
     headers: (json['headers'] as Map? ?? {}).map(
       (key, value) => MapEntry(key.toString(), value.toString()),
     ),

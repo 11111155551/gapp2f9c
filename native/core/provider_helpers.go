@@ -300,6 +300,13 @@ func IsProviderHTTPMediaURL(raw string) bool {
 	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Hostname() != "" && parsed.User == nil
 }
 
+// isLiveMediaURL 按后端原始流地址判断是否直播。回环代理地址（127.0.0.1）
+// 不含这些关键词，必须用 media.URL 判，不能用喂流通道地址。
+func isLiveMediaURL(raw string) bool {
+	u := strings.ToLower(strings.TrimSpace(raw))
+	return strings.Contains(u, ".flv") || strings.Contains(u, "wssecret") || strings.Contains(u, "/live/")
+}
+
 func ProviderReleaseDate(value string) string {
 	value = strings.TrimSpace(value)
 	if stamp, err := time.Parse(time.RFC3339Nano, value); err == nil {

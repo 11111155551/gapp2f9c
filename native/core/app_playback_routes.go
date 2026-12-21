@@ -112,6 +112,7 @@ func (engine *nativeEngine) nativeOpenPlayback(ctx context.Context, choice nativ
 		URL:       media.URL, Headers: planHeaders,
 		Key: hex.EncodeToString(media.CENCKey), Quality: media.Quality, Qualities: choice.qualities,
 		RouteIndex: choice.index, RouteCount: len(choice.media), Session: hex.EncodeToString(tokenBytes),
+		Live:       isLiveMediaURL(media.URL),
 	}
 	if media.Credentials != nil && !media.Credentials.Expires.IsZero() {
 		if !time.Now().Before(media.Credentials.Expires) {

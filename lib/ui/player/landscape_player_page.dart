@@ -1147,6 +1147,17 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
         active: active,
         listenBuffer: false,
         builder: (context) {
+          if (_session.live) {
+            return Text(
+              tr('直播中'),
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: fontSize,
+                color: Colors.white.withValues(alpha: .86),
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            );
+          }
           final state = _session.player.state;
           final position = _seekValue != null
               ? Duration(milliseconds: _seekValue!.round())
@@ -1216,6 +1227,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
 
   Widget _progressBar(BuildContext context, {required double thumb}) {
     final session = _session;
+    if (session.live) return const SizedBox.shrink();
     final state = session.player.state;
     final duration = state.duration;
     final seekable = session.ready && duration > Duration.zero;
@@ -1286,6 +1298,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     listenBuffer: false,
     minInterval: const Duration(seconds: 1),
     builder: (context) {
+      if (_session.live) return const SizedBox.shrink();
       final state = _session.player.state;
       final duration = state.duration.inMilliseconds;
       return LinearProgressIndicator(

@@ -324,6 +324,7 @@ const englishTexts = <String, String>{
   '播放 / 暂停': 'Play / Pause',
   '下一集': 'Next episode',
   '上一集': 'Previous episode',
+  '直播中': 'Live',
   '快进': 'Forward',
   '快退': 'Rewind',
   '增加音量': 'Volume up',

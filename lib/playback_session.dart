@@ -605,6 +605,7 @@ class PlaybackSession extends ChangeNotifier {
   bool get sleepAtEpisodeEnd => _sleepAtEpisodeEnd;
   int get quality => _quality;
   bool get local => _plan?.local == true;
+  bool get live => _plan?.live == true;
 
   /// 可选清晰度：当前档不在本集档位表里时也补进去，
   /// 否则菜单里没有任何一项是选中态、看不出当前画质。
@@ -1887,8 +1888,11 @@ class PlaybackSession extends ChangeNotifier {
     // 预读窗口 30 秒会把带宽吃到零余量，任何抖动都表现为一顿一顿；
     // 断流后 reconnect 还要重新缓存一遍不存在的 30 秒。这里单独走低延迟配法。
     final liveUrl = plan.decryptedOrRawUrl.toLowerCase();
+    // 回环代理地址(127.0.0.1)不含 .flv//live/ 关键词，直播标志由 Go 按后端原始
+    // 流地址判好随 plan.live 带回；URL 关键词仅作非 Go 链路的兜底。
     final liveStream = !plan.local &&
-        (liveUrl.contains('.flv') ||
+        (plan.live ||
+            liveUrl.contains('.flv') ||
             liveUrl.contains('wssecret') ||
             liveUrl.contains('/live/'));
     await platform.setProperty(

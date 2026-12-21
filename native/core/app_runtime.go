@@ -164,6 +164,7 @@ type nativePlan struct {
 	DanmakuID       string            `json:"danmakuId,omitempty"`
 	DanmakuLocal    bool              `json:"danmakuLocal,omitempty"`
 	Local           bool              `json:"local"`
+	Live            bool              `json:"live,omitempty"`
 	URL             string            `json:"url"`
 	DecryptedURL    string            `json:"decryptedUrl,omitempty"`
 	Headers         map[string]string `json:"headers"`

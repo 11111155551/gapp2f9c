@@ -986,6 +986,16 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
                 active: _chromeShown,
                 listenBuffer: false,
                 builder: (context) {
+                  if (session.live) {
+                    return Text(
+                      tr('直播中'),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Colors.white.withValues(alpha: .86),
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    );
+                  }
                   final state = session.player.state;
                   final position = _seekValue != null
                       ? Duration(milliseconds: _seekValue!.round())
@@ -1321,6 +1331,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
 
   Widget _progressBar(BuildContext context) {
     final session = _session;
+    if (session.live) return const SizedBox.shrink();
     final state = session.player.state;
     final duration = state.duration;
     final seekable = session.ready && duration > Duration.zero;
