@@ -32,6 +32,17 @@ const danmakuColors = [
 
 enum AndroidPlayerEngine { exoplayer, mpv }
 
+/// iOS 播放内核选择：mpv 为现有默认；avplayer 为苹果系统 AVPlayer 备选内核。
+/// 仅 iOS 生效，安卓维持 AndroidPlayerEngine / ExoPlayer 现有逻辑。
+enum PlayerEngine {
+  mpv('mpv'),
+  avplayer('avplayer');
+
+  const PlayerEngine(this._name);
+  final String _name;
+  String get name => _name;
+}
+
 /// 播放失败时怎么办（设置 › 播放偏好 › 播放失败时）：
 /// auto 先换本剧其他线路、仍失败再换其他站点的同名剧同集续播；
 /// line 只换线；source 只换站；off 不自动换，停下来报错。
@@ -170,6 +181,7 @@ class PlaybackPreferences {
     this.danmakuWords = const [],
     this.preload = true,
     this.androidEngine = AndroidPlayerEngine.exoplayer,
+    this.playerEngine = PlayerEngine.mpv,
     this.televisionDecoder = TelevisionDecoder.optimized,
     this.bufferMode = BufferMode.large,
     this.preopen,
@@ -221,6 +233,7 @@ class PlaybackPreferences {
   final List<String> danmakuWords;
   final bool preload;
   final AndroidPlayerEngine androidEngine;
+  final PlayerEngine playerEngine;
   final TelevisionDecoder televisionDecoder;
   final BufferMode bufferMode;
   final bool? preopen;
@@ -273,6 +286,7 @@ class PlaybackPreferences {
     List<String>? danmakuWords,
     bool? preload,
     AndroidPlayerEngine? androidEngine,
+    PlayerEngine? playerEngine,
     TelevisionDecoder? televisionDecoder,
     BufferMode? bufferMode,
     bool? preopen,
@@ -316,6 +330,7 @@ class PlaybackPreferences {
     danmakuWords: danmakuWords ?? this.danmakuWords,
     preload: preload ?? this.preload,
     androidEngine: androidEngine ?? this.androidEngine,
+    playerEngine: playerEngine ?? this.playerEngine,
     televisionDecoder: televisionDecoder ?? this.televisionDecoder,
     bufferMode: bufferMode ?? this.bufferMode,
     preopen: preopen ?? this.preopen,
@@ -363,6 +378,7 @@ class PlaybackPreferences {
     'preload': preload,
     if (androidEngine != AndroidPlayerEngine.exoplayer)
       'androidEngine': androidEngine.name,
+    if (playerEngine != PlayerEngine.mpv) 'playerEngine': playerEngine.name,
     'televisionDecoder': televisionDecoder.name,
     'bufferMode': bufferMode.name,
     if (preopen != null) 'preopen': preopen,
@@ -456,6 +472,9 @@ class PlaybackPreferences {
       androidEngine:
           AndroidPlayerEngine.values.asNameMap()[value['androidEngine']] ??
           AndroidPlayerEngine.exoplayer,
+      playerEngine:
+          PlayerEngine.values.asNameMap()[value['playerEngine']] ??
+          PlayerEngine.mpv,
       bufferMode:
           BufferMode.values.asNameMap()[value['bufferMode']] ?? BufferMode.large,
       televisionDecoder:
