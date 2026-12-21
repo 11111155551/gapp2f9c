@@ -29,12 +29,13 @@ final class PythonSpiderBridge {
         switch call.method {
         case "validate":
             let scriptPath = Self.text(arguments["scriptPath"])
-            do {
-                // ObjC `validateScript:error:` 返回 BOOL + NSError**，Swift 自动桥接为 throws。
-                try CandyPythonHost.shared().validateScript(scriptPath)
-                result(true)
-            } catch {
-                result(Self.flutterError(error as NSError))
+            // 异步在常驻后台线程执行，handler 不阻塞主线程；completion 已回主线程回调。
+            CandyPythonHost.shared().validateScriptAsync(scriptPath) { ok, error in
+                if let error = error {
+                    result(Self.flutterError(error))
+                } else {
+                    result(ok)
+                }
             }
 
         case "call":
@@ -47,26 +48,24 @@ final class PythonSpiderBridge {
             let argsList = arguments["args"] as? [Any] ?? []
             let argsJson = Self.jsonString(argsList)
 
-            do {
-                // ObjC `callScript:...error:` 返回对象 + NSError**，Swift 自动桥接为 throws。
-                //
-                // 注意：Python 调用在主线程执行（暂未移到后台线程）。实测在 GCD 后台
-                // 队列跑内嵌 CPython 会阻塞挂起（首页/详情/取流全部 75s 超时，旧主线程
-                // 模型可正常返回分集列表）；嵌入式 CPython 的 GIL/线程状态在后台线程
-                // 未验证通过，后续需用常驻单线程方案再评估后台化。
-                let raw = try CandyPythonHost.shared().callScript(
-                    scriptPath,
-                    ext: ext,
-                    method: method,
-                    argsJson: argsJson,
-                    siteKey: resolvedSiteKey)
-                result(raw)
-            } catch {
-                result(Self.flutterError(error as NSError))
+            // 异步在常驻后台线程执行 CPython，主线程不再被爬虫占用；
+            // 后台线程跑完回主线程再 result，避免翻分类/进首页时 UI 卡顿。
+            CandyPythonHost.shared().callScriptAsync(
+                scriptPath,
+                ext: ext,
+                method: method,
+                argsJson: argsJson,
+                siteKey: resolvedSiteKey
+            ) { raw, error in
+                if let error = error {
+                    result(Self.flutterError(error))
+                } else {
+                    result(raw)
+                }
             }
 
         case "dispose":
-            CandyPythonHost.shared().dispose()
+            CandyPythonHost.shared().disposeAsync()
             result(nil)
 
         default:

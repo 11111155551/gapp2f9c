@@ -47,6 +47,21 @@ extern NSErrorDomain const CandyPythonErrorDomain;
                            siteKey:(NSString *)siteKey
                              error:(NSError **)error;
 
+/// 异步在常驻后台线程执行 validate，completion 回主线程回调，避免阻塞主线程。
+- (void)validateScriptAsync:(NSString *)scriptPath
+                 completion:(void (^)(BOOL ok, NSError *_Nullable error))completion;
+
+/// 异步在常驻后台线程执行 call，completion 回主线程回调，避免阻塞主线程。
+- (void)callScriptAsync:(NSString *)scriptPath
+                     ext:(NSString *)ext
+                  method:(NSString *)method
+                argsJson:(NSString *)argsJson
+                siteKey:(NSString *)siteKey
+             completion:(void (^)(NSString *_Nullable raw, NSError *_Nullable error))completion;
+
+/// 异步在常驻后台线程释放爬虫实例缓存（不关解释器）。
+- (void)disposeAsync;
+
 /// 释放已 init 的爬虫实例缓存并逐个 destroy()（不关解释器）。
 - (void)dispose;
 

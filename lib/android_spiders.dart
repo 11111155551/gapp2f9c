@@ -1067,6 +1067,12 @@ class AndroidSpiderService {
   /// 不能交错，否则落盘互相覆盖。
   Future<void> _installChain = Future.value();
 
+  /// 爬虫调用在途合并：同一站点 + 方法 + 参数的并发请求复用同一个 Future，
+  /// 避免首屏 categories/recommendations/_firstCategoryId 叠加重复打同一
+  /// homeContent，放大内嵌 CPython 在主线程的占用次数。仅合并并发，不做结果
+  /// 缓存（翻页/换源/刷新仍各自拉取）。
+  final Map<String, Future<Map<String, dynamic>>> _inflight = {};
+
   bool get isAndroid => _android;
   List<AndroidSpiderSite> get installed => List.unmodifiable(_sites);
   List<SourceSite> get sites => [for (final site in _sites) site.site];
@@ -1572,20 +1578,35 @@ class AndroidSpiderService {
     List<Object?> args,
   ) async {
     final current = await _healSiteFile(site);
+    final dedupKey = '${current.id}|$method|${jsonEncode(args)}';
+    final existing = _inflight[dedupKey];
+    if (existing != null) return existing;
+    final future = _invokeCall(current, method, args).whenComplete(() {
+      _inflight.remove(dedupKey);
+    });
+    _inflight[dedupKey] = future;
+    return future;
+  }
+
+  Future<Map<String, dynamic>> _invokeCall(
+    AndroidSpiderSite site,
+    String method,
+    List<Object?> args,
+  ) async {
     Map<String, dynamic> result;
     try {
-      result = await _callOnce(current, method, args);
-      if (current.failure.isNotEmpty &&
-          _sites.any((item) => item.id == current.id)) {
+      result = await _callOnce(site, method, args);
+      if (site.failure.isNotEmpty &&
+          _sites.any((item) => item.id == site.id)) {
         _sites = [
           for (final item in _sites)
-            if (item.id == current.id) item.copyWith(failure: '') else item,
+            if (item.id == site.id) item.copyWith(failure: '') else item,
         ];
         await _save();
       }
     } on AndroidSpiderFailure catch (failure) {
       if (!_isMissingFileFailure(failure)) rethrow;
-      final healed = await _healSiteFile(current, force: true);
+      final healed = await _healSiteFile(site, force: true);
       result = await _callOnce(healed, method, args);
     }
     _spiderDiag(site.id, method, '成功 ${_resultBrief(result)}');

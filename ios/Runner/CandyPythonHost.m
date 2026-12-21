@@ -16,6 +16,8 @@
 
 #import "CandyPythonHost.h"
 
+#import <dispatch/dispatch.h>
+
 // 链接 Python.xcframework 后，头文件来自框架 Headers；
 // Header Search Paths 在 Build Settings 指向 $(BUILT_PRODUCTS_DIR)/Python.framework/Headers。
 #import <Python.h>
@@ -27,6 +29,15 @@ NSErrorDomain const CandyPythonErrorDomain = @"CandyPythonError";
     BOOL _initialized;
     /// 缓存 spider_runner 模块引用，避免每次调用重复 import。
     PyObject *_runnerModule;
+
+    /// 常驻后台 Python 线程：所有 CPython 调用串行在这里跑，避免占用主线程。
+    /// 用固定 NSThread（非 GCD 队列）：线程不销毁、不跳转，GIL/线程状态和
+    /// 脚本内 threading.local()/requests session 都稳定附着在这一条线程。
+    NSThread *_pyThread;
+    NSMutableArray *_taskQueue;
+    NSCondition *_taskCond;
+    BOOL _pyAlive;
+    BOOL _threadStarted;
 }
 @end
 
@@ -47,8 +58,57 @@ NSErrorDomain const CandyPythonErrorDomain = @"CandyPythonError";
         _lock = [[NSLock alloc] init];
         _initialized = NO;
         _runnerModule = NULL;
+        _taskQueue = [[NSMutableArray alloc] init];
+        _taskCond = [[NSCondition alloc] init];
+        _pyAlive = NO;
     }
     return self;
+}
+
+#pragma mark - 常驻后台线程
+
+- (void)ensurePyThread {
+    [_taskCond lock];
+    if (_pyThread == nil) {
+        _pyAlive = YES;
+        _pyThread = [[NSThread alloc] initWithTarget:self
+                                            selector:@selector(pyThreadMain)
+                                              object:nil];
+        _pyThread.name = @"com.guoapp.python-host";
+    }
+    BOOL start = !_threadStarted;
+    if (start) _threadStarted = YES;
+    [_taskCond unlock];
+    if (start) {
+        [_pyThread start];
+    }
+}
+
+- (void)pyThreadMain {
+    [_taskCond lock];
+    while (_pyAlive) {
+        while (_taskQueue.count == 0 && _pyAlive) {
+            [_taskCond wait];
+        }
+        if (!_pyAlive) break;
+        NSArray *tasks = [_taskQueue copy];
+        [_taskQueue removeAllObjects];
+        [_taskCond unlock];
+        for (dispatch_block_t task in tasks) {
+            task();
+        }
+        [_taskCond lock];
+    }
+    [_taskCond unlock];
+}
+
+- (void)enqueueTask:(dispatch_block_t)task {
+    if (task == nil) return;
+    [self ensurePyThread];
+    [_taskCond lock];
+    [_taskQueue addObject:[task copy]];
+    [_taskCond signal];
+    [_taskCond unlock];
 }
 
 #pragma mark - 路径
@@ -220,6 +280,43 @@ NSErrorDomain const CandyPythonErrorDomain = @"CandyPythonError";
     if (result) Py_DECREF(result);
     [_lock unlock];
     // dispose 失败不影响宿主退出/重建（对齐安卓）。
+}
+
+#pragma mark - 异步入口（常驻后台线程）
+
+- (void)validateScriptAsync:(NSString *)scriptPath
+                 completion:(void (^)(BOOL ok, NSError *_Nullable error))completion {
+    [self enqueueTask:^{
+        NSError *error = nil;
+        BOOL ok = [self validateScript:scriptPath error:&error];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) completion(ok, error);
+        });
+    }];
+}
+
+- (void)callScriptAsync:(NSString *)scriptPath
+                     ext:(NSString *)ext
+                  method:(NSString *)method
+                argsJson:(NSString *)argsJson
+                siteKey:(NSString *)siteKey
+             completion:(void (^)(NSString *_Nullable raw, NSError *_Nullable error))completion {
+    [self enqueueTask:^{
+        NSError *error = nil;
+        NSString *raw = [self callScript:scriptPath
+                                     ext:ext
+                                  method:method
+                                argsJson:argsJson
+                                 siteKey:siteKey
+                                   error:&error];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) completion(raw, error);
+        });
+    }];
+}
+
+- (void)disposeAsync {
+    [self enqueueTask:^{ [self dispose]; }];
 }
 
 #pragma mark - Python 调用辅助
