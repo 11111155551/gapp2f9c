@@ -427,6 +427,9 @@ class PlaybackSession extends ChangeNotifier {
   Timer? _diagTimer;
   Timer? _readyPlayTimer;
   StreamSubscription<Tracks>? _readyPlaySub;
+  StreamSubscription<VideoParams>? _readyPlayParamsSub;
+  bool _readyHasTrack = false;
+  bool _readyHasParams = false;
   DateTime? _diagLoggedAt;
   bool _diagBuffering = false;
   bool _diagPlaying = false;
@@ -2895,6 +2898,10 @@ class PlaybackSession extends ChangeNotifier {
       _readyPlayTimer = null;
       unawaited(_readyPlaySub?.cancel());
       _readyPlaySub = null;
+      unawaited(_readyPlayParamsSub?.cancel());
+      _readyPlayParamsSub = null;
+      _readyHasTrack = false;
+      _readyHasParams = false;
     }
 
     Future<void> beginPlay() async {
@@ -2903,11 +2910,25 @@ class PlaybackSession extends ChangeNotifier {
       unawaited(target.play());
     }
 
-    _readyPlaySub = target.stream.tracks.listen((tracks) {
+    void tryPlay() {
       if (!_current(ticket)) return;
-      if (_hasVideoTrack(tracks)) {
+      if (_readyHasTrack && _readyHasParams) {
         unawaited(beginPlay());
       }
+    }
+
+    // 视频轨在解复用/轨道探测阶段就会上报，早于首帧上屏；仅据此解除暂停，
+    // 会让音频先喂进出声、画面滞后。这里同时等视频流参数（宽高）就绪，
+    // 让视频解码管线先起跑，缩小出声与出画的间隔。
+    _readyPlaySub = target.stream.tracks.listen((tracks) {
+      if (!_current(ticket)) return;
+      _readyHasTrack = _hasVideoTrack(tracks);
+      tryPlay();
+    });
+    _readyPlayParamsSub = target.stream.videoParams.listen((params) {
+      if (!_current(ticket)) return;
+      _readyHasParams = videoDisplaySize(params) != null;
+      tryPlay();
     });
     // 兜底：就绪信号迟迟不到，也强制起播，避免长时间无声。
     _readyPlayTimer = Timer(const Duration(seconds: 4), () => beginPlay());
@@ -2918,6 +2939,10 @@ class PlaybackSession extends ChangeNotifier {
     _readyPlayTimer = null;
     unawaited(_readyPlaySub?.cancel());
     _readyPlaySub = null;
+    unawaited(_readyPlayParamsSub?.cancel());
+    _readyPlayParamsSub = null;
+    _readyHasTrack = false;
+    _readyHasParams = false;
   }
 
   Future<void> _selectAudio(Player target, bool enabled) async {
