@@ -1516,7 +1516,6 @@ const englishTexts = <String, String>{
   '清除密码': 'Remove password',
   '保存中…': 'Saving…',
   '请输入模块密码': 'Please enter the module password',
-  '两次输入的密码不一致': 'Passwords do not match',
   '已开启：安装/更新模块需输入模块密码':
       'On: installing/updating modules requires the module password',
   '未开启：设置后安装/更新模块需输入模块密码':

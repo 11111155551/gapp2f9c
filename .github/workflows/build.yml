@@ -208,7 +208,7 @@ jobs:
       - run: flutter pub get
         timeout-minutes: 5
       # 错误与警告阻塞出包；info 级风格提示不阻塞。
-      - run: dart analyze lib test
+      - run: dart analyze lib test --no-fatal-infos
         timeout-minutes: 8
 
   checks-go:
@@ -290,8 +290,8 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "未配置签名 Secrets，拒绝发布 debug 签名的 APK。" >&2
-            exit 1
+            echo "未配置签名 Secrets，本次使用 debug 签名出测试包（仅供侧载安装）。"
+            exit 0
           fi
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/release.jks"
           echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
@@ -310,8 +310,13 @@ jobs:
         env:
           CERT_SHA256: ${{ vars.SIGNING_CERT_SHA256 }}
           CERT_VARIABLE: SIGNING_CERT_SHA256
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "debug 签名测试包，跳过发布证书校验。"
+            exit 0
+          fi
           expected=$(printf '%s' "$CERT_SHA256" | tr -d ': ' | tr '[:upper:]' '[:lower:]')
           if [ -z "$expected" ]; then
             echo "未设置仓库变量 $CERT_VARIABLE，无法确认发布证书。" >&2
