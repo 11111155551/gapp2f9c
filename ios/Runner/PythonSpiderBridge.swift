@@ -96,9 +96,11 @@ final class PythonSpiderBridge {
     }
 
     /// NSError -> FlutterError，code 与安卓/约定错误码字符串对齐。
-    private static func flutterError(_ error: NSError?) -> FlutterError {
+    /// 闭包回调的 error 经 ObjC 桥接为 any Error，这里统一收 Error?，内部转 NSError。
+    private static func flutterError(_ error: Error?) -> FlutterError {
+        let nsError = error as NSError?
         let code: String
-        switch error?.code ?? 0 {
+        switch nsError?.code ?? 0 {
         case 1: code = "spider_not_found"
         case 2: code = "spider_invalid"
         case 3: code = "spider_method"
