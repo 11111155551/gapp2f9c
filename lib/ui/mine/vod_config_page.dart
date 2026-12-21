@@ -15,6 +15,7 @@ import '../../models.dart';
 import '../../smart_load.dart';
 import '../../source_modules.dart';
 import '../app_scope.dart';
+import '../modules/module_auth.dart';
 import '../modules/module_install.dart';
 import '../settings/settings_rows.dart';
 import '../widgets/focus_ring.dart';
@@ -154,6 +155,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
   Future<void> _apply({LocalResourceScan? local, String? inputOverride}) async {
     final input = (inputOverride ?? _controller.text).trim();
     if (input.isEmpty || _busy) return;
+    if (!await requireModuleAuth(context, _store)) return;
     setState(() {
       _busy = true;
       _error = '';

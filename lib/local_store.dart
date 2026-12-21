@@ -639,6 +639,47 @@ class LocalStore extends ChangeNotifier {
     () => _checkPin(_profiles.firstWhere((profile) => profile.admin), pin),
   );
 
+  /// 独立模块密码：与账号密码分开，仅用于安装/更新模块的门禁。
+  Map<String, String> get _modulePin {
+    final stored = _map(_settings['modulePin']);
+    return {
+      'salt': stored['salt']?.toString() ?? '',
+      'hash': stored['hash']?.toString() ?? '',
+    };
+  }
+
+  bool get modulePasswordProtected {
+    final pin = _modulePin;
+    return pin['salt']!.isNotEmpty && pin['hash']!.isNotEmpty;
+  }
+
+  Future<void> setModulePassword(String? pin) => _queue(() async {
+    _requireAdmin();
+    if (pin == null || pin.isEmpty) {
+      await _setting('modulePin', const <String, Object?>{});
+      return;
+    }
+    if (pin.length < 6 || pin.length > 128) {
+      throw StateError(tr('密码需要 6 至 128 个字符'));
+    }
+    final salt = randomProfileToken();
+    final hash = await _pinHasher(pin, salt);
+    await _setting('modulePin', {'salt': salt, 'hash': hash});
+  });
+
+  Future<bool> verifyModulePassword(String pin) async {
+    final stored = _modulePin;
+    final salt = stored['salt']!;
+    final hash = stored['hash']!;
+    if (salt.isEmpty || hash.isEmpty) return true;
+    final actual = await _pinHasher(pin, salt);
+    var difference = actual.length ^ hash.length;
+    for (var i = 0; i < actual.length && i < hash.length; i++) {
+      difference |= actual.codeUnitAt(i) ^ hash.codeUnitAt(i);
+    }
+    return difference == 0;
+  }
+
   Future<List<String>> eraseAll(Future<List<String>> Function() wipe) async {
     var leftover = const <String>[];
     await _queue(() async {

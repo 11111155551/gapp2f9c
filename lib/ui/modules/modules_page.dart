@@ -8,7 +8,9 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as path_lib;
 import 'package:path_provider/path_provider.dart';
 
+import '../../app_flavor.dart';
 import '../../app_language.dart';
+import '../../lan_share_server.dart';
 import '../../app_permissions.dart';
 import '../../app_updater.dart';
 import '../../core_bridge.dart';
@@ -25,6 +27,7 @@ import '../mine/vod_config_page.dart';
 import '../settings/settings_rows.dart';
 import 'link_diagnostics_view.dart';
 import '../shell/app_shell.dart';
+import 'module_auth.dart';
 import 'module_export.dart';
 import 'module_bundle.dart';
 import 'module_bundle_pending_view.dart';
@@ -94,6 +97,7 @@ class _ModulesPageState extends State<ModulesPage>
   ModuleDirectories? _directories;
   bool _scanningArchives = false;
   final _archiveSelected = <String>{};
+  LanShareServer? _lanShare;
 
   /// 顶部分类横条当前选中；null 表示全部。
   String? _categoryFilter;
@@ -151,6 +155,27 @@ class _ModulesPageState extends State<ModulesPage>
 
   bool get _canInstall => _store.profile.admin && !_store.locked && !_busy;
 
+  /// 安装/更新模块前的独立模块密码门禁；通过才继续。
+  Future<bool> _authModuleAction() => requireModuleAuth(context, _store);
+
+  /// 启停 TV 局域网互传服务（仅安卓 TV 版可见）。
+  Future<void> _toggleLanShare() async {
+    final server = _lanShare;
+    if (server != null && server.running) {
+      await server.stop();
+      setState(() {});
+      return;
+    }
+    try {
+      final next = LanShareServer(_repository, _store);
+      await next.start();
+      _lanShare = next;
+      setState(() {});
+    } catch (failure) {
+      _show(failure is StateError ? failure.message : '$failure');
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -162,6 +187,7 @@ class _ModulesPageState extends State<ModulesPage>
 
   @override
   void dispose() {
+    _lanShare?.stop();
     _tabs.dispose();
     _groupsScope.dispose();
     _detailScope.dispose();
@@ -260,13 +286,16 @@ class _ModulesPageState extends State<ModulesPage>
   }
 
   Future<void> _installIndexed(ModuleIndexEntry entry) => _run(
-    () async => _install(
-      await _repository.prepareModule(
-        url: _indexUrl,
-        indexed: entry.id,
-        bundled: entry.bundled,
-      ),
-    ),
+    () async {
+      if (!await _authModuleAction()) return;
+      await _install(
+        await _repository.prepareModule(
+          url: _indexUrl,
+          indexed: entry.id,
+          bundled: entry.bundled,
+        ),
+      );
+    },
   );
 
   Future<void> _install(SourceModule module) async {
@@ -311,6 +340,7 @@ class _ModulesPageState extends State<ModulesPage>
       applyModuleInstall(_repository, _store, module);
 
   Future<void> _installAll(List<ModuleIndexEntry> entries) async {
+    if (!await _authModuleAction()) return;
     final accepted = await showDialog<bool>(
       context: context,
       builder: (_) => BatchInstallDialog(
@@ -339,6 +369,7 @@ class _ModulesPageState extends State<ModulesPage>
 
   /// 手动安装：可选一个或多个 .zip，多选时逐个装完再汇总结果。
   Future<void> _installFile() => _run(() async {
+    if (!await _authModuleAction()) return;
     final List<PlatformFile> picked;
     try {
       picked = await FilePicker.pickFiles(
@@ -428,6 +459,7 @@ class _ModulesPageState extends State<ModulesPage>
       builder: (_) => const _AddressDialog(),
     );
     if (address == null || address.isEmpty) return;
+    if (!await _authModuleAction()) return;
     await _run(
       () async => _install(await _repository.prepareModule(url: address)),
     );
@@ -678,6 +710,7 @@ class _ModulesPageState extends State<ModulesPage>
       _show(tr('没有需要安装的模块'));
       return;
     }
+    if (!await _authModuleAction()) return;
     final accepted = await showDialog<bool>(
       context: context,
       builder: (_) => BatchInstallDialog(
@@ -1208,6 +1241,7 @@ class _ModulesPageState extends State<ModulesPage>
               enabled: canManage,
               onTap: canManage
                   ? () => _run(() async {
+                      if (!await _authModuleAction()) return;
                       final report = await ModuleBundleUpdate.sync(
                         _repository,
                         _store,
@@ -1239,13 +1273,16 @@ class _ModulesPageState extends State<ModulesPage>
               subtitle: tr('先列出哪些需要更新、哪些已经是新版，勾哪条装哪条，不再一次全装'),
               enabled: canManage,
               onTap: canManage
-                  ? () => openPage<void>(
-                      context,
-                      (_) => ModuleBundlePendingPage(
-                        store: _store,
-                        repository: _repository,
-                      ),
-                    )
+                  ? () async {
+                      if (!await _authModuleAction()) return;
+                      openPage<void>(
+                        context,
+                        (_) => ModuleBundlePendingPage(
+                          store: _store,
+                          repository: _repository,
+                        ),
+                      );
+                    }
                   : null,
             ),
             SettingsTile(
@@ -1301,6 +1338,31 @@ class _ModulesPageState extends State<ModulesPage>
               enabled: canManage,
               onTap: canManage ? () => _probeAll(installed) : null,
             ),
+            if (isTelevisionFlavor)
+              SettingsTile(
+                icon: Icons.wifi_rounded,
+                title: tr('局域网传输'),
+                subtitle: _lanShare?.running == true
+                    ? _lanShare!.addresses
+                        .map((ip) =>
+                            'http://$ip:${_lanShare!.port}/?token=${_lanShare!.token}')
+                        .join('  ')
+                    : tr('手机和盒子连同一局域网，浏览器上传模块包、保存订阅和接口'),
+                enabled: canManage,
+                onTap: canManage ? _toggleLanShare : null,
+              ),
+            if (isTelevisionFlavor)
+              SettingsTile(
+                icon: Icons.lock_rounded,
+                title: tr('模块密码'),
+                subtitle: _store.modulePasswordProtected
+                    ? tr('已开启：安装/更新模块需输入模块密码')
+                    : tr('未开启：设置后安装/更新模块需输入模块密码'),
+                enabled: canManage,
+                onTap: canManage
+                    ? () => openModulePasswordDialog(context, _store)
+                    : null,
+              ),
           ],
         ),
       if (_batchInstalled && installed.isNotEmpty && canManage)
@@ -2083,6 +2145,7 @@ class _ModulesPageState extends State<ModulesPage>
   }
 
   Future<void> _installArchive(ModuleArchiveFile file) => _run(() async {
+    if (!await _authModuleAction()) return;
     final bytes = await readModuleArchiveBytes(file);
     if (parseModuleBundle(bytes) != null) {
       final count = await installModuleArchiveBytes(
@@ -2121,6 +2184,7 @@ class _ModulesPageState extends State<ModulesPage>
   }
 
   Future<void> _installArchives(List<ModuleArchiveFile> files) async {
+    if (!await _authModuleAction()) return;
     final accepted = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(

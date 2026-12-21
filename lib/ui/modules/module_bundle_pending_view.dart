@@ -6,6 +6,7 @@ import '../../local_store.dart';
 import '../../module_bundle_update.dart';
 import '../../module_category.dart';
 import 'category_filter_bar.dart';
+import 'module_auth.dart';
 
 /// 模块更新页：分「可更新」「新增」「已是最新」三栏。
 /// 可更新和新增默认全勾；已是最新那一栏也能勾，勾上就是强制重装
@@ -138,6 +139,7 @@ class _ModuleBundlePendingViewState extends State<ModuleBundlePendingView> {
     if (_installing) return;
     final picked = _pickedItems;
     if (picked.isEmpty) return;
+    if (!await requireModuleAuth(context, widget.store)) return;
     setState(() => _installing = true);
     try {
       final done = await ModuleBundleUpdate.installPicked(

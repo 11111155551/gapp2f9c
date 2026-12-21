@@ -1506,8 +1506,43 @@ const englishTexts = <String, String>{
   '不设密码时切换到该用户无需验证':
       'Without a password, switching to this user needs no verification',
   '新密码': 'New password',
+  '模块密码': 'Module password',
+  '安装或更新模块需要输入模块密码':
+      'Enter the module password to install or update modules',
+  '验证模块密码': 'Verify module password',
+  '修改模块密码需要先输入当前密码': 'Enter your current password before changing it',
+  '设置模块密码': 'Set module password',
+  '确认密码': 'Confirm password',
+  '清除密码': 'Remove password',
+  '保存中…': 'Saving…',
+  '请输入模块密码': 'Please enter the module password',
+  '两次输入的密码不一致': 'Passwords do not match',
+  '已开启：安装/更新模块需输入模块密码':
+      'On: installing/updating modules requires the module password',
+  '未开启：设置后安装/更新模块需输入模块密码':
+      'Off: set it up so installing/updating modules requires the module password',
+  '模块密码不正确': 'Incorrect module password',
+  '局域网传输': 'LAN transfer',
+  '手机和盒子连同一局域网，浏览器上传模块包、保存订阅和接口':
+      'Keep your phone and TV on the same Wi-Fi; upload packages and save subscriptions/interfaces in the browser',
+  '局域网服务启动失败，请换个网络再试':
+      'Failed to start the LAN service; try another network',
+  '访问令牌无效': 'Invalid access token',
+  '仅支持 POST': 'POST only',
+  '接口不存在': 'API not found',
+  '没有读到文件内容': 'No file content received',
+  '订阅链接为空': 'Subscription URL is empty',
+  '订阅地址已保存，可在代理页更新订阅':
+      'Subscription saved; update it on the proxy page',
+  '接口地址或配置为空': 'Interface URL or config is empty',
+  '这个接口没有本机可运行的站点': 'No runnable sites in this interface',
+  '导入失败：{0}': 'Import failed: {0}',
+  '已导入 {0} 个站点': 'Imported {0} sites',
+  '已导入 {0} 个站点，{1} 个失败：{2}':
+      'Imported {0} sites; {1} failed: {2}',
   '留空保留原密码': 'Leave blank to keep the current password',
   '至少 6 位': 'At least 6 characters',
+  '6 至 128 个字符': '6 to 128 characters',
   '再次输入密码': 'Re-enter password',
   '用户名': 'Username',
   '1 至 40 个字符': '1 to 40 characters',

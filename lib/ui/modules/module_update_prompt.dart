@@ -5,6 +5,7 @@ import '../../local_store.dart';
 import '../../module_updates.dart';
 import '../app_scope.dart';
 import '../widgets/focus_ring.dart';
+import 'module_auth.dart';
 import 'module_install.dart';
 
 var _checked = false;
@@ -103,6 +104,7 @@ Future<void> checkModuleUpdatesAtStartup(
     if (choice == _ModuleUpdateChoice.ignore) {
       await preferences.ignore(updates);
     } else if (choice == _ModuleUpdateChoice.update) {
+      if (!await requireModuleAuth(context, store)) return;
       messenger.showSnackBar(
         SnackBar(content: Text(tr('正在更新 {0} 个站源', [updates.length]))),
       );
