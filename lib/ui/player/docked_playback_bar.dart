@@ -79,6 +79,7 @@ class _BarContent extends StatelessWidget {
 
   String _subtitle() {
     final episode = session.episode.label;
+    if (session.fallbackNote != null) return session.fallbackNote!;
     if (session.error != null) return tr('播放失败');
     if (session.loading) return tr('正在加载 · {0}', [episode]);
     if (session.paused) return tr('已暂停 · {0}', [episode]);

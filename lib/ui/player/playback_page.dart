@@ -121,6 +121,12 @@ class _PlaybackPageState extends State<PlaybackPage> {
       playerVisible(WidgetsBinding.instance.lifecycleState),
     );
     _session.addListener(_changed);
+    _session.onEngineFellBack = (engine, reason) {
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text(_session.fallbackNote ?? tr('已切换 mpv 播放'))),
+      );
+    };
     widget.store.addListener(_sync);
     _padFullscreen.addListener(_padFullscreenChanged);
     _pip.addListener(_pipChanged);
@@ -165,6 +171,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   @override
   void dispose() {
     _session.removeListener(_changed);
+    if (_session.onEngineFellBack != null) _session.onEngineFellBack = null;
     widget.store.removeListener(_sync);
     _pip.removeListener(_pipChanged);
     if (_pip.onAction == _action) _pip.onAction = null;

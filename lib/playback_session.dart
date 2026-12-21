@@ -14,6 +14,7 @@ import 'danmaku_style.dart';
 import 'direct_playback.dart';
 import 'diary_service.dart';
 import 'follow_state.dart';
+import 'ios_av_player.dart';
 import 'ios_mpv_queue_player.dart';
 import 'local_store.dart';
 import 'media_controls.dart';
@@ -377,6 +378,10 @@ class PlaybackSession extends ChangeNotifier {
   /// 创建时不注册，用户真正点播才注册。
   VoidCallback? onEngaged;
 
+  /// 原生内核（AVPlayer/ExoPlayer）失败自动回退到 mpv 时回调，
+  /// 参数：原内核标签、失败原因。UI 据此弹一次性提示。
+  void Function(String engine, String reason)? onEngineFellBack;
+
   bool get _autoAdvance => !preview && store.playbackPreferences.autoAdvance;
   Player _player;
   Player? _standby;
@@ -467,6 +472,8 @@ class PlaybackSession extends ChangeNotifier {
   bool _stalled = false;
   String _loadingMessage = tr('正在准备播放');
   String? _error;
+  String? _fallbackNote;
+  String? _fallbackEngineLabel;
   String? _saveWarning;
   String? _savedProgressKey;
   bool _savedQuietly = false;
@@ -529,6 +536,16 @@ class PlaybackSession extends ChangeNotifier {
   bool get loading => _loading;
   String get loadingMessage => _loadingMessage;
   String? get error => _error;
+  /// 原生内核失败自动回退 mpv 后的界面提示文案（未回退为 null）。
+  String? get fallbackNote => _fallbackNote;
+  /// 实际正在使用的内核标签：avplayer / exoplayer / mpv。
+  String get activeEngineLabel => _fallbackEngineLabel != null
+      ? 'mpv'
+      : _player.platform is IOSAvPlayer
+          ? 'avplayer'
+          : _player.platform is AndroidExoPlayer
+              ? 'exoplayer'
+              : 'mpv';
   bool get localFailure => _localFailure;
   bool get loginRequired => _loginRequired;
 
@@ -1672,6 +1689,7 @@ class PlaybackSession extends ChangeNotifier {
     _loading = true;
     _loadingMessage = tr('正在自动换站');
     _error = null;
+    _clearFallbackMark();
     _acceptErrors = false;
     _notify();
     try {
@@ -2105,6 +2123,7 @@ class PlaybackSession extends ChangeNotifier {
     _audioDetected = false;
     _loading = true;
     _error = null;
+    _clearFallbackMark();
     _localFailure = false;
     _loginRequired = false;
     _verifyRequired = false;
@@ -2280,6 +2299,7 @@ class PlaybackSession extends ChangeNotifier {
     _audioDetected = false;
     _resetSkip();
     _error = null;
+    _clearFallbackMark();
     _localFailure = false;
     _loginRequired = false;
     _verifyRequired = false;
@@ -2569,6 +2589,7 @@ class PlaybackSession extends ChangeNotifier {
     _audioDetected = false;
     _resetSkip();
     _error = null;
+    _clearFallbackMark();
     _localFailure = false;
     _loginRequired = false;
     _verifyRequired = false;
@@ -2881,6 +2902,11 @@ class PlaybackSession extends ChangeNotifier {
     await platform.setProperty('aid', enabled ? 'auto' : 'no');
   }
 
+  void _clearFallbackMark() {
+    _fallbackNote = null;
+    _fallbackEngineLabel = null;
+  }
+
   Future<void> _fallbackEngine(String reason) async {
     final create = _nativeFallback;
     if (_closed || _engineFellBack || create == null || _queuePlayer == null) {
@@ -2894,7 +2920,18 @@ class PlaybackSession extends ChangeNotifier {
     final position = currentPosition;
     final plan = _plan;
     final previous = _player;
-    _diary('[Play] ExoPlayer 播放失败（$reason），改用 mpv 继续播放');
+    final previousPlatform = previous.platform;
+    final engineLabel = previousPlatform is IOSAvPlayer
+        ? 'avplayer'
+        : previousPlatform is AndroidExoPlayer
+            ? 'exoplayer'
+            : 'native';
+    _fallbackEngineLabel = engineLabel;
+    _fallbackNote = engineLabel == 'avplayer'
+        ? tr('系统播放器播放失败，已切换 mpv')
+        : tr('ExoPlayer 播放失败，已切换 mpv');
+    _diary('[Play] $engineLabel 播放失败（$reason），改用 mpv 继续播放');
+    onEngineFellBack?.call(engineLabel, reason);
     _dropQueuedNext();
     _dropStandby();
     final next = create();

@@ -111,6 +111,12 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
 
   PlaybackSession get _session => widget.handle.session;
 
+  String get _engineBadge => switch (_session.activeEngineLabel) {
+    'avplayer' => 'AVPlayer',
+    'exoplayer' => 'Exo',
+    _ => 'mpv',
+  };
+
   void _endSeek() {
     _seekTimer?.cancel();
     _seekTarget = null;
@@ -841,6 +847,8 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
                 ],
                 if (_session.preferences.showClock)
                   ClockText(style: _statusStyle, active: visible),
+                const SizedBox(width: 12),
+                Text(_engineBadge, style: _statusStyle),
               ],
             ),
           ),

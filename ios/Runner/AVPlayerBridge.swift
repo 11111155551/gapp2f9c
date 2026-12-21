@@ -191,6 +191,10 @@ final class AvInstance {
     // MARK: - 内部装配
 
     private func attach(item: AVPlayerItem) {
+        // 前向预缓冲拉满（对齐 Exo 大缓冲档位）；AVPlayer 内部有自己的上限，
+        // 超出部分由系统收敛。保持 VideoToolbox 硬解，不在选项里禁用。
+        item.preferredForwardBufferDuration = 35
+
         observers.append(NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
             object: item,
@@ -349,6 +353,7 @@ final class AVPlayerBridge {
             nextId += 1
             let player = AVPlayer()
             player.automaticallyWaitsToMinimizeStalling = true
+            player.preventsDisplaySleepDuringVideoPlayback = true
             let instance = AvInstance(
                 id: id,
                 player: player,
