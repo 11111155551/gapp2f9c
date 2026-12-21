@@ -328,7 +328,8 @@ class PlaybackSession extends ChangeNotifier {
           'dropped=${info['droppedFrames']} '
           'vTracks=${info['videoTracks']} aTracks=${info['audioTracks']} '
           'itemStatus=${info['itemStatus']} itemError=${info['itemError']} '
-          'frames=${info['framesPumped']}',
+          'frames=${info['framesPumped']} copied=${info['copiedCount']} '
+          'buf=${info['lastBufferW']}x${info['lastBufferH']} fmt=${info['bufferFormat']}',
         );
       }
       return;

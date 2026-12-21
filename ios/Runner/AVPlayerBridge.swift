@@ -35,6 +35,13 @@ import QuartzCore
 final class AvTexture: NSObject, FlutterTexture {
     private var currentBuffer: CVPixelBuffer?
 
+    /// Flutter 侧取帧次数（copyPixelBuffer 被调用），与 framesPumped 对照判断
+    /// 纹理是否真正绑定到 Flutter 渲染。
+    var copiedCount: Int = 0
+    var lastBufferW: Int = 0
+    var lastBufferH: Int = 0
+    var lastBufferFormat: String = ""
+
     func setBuffer(_ buffer: CVPixelBuffer) {
         currentBuffer = buffer
     }
@@ -42,7 +49,17 @@ final class AvTexture: NSObject, FlutterTexture {
     func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
         guard let buffer = currentBuffer else { return nil }
         currentBuffer = nil
+        copiedCount += 1
+        lastBufferW = CVPixelBufferGetWidth(buffer)
+        lastBufferH = CVPixelBufferGetHeight(buffer)
+        lastBufferFormat = AvTexture.fourCC(CVPixelBufferGetPixelFormatType(buffer))
         return Unmanaged.passRetained(buffer)
+    }
+
+    private static func fourCC(_ v: OSType) -> String {
+        let bytes = [UInt8((v >> 24) & 0xff), UInt8((v >> 16) & 0xff),
+                     UInt8((v >> 8) & 0xff), UInt8(v & 0xff)]
+        return String(bytes: bytes, encoding: .ascii) ?? ""
     }
 }
 
@@ -176,6 +193,10 @@ final class AvInstance {
             "itemStatus": item?.status.rawValue ?? -1,
             "itemError": item?.error?.localizedDescription ?? "",
             "framesPumped": framesPumped,
+            "copiedCount": texture.copiedCount,
+            "lastBufferW": texture.lastBufferW,
+            "lastBufferH": texture.lastBufferH,
+            "bufferFormat": texture.lastBufferFormat,
         ]
     }
 
