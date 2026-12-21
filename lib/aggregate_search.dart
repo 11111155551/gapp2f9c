@@ -45,7 +45,9 @@ class AggregateSearch {
     this.repository,
     this.store, {
     AggregateSourceSearch? search,
-    this.concurrency = 6,
+    // 同时出站搜索的站源数：收紧到 4，配合隧道槽限流，避免一次搜索
+    // 上百条握手把节点并发打满。
+    this.concurrency = 4,
     this.perSourceTimeout = const Duration(seconds: 12),
   }) : _search = search;
 

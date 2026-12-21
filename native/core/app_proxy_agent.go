@@ -36,7 +36,9 @@ import (
 // proxyMaxConcurrentTunnels 同时向节点开多少条隧道。
 // 每个目标请求都要新建一条 TLS/QUIC 隧道，播放拖动、封面并发一多，
 // 机场那边按并发数踢人，表现就是「节点老是掉」；这里排队限流。
-const proxyMaxConcurrentTunnels = 192
+// 48 足够：直播/点播各挂一条 + 目录/搜索并发若干，超出的排队等槽，
+// 避免一次性上百条握手把节点并发额度打满。
+const proxyMaxConcurrentTunnels = 48
 
 // proxyDialRaceWidth 是「选中节点最近没拨通过」时的并发拨号宽度。
 // 节点十秒内刚通过的话只用宽度 1：没必要每个请求都往两条隧道上各烧一次握手，

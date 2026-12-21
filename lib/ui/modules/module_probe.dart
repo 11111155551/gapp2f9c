@@ -132,7 +132,7 @@ Future<List<ModuleProbeResult>> probeModules(
   String? proxy,
   String proxyVia = 'system',
   Duration timeout = const Duration(seconds: 8),
-  int concurrency = 5,
+  int concurrency = 3,
   void Function(int done, int total)? onProgress,
 }) async {
   final targets = <MapEntry<SourceModule, String>>[
