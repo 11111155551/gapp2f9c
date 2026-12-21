@@ -31,6 +31,13 @@ import CoreMedia
 final class AvPlayerLayerView: UIView {
     override class var layerClass: AnyClass { AVPlayerLayer.self }
     var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // 显式把 layer 帧同步到视图边界，避免平台视图容器重排后
+        // AVPlayerLayer 仍停留在零帧而不合成视频（表现为有声无画）。
+        playerLayer.frame = bounds
+    }
 }
 
 final class AvPlatformView: NSObject, FlutterPlatformView {
@@ -186,6 +193,7 @@ final class AvInstance {
             "itemStatus": item?.status.rawValue ?? -1,
             "itemError": item?.error?.localizedDescription ?? "",
             "viewInWindow": view.window != nil,
+            "playerAttached": view.playerLayer.player != nil,
             "viewW": Int(view.bounds.width),
             "viewH": Int(view.bounds.height),
             "layerW": Int(view.playerLayer.frame.width),
