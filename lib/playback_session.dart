@@ -793,6 +793,7 @@ class PlaybackSession extends ChangeNotifier {
           !player.state.completed,
       foreground: _foreground,
       now: DateTime.now(),
+      startup: _firstFrameAt == null,
     )) {
       _diary(
         '[Play] 停滞检测 位置=${player.state.position.inSeconds}s '

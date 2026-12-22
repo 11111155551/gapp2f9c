@@ -36,6 +36,9 @@ class PlaybackRecovery {
 
 class PlaybackHealth {
   static const stallTimeout = Duration(seconds: 20);
+  // 起播阶段（首帧还没出来、位置停在 0）：坏源往往清单能拉到但分片一直不出，
+  // 不等 20s，10s 没进度就降级换站/换线，避免干等两轮共 40s。
+  static const startupTimeout = Duration(seconds: 10);
   Duration? _position;
   DateTime? _lastProgress;
 
@@ -49,6 +52,7 @@ class PlaybackHealth {
     required bool playing,
     required bool foreground,
     required DateTime now,
+    bool startup = false,
   }) {
     if (!playing || !foreground || position != _position) {
       _position = position;
@@ -56,7 +60,8 @@ class PlaybackHealth {
       return false;
     }
     _lastProgress ??= now;
-    return now.difference(_lastProgress!) >= stallTimeout;
+    final timeout = startup ? startupTimeout : stallTimeout;
+    return now.difference(_lastProgress!) >= timeout;
   }
 }
 

@@ -342,6 +342,10 @@ func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStr
 	sequence := 0
 	prefix := session.origin + "/" + token + "/"
 	nextPlaylist := false
+	// 清单改写盘点：原始引用条数、成功注册资产数、跳过条数、首条分片引用样例，
+	// 用于定位"清单能拉到但分片一个都不出"到底是壳丢了引用还是播放器不认。
+	refCount, skipCount := 0, 0
+	var firstSegmentRef string
 	for _, line := range lines {
 		text := strings.TrimSpace(line)
 		rewrite := func(reference string, key bool, contentType string) string {
@@ -404,11 +408,19 @@ func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStr
 			if nextPlaylist {
 				contentType = "application/vnd.apple.mpegurl"
 			}
+			refCount++
 			rewritten := rewrite(text, false, contentType)
 			nextPlaylist = false
 			if rewritten == "" {
+				skipCount++
+				if firstSegmentRef == "" {
+					firstSegmentRef = text
+				}
 				stream.nativeLog(nativeStreamDiagnostic{session: session.diagnosticID, asset: "entry_playlist", source: session.source}, "line_skipped", base, "line="+nativeShorten(text, 120), 0, "")
 				continue
+			}
+			if firstSegmentRef == "" {
+				firstSegmentRef = text
 			}
 			line = rewritten
 		} else if strings.Contains(text, "URI=") {
@@ -425,9 +437,11 @@ func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStr
 				case strings.HasPrefix(text, "#EXT-X-MEDIA:"), strings.HasPrefix(text, "#EXT-X-I-FRAME-STREAM-INF:"), strings.HasPrefix(text, "#EXT-X-RENDITION-REPORT:"):
 					contentType = "application/vnd.apple.mpegurl"
 				}
+				refCount++
 				updated := rewrite(reference, key, contentType)
 				if updated == "" {
 					invalid = true
+					skipCount++
 				}
 				return "URI=\"" + updated + "\""
 			})
@@ -450,6 +464,10 @@ func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStr
 		}
 		session.mu.Unlock()
 	}
+	stream.nativeLog(nativeStreamDiagnostic{session: session.diagnosticID, asset: "entry_playlist", source: session.source},
+		"playlist_summary", base,
+		fmt.Sprintf("refs=%d registered=%d skipped=%d first=%s", refCount, len(staged), skipCount, nativeShorten(firstSegmentRef, 120)),
+		0, "")
 	return nativeNormalizeVOD(strings.Join(output, "\n")), nil
 }
 

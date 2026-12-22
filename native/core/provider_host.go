@@ -187,10 +187,10 @@ func (d *Downloader) FetchPlaylist(ctx context.Context, address, referer string,
 // 用于定位“解析慢”到底是哪条模块请求、哪个域名吃掉了时间（对全部模块生效）。
 func (d *Downloader) Fetch(ctx context.Context, input HTTPRequest) (HTTPResponse, error) {
 	started := time.Now()
-	// 直播直链探活短路：模块对 .flv / /live/ / wssecret 直链发 GET 探活，
+	// 直播直链探活短路：模块对 .flv / wssecret 直链发 GET 探活，
 	// 真能不能播由后面播放器开流校验，探活失败以前也没挡住过播放；
 	// 壳层直接合成 200，不再发网络请求，避免冷连接/死连接白等超时。
-	if input.Method != http.MethodPost && isLiveMediaURL(input.URL) {
+	if input.Method != http.MethodPost && isLiveStreamProbeURL(input.URL) {
 		response := HTTPResponse{Status: http.StatusOK, URL: input.URL}
 		d.recordFetchTiming(input, response, nil, time.Since(started))
 		return response, nil
@@ -209,6 +209,20 @@ func (d *Downloader) Fetch(ctx context.Context, input HTTPRequest) (HTTPResponse
 	}
 	d.recordFetchTiming(input, response, err, time.Since(started))
 	return response, err
+}
+
+// isLiveStreamProbeURL 判断是不是模块拿来"探活"的直播直链。
+// 只认 .flv 后缀或 wssecret；不能用 /live/ 子串——API 路径 /api/live/room/list
+// 也含 /live/，会被误短路成空 200，导致模块列表接口解码失败并反复重试。
+func isLiveStreamProbeURL(raw string) bool {
+	u := strings.ToLower(strings.TrimSpace(raw))
+	if strings.Contains(u, "/api/") {
+		return false
+	}
+	if strings.HasSuffix(u, ".flv") {
+		return true
+	}
+	return strings.Contains(u, "wssecret")
 }
 
 // failCacheTTL 内，同一个非 /api/ 的 GET 直连失败后跳过重复重拉。
