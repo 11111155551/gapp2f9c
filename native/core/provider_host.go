@@ -183,7 +183,42 @@ func (d *Downloader) FetchPlaylist(ctx context.Context, address, referer string,
 	return d.fetchMediaPlaylist(ctx, address, referer)
 }
 
+// Fetch 执行站源 HTTP 请求，并统一记一条耗时打点（fetch.http）：
+// 用于定位“解析慢”到底是哪条模块请求、哪个域名吃掉了时间（对全部模块生效）。
 func (d *Downloader) Fetch(ctx context.Context, input HTTPRequest) (HTTPResponse, error) {
+	started := time.Now()
+	response, err := d.fetchHTTP(ctx, input)
+	d.recordFetchTiming(input, response, err, time.Since(started))
+	return response, err
+}
+
+func (d *Downloader) recordFetchTiming(input HTTPRequest, response HTTPResponse, err error, elapsed time.Duration) {
+	host, target := "", input.URL
+	if parsed, parseErr := url.Parse(input.URL); parseErr == nil {
+		host = parsed.Hostname()
+		target = parsed.Scheme + "://" + parsed.Host + parsed.Path
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s %s 耗时=%dms", input.Method, target, elapsed.Milliseconds())
+	if input.Direct {
+		b.WriteString(" direct=1")
+	}
+	status := 0
+	if err != nil {
+		b.WriteString(" 结果=失败 错误=" + PublicError(err).Error())
+	} else {
+		status = response.Status
+		if final, parseErr := url.Parse(response.URL); parseErr == nil && final.Hostname() != "" && final.Hostname() != host {
+			fmt.Fprintf(&b, " 落到=%s", final.Hostname())
+		}
+	}
+	d.recordDiagnostic(diagnosticEvent{
+		Level: "info", Event: "fetch.http", Source: input.Label, Host: host,
+		HTTPStatus: status, Message: b.String(),
+	})
+}
+
+func (d *Downloader) fetchHTTP(ctx context.Context, input HTTPRequest) (HTTPResponse, error) {
 	if input.Ticket != 0 {
 		release, reserved := d.takeReservation(input.Ticket)
 		if !reserved {
