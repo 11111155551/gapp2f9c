@@ -187,9 +187,86 @@ func (d *Downloader) FetchPlaylist(ctx context.Context, address, referer string,
 // 用于定位“解析慢”到底是哪条模块请求、哪个域名吃掉了时间（对全部模块生效）。
 func (d *Downloader) Fetch(ctx context.Context, input HTTPRequest) (HTTPResponse, error) {
 	started := time.Now()
+	// 直播直链探活短路：模块对 .flv / /live/ / wssecret 直链发 GET 探活，
+	// 真能不能播由后面播放器开流校验，探活失败以前也没挡住过播放；
+	// 壳层直接合成 200，不再发网络请求，避免冷连接/死连接白等超时。
+	if input.Method != http.MethodPost && isLiveMediaURL(input.URL) {
+		response := HTTPResponse{Status: http.StatusOK, URL: input.URL}
+		d.recordFetchTiming(input, response, nil, time.Since(started))
+		return response, nil
+	}
+	key := failCacheKey(input)
+	if d.failCacheHit(key) {
+		err := errors.New("近期请求失败，已跳过重试")
+		d.recordFetchTiming(input, HTTPResponse{}, err, time.Since(started))
+		return HTTPResponse{}, fmt.Errorf("%s连接失败：%w", input.Label, err)
+	}
 	response, err := d.fetchHTTP(ctx, input)
+	if err != nil {
+		d.failCacheNote(key, input, err)
+	} else {
+		d.failCacheClear(key)
+	}
 	d.recordFetchTiming(input, response, err, time.Since(started))
 	return response, err
+}
+
+// failCacheTTL 内，同一个非 /api/ 的 GET 直连失败后跳过重复重拉。
+const failCacheTTL = 30 * time.Second
+
+func failCacheKey(input HTTPRequest) string {
+	return strings.ToUpper(input.Method) + " " + input.URL
+}
+
+func (d *Downloader) failCacheHit(key string) bool {
+	d.failCacheMu.Lock()
+	defer d.failCacheMu.Unlock()
+	if d.failCache == nil {
+		return false
+	}
+	t, ok := d.failCache[key]
+	if !ok {
+		return false
+	}
+	if time.Since(t) > failCacheTTL {
+		delete(d.failCache, key)
+		return false
+	}
+	return true
+}
+
+func (d *Downloader) failCacheNote(key string, input HTTPRequest, err error) {
+	if input.Method != "" && input.Method != http.MethodGet {
+		return
+	}
+	if strings.Contains(strings.ToLower(input.URL), "/api/") {
+		return
+	}
+	// 超时/取消属于瞬时状态，不进负缓存：否则下一次同地址请求被短路，
+	// 传输层就没机会重置/重建空闲连接池。只缓存连接被重置/拒绝类故障。
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return
+	}
+	d.failCacheMu.Lock()
+	defer d.failCacheMu.Unlock()
+	if d.failCache == nil {
+		return
+	}
+	now := time.Now()
+	for k, t := range d.failCache {
+		if now.Sub(t) > failCacheTTL {
+			delete(d.failCache, k)
+		}
+	}
+	d.failCache[key] = now
+}
+
+func (d *Downloader) failCacheClear(key string) {
+	d.failCacheMu.Lock()
+	defer d.failCacheMu.Unlock()
+	if d.failCache != nil {
+		delete(d.failCache, key)
+	}
 }
 
 func (d *Downloader) recordFetchTiming(input HTTPRequest, response HTTPResponse, err error, elapsed time.Duration) {

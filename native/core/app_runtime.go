@@ -50,6 +50,9 @@ type Downloader struct {
 	// 出站被站点风控（403/CF 挑战/重置）时回调代理内核记账、退出优选队首。
 	// 由 engine 装配时绑到 proxyAgent.reportOutboundBlocked；为空表示不记。
 	onOutboundBlocked func(host string)
+	// 直连被重置/超时的元信息 GET（非 /api/ 端点）负缓存：短时间内跳过重复重拉。
+	failCacheMu sync.Mutex
+	failCache   map[string]time.Time
 	// 诊断/代理日志总开关，默认开；关闭后不写 app.log、不记代理内存日志。
 	loggingEnabled atomic.Bool
 }
@@ -328,7 +331,8 @@ func newNativeEngine(directory, cache, downloads string) (*nativeEngine, error) 
 	cfg.cacheDir = cache
 	router := &proxyRouter{}
 	d := &Downloader{cfg: cfg, providerHosts: map[string]string{}, proxyRouter: router,
-		limiter: newRequestLimiter(3, 0), diagnostics: newDiagnosticLog(directory)}
+		limiter: newRequestLimiter(3, 0), diagnostics: newDiagnosticLog(directory),
+		failCache: map[string]time.Time{}}
 	d.loggingEnabled.Store(true)
 	router.record = d.recordDiagnostic
 	transport := newCoreTransport(router.proxy, cfg.InsecureTLS)
