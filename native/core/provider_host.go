@@ -218,6 +218,22 @@ func (d *Downloader) recordFetchTiming(input HTTPRequest, response HTTPResponse,
 	})
 }
 
+// isEndlessFLVResponse 判断响应是不是一路不停的 FLV 直播流（读不到结尾）。
+func isEndlessFLVResponse(path string, response *http.Response) bool {
+	if strings.HasSuffix(strings.ToLower(path), ".flv") {
+		return true
+	}
+	contentType := strings.ToLower(response.Header.Get("Content-Type"))
+	return strings.Contains(contentType, "flv")
+}
+
+func responseURLOr(response *http.Response, request *http.Request) string {
+	if response.Request != nil && response.Request.URL != nil {
+		return response.Request.URL.String()
+	}
+	return request.URL.String()
+}
+
 func (d *Downloader) fetchHTTP(ctx context.Context, input HTTPRequest) (HTTPResponse, error) {
 	if input.Ticket != 0 {
 		release, reserved := d.takeReservation(input.Ticket)
@@ -321,6 +337,29 @@ func (d *Downloader) fetchHTTP(ctx context.Context, input HTTPRequest) (HTTPResp
 		return HTTPResponse{}, fmt.Errorf("%s连接失败：%w", input.Label, PublicError(err))
 	}
 	defer response.Body.Close()
+	// FLV 直播流是无限流，读不到结尾：模块拿 host.fetch 对 .flv 直链做探活时，
+	// 照常读到超时会白等满整个超时（真机日志：3s×2 次 = 6s，解析全耗在这上面）。
+	// 对 2xx 的 FLV/直播响应只取首块数据就按成功返回，不再读完。
+	if request.Method == http.MethodGet && isEndlessFLVResponse(request.URL.Path, response) &&
+		response.StatusCode >= 200 && response.StatusCode < 300 {
+		buf := make([]byte, 8<<10)
+		n, readErr := io.ReadAtLeast(response.Body, buf, 1)
+		if readErr != nil {
+			if shouldResetOnTransportError(ctx, readErr) {
+				d.resetClientConnections(base)
+			}
+			d.recordDiagnostic(diagnosticEvent{
+				Level:   "error",
+				Event:   "fetch.err",
+				Source:  input.Label,
+				Host:    request.URL.Host,
+				Message: PublicError(readErr).Error(),
+			})
+			return HTTPResponse{}, fmt.Errorf("%s连接失败：%w", input.Label, PublicError(readErr))
+		}
+		return HTTPResponse{Status: response.StatusCode, Header: response.Header.Clone(),
+			URL: responseURLOr(response, request), Body: buf[:n]}, nil
+	}
 	data, readErr := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if readErr != nil && shouldResetOnTransportError(ctx, readErr) {
 		d.resetClientConnections(base)
