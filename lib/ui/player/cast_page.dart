@@ -11,7 +11,9 @@ import '../../playback_session.dart';
 import 'playback_sheets.dart';
 import 'player_surface.dart' show formatClock;
 
-bool get castSupported => !Platform.isIOS;
+/// DLNA 投屏：iOS 已放开。明文直链由投影仪直连（可离开前台）；
+/// 加密/走代理/带防盗签的片走本机中转，需保持应用前台。
+bool get castSupported => true;
 
 Future<void> startCast(BuildContext context, PlaybackSession session) async {
   session.pause();
@@ -526,7 +528,9 @@ class _CastPageState extends State<CastPage> {
                               ? tr(
                                   '投屏期间可以切到后台或熄屏，但不要从最近任务里划掉应用：视频要经本机转给电视，自动下一集和观看进度也靠应用运行。',
                                 )
-                              : tr('投屏期间请保持应用运行：视频要经本机转给电视，自动下一集和观看进度也靠应用运行。'),
+                              : tr(
+                                  '明文直链由投影仪直接播放，可切后台；加密或走代理的片要经本机转发，请保持应用在前台，自动下一集和进度也靠应用运行。',
+                                ),
                           textAlign: TextAlign.center,
                           style: muted,
                         ),

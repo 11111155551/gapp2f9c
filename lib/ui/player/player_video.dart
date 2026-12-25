@@ -11,6 +11,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../../android_exo_player.dart';
+import '../../ios_av_player.dart';
 import '../../playback_preferences.dart';
 import '../../playback_session.dart';
 import 'audio_artwork.dart';
@@ -57,6 +58,8 @@ class PlayerVideo extends StatelessWidget {
         player: player,
         platform: platform,
       );
+    } else if (platform is IOSAvPlayer) {
+      video = _AvVideo(platform: platform);
     } else if (controller != null) {
       video = Video(
         controller: controller,
@@ -299,6 +302,40 @@ class _ExoVideoState extends State<_ExoVideo> {
         return RotatedBox(quarterTurns: (rotation ~/ 90) % 4, child: content);
       },
     );
+  }
+}
+
+class _AvVideo extends StatefulWidget {
+  const _AvVideo({required this.platform});
+
+  final IOSAvPlayer platform;
+
+  @override
+  State<_AvVideo> createState() => _AvVideoState();
+}
+
+class _AvVideoState extends State<_AvVideo> {
+  @override
+  void initState() {
+    super.initState();
+    widget.platform.textureId.addListener(_onChange);
+  }
+
+  @override
+  void dispose() {
+    widget.platform.textureId.removeListener(_onChange);
+    super.dispose();
+  }
+
+  void _onChange() => setState(() {});
+
+  @override
+  Widget build(BuildContext context) {
+    final textureId = widget.platform.textureId.value;
+    if (textureId == null) {
+      return const ColoredBox(color: Colors.black);
+    }
+    return Texture(textureId: textureId, filterQuality: FilterQuality.low);
   }
 }
 

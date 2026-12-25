@@ -370,6 +370,44 @@ func castMetadata(title, address, contentType, cover string, duration time.Durat
 	return metadata.String()
 }
 
+// castDirectURL 判断该媒体能否直推给投影仪：投影仪自己直连片源，不经手机
+// 中转。满足明文无密钥、非待嗅探网页、无防盗签头、公网 http/https；代理开启
+// 时只放行国内域名。不可直推返回 ""，走本机中转喂流。
+func (engine *nativeEngine) castDirectURL(media *ProviderMedia, proxyOn bool) string {
+	if media == nil || media.Parse {
+		return ""
+	}
+	if len(media.CENCKey) > 0 || len(media.HLSKey) > 0 {
+		return ""
+	}
+	if !IsProviderHTTPMediaURL(media.URL) {
+		return ""
+	}
+	parsed, err := url.Parse(media.URL)
+	if err != nil {
+		return ""
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host == "" || host == "localhost" || host == "127.0.0.1" || host == "::1" {
+		return ""
+	}
+	if media.Referer != "" {
+		return ""
+	}
+	if c := media.Credentials; c != nil {
+		if c.Cookie != "" || c.Origin != "" || c.Referer != "" ||
+			c.UserAgent != "" || len(c.Headers) > 0 {
+			return ""
+		}
+	}
+	if proxyOn {
+		if china, known := lookupChinaHost(host); !known || !china {
+			return ""
+		}
+	}
+	return media.URL
+}
+
 func (engine *nativeEngine) castPlay(ctx context.Context, input nativeInput) (any, error) {
 	engine.cast.mu.Lock()
 	device, known := engine.cast.devices[input.Device]
@@ -396,33 +434,49 @@ func (engine *nativeEngine) castPlay(ctx context.Context, input nativeInput) (an
 	if media == nil {
 		return nil, errors.New("站源未返回有效的播放地址")
 	}
+	// 代理开启且本地端口在监听时，境外片需经节点才能取到，投影仪直连不通，
+	// 这类片走手机中转；代理关闭、或明文国内直链才允许直推给投影仪。
+	proxyOn := false
+	if st := engine.proxyAgent().status(); st.Enabled && st.Running && st.Port > 0 {
+		proxyOn = true
+	}
+	direct := engine.castDirectURL(media, proxyOn)
+
 	stream, err := engine.streamServer()
 	if err != nil {
 		return nil, err
 	}
-	control, err := url.Parse(device.control)
-	if err != nil {
-		return nil, err
-	}
-	origin, err := stream.lanOrigin(control.Host)
-	if err != nil {
-		return nil, err
-	}
-	local, token := stream.nativeOpen(SourceFromDramaID(input.Drama.ID), *media)
-	localURL, err := url.Parse(local)
-	if err != nil {
-		stream.nativeRelease(token)
-		return nil, err
-	}
-	if len(media.CENCKey) > 0 {
-		if err := stream.nativeDecrypt(ctx, token, *media); err != nil {
+	var token string
+	address := direct
+	contentType := "video/mp4"
+	if direct == "" {
+		// 中转：本机起明文会话喂给投影仪。
+		control, err := url.Parse(device.control)
+		if err != nil {
+			return nil, err
+		}
+		origin, err := stream.lanOrigin(control.Host)
+		if err != nil {
+			return nil, err
+		}
+		local, tok := stream.nativeOpen(SourceFromDramaID(input.Drama.ID), *media)
+		token = tok
+		localURL, err := url.Parse(local)
+		if err != nil {
 			stream.nativeRelease(token)
 			return nil, err
 		}
-	}
-	address := origin + localURL.EscapedPath()
-	contentType := "video/mp4"
-	if strings.HasSuffix(local, ".m3u8") {
+		if len(media.CENCKey) > 0 {
+			if err := stream.nativeDecrypt(ctx, token, *media); err != nil {
+				stream.nativeRelease(token)
+				return nil, err
+			}
+		}
+		address = origin + localURL.EscapedPath()
+		if strings.HasSuffix(local, ".m3u8") {
+			contentType = "application/vnd.apple.mpegurl"
+		}
+	} else if strings.HasSuffix(direct, ".m3u8") {
 		contentType = "application/vnd.apple.mpegurl"
 	}
 	if wasActive {

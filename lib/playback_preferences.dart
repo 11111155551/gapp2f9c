@@ -32,9 +32,10 @@ const danmakuColors = [
 
 enum AndroidPlayerEngine { exoplayer, mpv }
 
-/// iOS 播放内核：仅保留 mpv（AVPlayer 备选内核已撤下）。
+/// iOS 播放内核：mpv 为现有默认；avplayer 为苹果系统 AVPlayer 备选内核（兼容/投屏）。
 enum PlayerEngine {
-  mpv('mpv');
+  mpv('mpv'),
+  avplayer('avplayer');
 
   const PlayerEngine(this._name);
   final String _name;

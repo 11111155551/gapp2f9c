@@ -112,6 +112,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
   PlaybackSession get _session => widget.handle.session;
 
   String get _engineBadge => switch (_session.activeEngineLabel) {
+    'avplayer' => 'AVPlayer',
     'exoplayer' => 'Exo',
     _ => 'mpv',
   };
