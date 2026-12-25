@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../../app_language.dart';
 import '../../app_proxy_http.dart';
 import '../../core_bridge.dart';
+import '../../local_store.dart';
 import '../../proxy_agent.dart';
 import '../app_scope.dart';
 import '../widgets/focus_ring.dart';
@@ -17,10 +18,16 @@ import 'settings_rows.dart';
 /// 代理内核跑在 App 进程内，开启后 App 内的站源/模块/播放请求都从节点出去，
 /// 不接管系统流量（iOS 侧载包拿不到 Network Extension 权限）。
 class ProxyAgentCard extends StatefulWidget {
-  const ProxyAgentCard({super.key, required this.editable, required this.note});
+  const ProxyAgentCard({
+    super.key,
+    required this.editable,
+    required this.note,
+    required this.store,
+  });
 
   final bool editable;
   final String note;
+  final LocalStore store;
 
   @override
   State<ProxyAgentCard> createState() => _ProxyAgentCardState();
@@ -260,6 +267,11 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
       (repository) => repository.proxyAgentSetAutoSwitch(on),
       label: on ? tr('正在开启自动优选…') : '',
     );
+  }
+
+  Future<void> _setColdStartSpeedTest(bool on) async {
+    await widget.store.setColdStartSpeedTest(on);
+    if (mounted) setState(() {});
   }
 
   Future<void> _setProxyLogOn(bool on) async {
@@ -504,6 +516,12 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
             value: _state.autoSwitch,
             onChanged: widget.editable && !_busy ? _setAutoSwitch : null,
           ),
+        SwitchTile(
+          title: tr('冷启动静默测速'),
+          subtitle: tr('App 启动后后台自动测一遍节点延迟，不弹界面；是否切节点跟随自动优选开关'),
+          value: widget.store.coldStartSpeedTest,
+          onChanged: widget.editable && !_busy ? _setColdStartSpeedTest : null,
+        ),
         if (_state.mode == 'rule')
           SettingsTile(
             title: tr('直连规则'),

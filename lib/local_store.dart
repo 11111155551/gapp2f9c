@@ -834,6 +834,10 @@ class LocalStore extends ChangeNotifier {
   /// PC 侧栏完全隐藏（空间全给内容，Ctrl+B 或左缘悬停找回）。
   bool get sideBarHidden => preferences.getBool('sideBarHidden') ?? false;
 
+  /// 冷启动后是否后台静默跑一遍节点测速（不弹界面）。
+  bool get coldStartSpeedTest =>
+      preferences.getBool('coldStartSpeedTest') ?? true;
+
   /// 上次选的播放线路（按剧记忆）。
   String? playLineOf(String dramaId) =>
       preferences.getString('playLine.$dramaId');
@@ -1166,6 +1170,10 @@ class LocalStore extends ChangeNotifier {
   });
   Future<void> setSideBarHidden(bool value) => _queue(() async {
     await preferences.setBool('sideBarHidden', value);
+    _notify();
+  });
+  Future<void> setColdStartSpeedTest(bool value) => _queue(() async {
+    await preferences.setBool('coldStartSpeedTest', value);
     _notify();
   });
   Future<void> setPlayerWide(bool value) => _queue(() async {

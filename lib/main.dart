@@ -26,6 +26,7 @@ import 'mini_edge_snap.dart';
 import 'picture_in_picture.dart';
 import 'playback_session.dart';
 import 'portable_data.dart';
+import 'proxy_agent.dart';
 import 'source_modules.dart';
 import 'ui/app.dart';
 import 'ui/modules/module_restore.dart';
@@ -227,6 +228,26 @@ class _AppBootstrapState extends State<AppBootstrap>
     return approved ?? false;
   }
 
+  /// 冷启动后后台静默测速：不弹界面、不转圈；后端异步跑，测完按自动优选开关选优落盘。
+  /// 仅代理已开启且在运行、有可测节点、后端没在测速时才发起；回前台不重复触发。
+  Future<void> _scheduleColdStartSpeedTest() async {
+    final local = store;
+    if (local == null || !local.coldStartSpeedTest) return;
+    await Future<void>.delayed(const Duration(seconds: 8));
+    if (!mounted) return;
+    final ProxyAgentState state;
+    try {
+      state = await repository.proxyAgentStatus();
+    } catch (_) {
+      return;
+    }
+    if (!state.enabled || !state.running || state.testing) return;
+    if (!state.nodes.any((node) => node.supported)) return;
+    try {
+      await repository.proxyAgentSpeedTest(const []);
+    } catch (_) {}
+  }
+
   Future<void> _refreshDevice() async {
     final detected = await AppDevice.detect(fallback: device);
     if (!mounted ||
@@ -285,6 +306,8 @@ class _AppBootstrapState extends State<AppBootstrap>
         );
         // 链接轻量检查：延迟 8 秒、6 小时内不重复，不拖慢启动。
         LinkDiagnostics.scheduleLightCheck(local);
+        // 冷启动后后台静默测速：不弹界面，后端异步跑、按自动优选开关选优。
+        unawaited(_scheduleColdStartSpeedTest());
       });
     } catch (failure) {
       if (mounted) setState(() => error = failure);

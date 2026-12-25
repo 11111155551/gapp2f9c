@@ -1060,6 +1060,7 @@ class SettingsSection extends StatelessWidget {
       ProxyAgentCard(
         editable: admin && editable,
         note: tr('代理内核在 App 内运行，只接管小果自己的请求，不改变系统网络。已支持 VLESS（含 REALITY）、Trojan、Shadowsocks、Hysteria2；VMess、TUIC、SSR 和 Hysteria2 混淆暂不支持。'),
+        store: store,
       ),
       SettingsCard(
         children: [
