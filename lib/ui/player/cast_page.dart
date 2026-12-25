@@ -15,6 +15,20 @@ import 'player_surface.dart' show formatClock;
 /// 加密/走代理/带防盗签的片走本机中转，需保持应用前台。
 bool get castSupported => true;
 
+/// iOS 系统 AirPlay / 外接输出路由按钮（原生 MPVolumeView，隐藏音量滑条）。
+/// 点击弹出系统输出设备选择器，可选投影仪 / 电视 / 音箱；安卓不提供，
+/// 安卓走下方 DLNA 设备列表。
+Widget airPlayRouteButton() => Platform.isIOS
+    ? const SizedBox(
+        width: 44,
+        height: 44,
+        child: UiKitView(
+          viewType: 'duanju/airplay_route',
+          layoutDirection: TextDirection.ltr,
+        ),
+      )
+    : const SizedBox.shrink();
+
 Future<void> startCast(BuildContext context, PlaybackSession session) async {
   session.pause();
   final navigator = Navigator.of(context);
@@ -108,6 +122,17 @@ class _CastDevicesState extends State<_CastDevices> {
           ),
         ],
       ),
+      if (Platform.isIOS)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(tr('AirPlay 投到电视/投影仪')),
+              airPlayRouteButton(),
+            ],
+          ),
+        ),
       Expanded(
         child: _searching
             ? Center(

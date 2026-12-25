@@ -43,6 +43,9 @@ import MediaPlayer
         registry: registrar.textures(),
       )
     }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "AirPlayRoute") {
+      registrar.register(AirPlayRouteButtonFactory(), withId: "duanju/airplay_route")
+    }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "MediaControls") {
       mediaControls = MediaControls(messenger: registrar.messenger())
     }
