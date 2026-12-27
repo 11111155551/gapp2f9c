@@ -541,6 +541,11 @@ func (engine *nativeEngine) castDiscover(ctx context.Context) ([]castDevice, cas
 	engine.cast.devices = known
 	diag.Push = engine.cast.pushInfo
 	engine.cast.mu.Unlock()
+	if st, err := engine.streamServer(); err == nil && st != nil {
+		if h, last := st.lanFeedStats(); h > 0 || last != "" {
+			diag.Push += fmt.Sprintf(" | LAN入站=%d 最后=%s", h, last)
+		}
+	}
 	return items, diag
 }
 
@@ -645,6 +650,12 @@ func (engine *nativeEngine) castStatus(ctx context.Context, device castDevice) (
 	engine.cast.mu.Lock()
 	push := engine.cast.pushInfo
 	engine.cast.mu.Unlock()
+	// 实时回读中转喂流入站计数（不靠起播后一次性追加），避免轮询时看不到。
+	if st, err := engine.streamServer(); err == nil && st != nil {
+		if h, last := st.lanFeedStats(); h > 0 || last != "" {
+			push += fmt.Sprintf(" | LAN入站=%d 最后=%s", h, last)
+		}
+	}
 	return map[string]any{
 		"state":      castState(transport["CurrentTransportState"]),
 		"positionMs": castMilliseconds(position["RelTime"]),
@@ -791,7 +802,7 @@ func (engine *nativeEngine) castPlay(ctx context.Context, input nativeInput) (an
 		contentType = "application/vnd.apple.mpegurl"
 	}
 	engine.cast.mu.Lock()
-	engine.cast.pushInfo = fmt.Sprintf("控制地址=%s 模式=%s 媒体=%s 类型=%s", device.control, streamMode, address, contentType)
+	engine.cast.pushInfo = fmt.Sprintf("build=lanhit2 控制地址=%s 模式=%s 媒体=%s 类型=%s", device.control, streamMode, address, contentType)
 	engine.cast.mu.Unlock()
 	if wasActive {
 		_, _ = castInvoke(ctx, previous, "Stop")
@@ -832,21 +843,6 @@ func (engine *nativeEngine) castPlay(ctx context.Context, input nativeInput) (an
 	engine.cast.mu.Lock()
 	engine.cast.pushInfo += " | Play 已下发"
 	engine.cast.mu.Unlock()
-	// 中转模式：起播后给投影几秒拉流窗口，回传局域网入站请求计数，
-	// 区分投影没连过来（AP 隔离/URL 不可达）与拉到流但解不了封装。
-	if direct == "" {
-		go func() {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(2500 * time.Millisecond):
-			}
-			h, last := stream.lanFeedStats()
-			engine.cast.mu.Lock()
-			engine.cast.pushInfo += fmt.Sprintf(" | LAN入站=%d 最后=%s", h, last)
-			engine.cast.mu.Unlock()
-		}()
-	}
 	if input.StartMS > 0 {
 		engine.castResume(ctx, device, input.StartMS)
 	}
