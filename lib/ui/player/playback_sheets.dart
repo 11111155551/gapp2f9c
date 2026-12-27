@@ -43,9 +43,10 @@ Future<void> showPlayerSheet(
   bool dark = true,
   bool fitContent = false,
   Color? barrierColor,
+  double heightFactor = 0.6,
 }) {
   final theme = dark ? playerTheme(context) : Theme.of(context);
-  final height = MediaQuery.sizeOf(context).height * .6;
+  final height = MediaQuery.sizeOf(context).height * heightFactor;
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,

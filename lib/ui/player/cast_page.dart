@@ -37,6 +37,9 @@ Future<void> startCast(BuildContext context, PlaybackSession session) async {
   session.pause();
   final navigator = Navigator.of(context);
   CastDevice? picked;
+  // 横屏时屏高是短边，60% 会把设备列表挤出可视区；投屏弹层在横屏拉高到接近全屏，
+  // 竖屏给一个略宽裕的高度。
+  final tall = MediaQuery.orientationOf(context) == Orientation.landscape ? 0.9 : 0.72;
   await showPlayerSheet(
     context,
     (context) => _CastDevices(
@@ -47,6 +50,7 @@ Future<void> startCast(BuildContext context, PlaybackSession session) async {
         Navigator.pop(context);
       },
     ),
+    heightFactor: tall,
   );
   final device = picked;
   if (device == null || !navigator.mounted) return;
@@ -196,6 +200,36 @@ class _CastDevicesState extends State<_CastDevices> {
     ),
   );
 
+  Widget _deviceBlock() {
+    if (_searching) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 16,
+          children: [
+            const CircularProgressIndicator(),
+            Text(tr('正在搜索同一 Wi-Fi 下的电视或盒子…')),
+          ],
+        ),
+      );
+    }
+    if (_error != null) return _message(_error!);
+    if (_devices.isEmpty) {
+      return _message(tr('没有找到可投屏的设备。\n请确认电视或盒子已开机，并且和本机连着同一个 Wi-Fi，然后重新搜索。'));
+    }
+    return Column(
+      children: [
+        for (final device in _devices)
+          ListTile(
+            leading: const Icon(Icons.tv_rounded),
+            title: Text(device.name),
+            onTap: () => widget.onPick(device),
+          ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -215,81 +249,65 @@ class _CastDevicesState extends State<_CastDevices> {
           ),
         ],
       ),
-      if (Platform.isIOS)
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      Expanded(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(0, 4, 0, 20),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(tr('AirPlay 投到电视/投影仪')),
-                  airPlayRouteButton(),
-                ],
-              ),
-              if (_airplayProbe != null)
+              if (Platform.isIOS)
                 Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Text(
-                    _airplayProbe!,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(tr('AirPlay 投到电视/投影仪')),
+                          airPlayRouteButton(),
+                        ],
+                      ),
+                      if (_airplayProbe != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(
+                            _airplayProbe!,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      if (_engineProbe != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            _engineProbe!,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      if (_castDiag != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            _castDiag!,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
-              if (_engineProbe != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Text(
-                    _engineProbe!,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              if (_castDiag != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Text(
-                    _castDiag!,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
+              _deviceBlock(),
             ],
           ),
         ),
-      Expanded(
-        child: _searching
-            ? Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  spacing: 16,
-                  children: [
-                    const CircularProgressIndicator(),
-                    Text(tr('正在搜索同一 Wi-Fi 下的电视或盒子…')),
-                  ],
-                ),
-              )
-            : _error != null
-            ? _message(_error!)
-            : _devices.isEmpty
-            ? _message(tr('没有找到可投屏的设备。\n请确认电视或盒子已开机，并且和本机连着同一个 Wi-Fi，然后重新搜索。'))
-            : ListView(
-                children: [
-                  for (final device in _devices)
-                    ListTile(
-                      leading: const Icon(Icons.tv_rounded),
-                      title: Text(device.name),
-                      onTap: () => widget.onPick(device),
-                    ),
-                ],
-              ),
       ),
     ],
   );
