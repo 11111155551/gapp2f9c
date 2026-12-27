@@ -62,6 +62,18 @@ var castClient = &http.Client{
 	},
 }
 
+// castDiscoverDiag 记录一轮 SSDP 发现的各环节计数，用于在 App 弹层回显，
+// 区分：本机没取到网卡、组播没发出（本地网络权限/隔离）、设备无应答（DLNA 未开）、
+// 应答了但描述解析失败。
+type castDiscoverDiag struct {
+	LocalIPs     []string `json:"localIps"`
+	BindCount    int      `json:"bindCount"`
+	Answers      int      `json:"answers"`
+	Locations    int      `json:"locations"`
+	DescribeOK   int      `json:"describeOk"`
+	DescribeFail []string `json:"describeFail"`
+}
+
 var castSearchTargets = []string{
 	"urn:schemas-upnp-org:service:AVTransport:1",
 	"urn:schemas-upnp-org:device:MediaRenderer:1",
@@ -86,13 +98,15 @@ func castLocation(packet []byte) string {
 	return ""
 }
 
-func castSearchLocations(ctx context.Context) []string {
+func castSearchLocations(ctx context.Context) ([]string, castDiscoverDiag) {
+	d := castDiscoverDiag{}
 	bind := []net.IP{nil}
 	if addresses, err := net.InterfaceAddrs(); err == nil {
 		for _, address := range addresses {
 			if network, ok := address.(*net.IPNet); ok {
 				if ip := network.IP.To4(); ip != nil && !ip.IsLoopback() {
 					bind = append(bind, ip)
+					d.LocalIPs = append(d.LocalIPs, ip.String())
 				}
 			}
 		}
@@ -107,6 +121,7 @@ func castSearchLocations(ctx context.Context) []string {
 		if err != nil {
 			continue
 		}
+		d.BindCount++
 		group.Add(1)
 		go func() {
 			defer group.Done()
@@ -130,6 +145,7 @@ func castSearchLocations(ctx context.Context) []string {
 				}
 				if location := castLocation(buffer[:size]); location != "" {
 					mu.Lock()
+					d.Answers++
 					found[location] = true
 					mu.Unlock()
 				}
@@ -141,7 +157,8 @@ func castSearchLocations(ctx context.Context) []string {
 	for location := range found {
 		locations = append(locations, location)
 	}
-	return locations
+	d.Locations = len(locations)
+	return locations, d
 }
 
 func castFindService(device castDescriptionDevice, kind string) (string, string, bool) {
@@ -204,19 +221,33 @@ func castDescribe(ctx context.Context, location string) (castDevice, error) {
 	return device, nil
 }
 
-func (engine *nativeEngine) castDiscover(ctx context.Context) []castDevice {
-	locations := castSearchLocations(ctx)
+func (engine *nativeEngine) castDiscover(ctx context.Context) ([]castDevice, castDiscoverDiag) {
+	locations, diag := castSearchLocations(ctx)
 	if len(locations) == 0 && ctx.Err() == nil {
 		// 第一轮全灭多半是组播被丢或设备刚开机，再搜一轮。
-		locations = castSearchLocations(ctx)
+		second, d2 := castSearchLocations(ctx)
+		locations = second
+		diag.Answers += d2.Answers
+		diag.Locations = len(locations)
 	}
 	devices := make([]castDevice, len(locations))
+	var failMu sync.Mutex
 	var group sync.WaitGroup
 	for index, location := range locations {
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			devices[index], _ = castDescribe(ctx, location)
+			device, err := castDescribe(ctx, location)
+			devices[index] = device
+			if err != nil {
+				reason := strings.TrimSpace(err.Error())
+				if len(reason) > 120 {
+					reason = reason[:120]
+				}
+				failMu.Lock()
+				diag.DescribeFail = append(diag.DescribeFail, location+" → "+reason)
+				failMu.Unlock()
+			}
 		}()
 	}
 	group.Wait()
@@ -234,13 +265,17 @@ func (engine *nativeEngine) castDiscover(ctx context.Context) []castDevice {
 		items = append(items, device)
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
+	diag.DescribeOK = len(items)
+	if len(diag.DescribeFail) > 3 {
+		diag.DescribeFail = diag.DescribeFail[:3]
+	}
 	engine.cast.mu.Lock()
 	if engine.cast.active {
 		known[engine.cast.device.ID] = engine.cast.device
 	}
 	engine.cast.devices = known
 	engine.cast.mu.Unlock()
-	return items
+	return items, diag
 }
 
 func castEscape(value string) string {
@@ -599,7 +634,8 @@ func (engine *nativeEngine) castVolumeStep(ctx context.Context, device castDevic
 
 func (engine *nativeEngine) nativeCast(ctx context.Context, input nativeInput) (any, error) {
 	if input.Command == "discover" {
-		return map[string]any{"items": engine.castDiscover(ctx)}, nil
+		items, diag := engine.castDiscover(ctx)
+		return map[string]any{"items": items, "diag": diag}, nil
 	}
 	if input.Command == "play" {
 		return engine.castPlay(ctx, input)

@@ -86,6 +86,7 @@ class _CastDevicesState extends State<_CastDevices> {
   String? _error;
   String? _airplayProbe;
   String? _engineProbe;
+  String? _castDiag;
 
   @override
   void initState() {
@@ -146,6 +147,15 @@ class _CastDevicesState extends State<_CastDevices> {
     }
   }
 
+  String? _formatCastDiag(Map<String, Object?>? d) {
+    if (d == null) return null;
+    final ips = (d['localIps'] as List? ?? const []).join(',');
+    final fail = (d['describeFail'] as List? ?? const []).join('; ');
+    return '本机IP=$ips 绑定=${d['bindCount']} 应答=${d['answers']} '
+        '描述地址=${d['locations']} 解析成功=${d['describeOk']}'
+        '${fail.isNotEmpty ? ' 失败=$fail' : ''}';
+  }
+
   Future<void> _search() async {
     if (_searching) return;
     setState(() {
@@ -154,7 +164,12 @@ class _CastDevicesState extends State<_CastDevices> {
     });
     try {
       final devices = await widget.repository.castDevices();
-      if (mounted) setState(() => _devices = devices);
+      if (mounted) {
+        setState(() {
+          _devices = devices;
+          _castDiag = _formatCastDiag(widget.repository.lastCastDiag);
+        });
+      }
     } catch (error) {
       if (mounted) setState(() => _error = '$error');
     }
@@ -217,6 +232,17 @@ class _CastDevicesState extends State<_CastDevices> {
                   padding: const EdgeInsets.only(top: 2),
                   child: Text(
                     _engineProbe!,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              if (_castDiag != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text(
+                    _castDiag!,
                     style: TextStyle(
                       fontSize: 11,
                       color: Theme.of(context).colorScheme.onSurfaceVariant,

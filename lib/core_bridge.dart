@@ -202,6 +202,9 @@ class CoverAsset {
 }
 
 abstract class AppRepository {
+  /// 最近一次 DLNA 发现的环节统计（供投屏弹层回显，定位设备列表为空的原因）。
+  Map<String, Object?>? lastCastDiag;
+
   Future<void> syncIncognito(String mode, {bool clear = false}) async {}
   Future<void> resetNetwork() async {}
 
@@ -783,6 +786,10 @@ class NativeRepository extends AppRepository {
   @override
   Future<List<CastDevice>> castDevices() async {
     final result = await _call({'action': 'cast', 'command': 'discover'});
+    lastCastDiag = switch (result['diag']) {
+      final Map<Object?, Object?> m => Map<String, Object?>.from(m),
+      _ => null,
+    };
     return [
       for (final row in (result['items'] as List? ?? []).whereType<Map>())
         (id: row['id'] as String? ?? '', name: row['name'] as String? ?? ''),
