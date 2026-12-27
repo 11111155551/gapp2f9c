@@ -246,6 +246,8 @@ final class AvInstance {
         let videoSize = item?.tracks
             .first(where: { $0.assetTrack?.mediaType == .video })?
             .assetTrack?.naturalSize ?? .zero
+        let nserr = item?.error as NSError?
+        let assetUrl = (item?.asset as? AVURLAsset)?.url?.absoluteString ?? ""
         return [
             "engine": "avplayer",
             "playing": player.rate > 0,
@@ -258,7 +260,11 @@ final class AvInstance {
             "width": Int(videoSize.width),
             "height": Int(videoSize.height),
             "itemStatus": item?.status.rawValue ?? -1,
-            "itemError": item?.error?.localizedDescription ?? "",
+            "itemError": nserr?.localizedDescription ?? "",
+            "errorCode": nserr?.code ?? 0,
+            "errorDomain": nserr?.domain ?? "",
+            "assetUrl": assetUrl,
+            "bufferEmpty": item?.isPlaybackBufferEmpty ?? false,
             "framesPumped": framesPumped,
             "copiedCount": texture.copiedCount,
             "lastBufferW": texture.lastBufferW,

@@ -130,10 +130,16 @@ class _CastDevicesState extends State<_CastDevices> {
       final playing = diag['playing'] == true;
       final error = diag['itemError'];
       final errorText = error is String && error.isNotEmpty ? ' 错误=$error' : '';
+      final urlRaw = diag['assetUrl']?.toString() ?? '';
+      var urlShow = '';
+      if (urlRaw.isNotEmpty) {
+        final u = Uri.tryParse(urlRaw);
+        if (u != null) urlShow = ' ${u.host}${u.path}';
+      }
       setState(() {
         _engineProbe = '内核=$engine 在播=$playing 视频轨=${diag['videoTracks']} '
             '音频轨=${diag['audioTracks']} 尺寸=${diag['width']}x${diag['height']} '
-            '帧=${diag['framesPumped']}$errorText';
+            '帧=${diag['framesPumped']} 码=${diag['errorCode']}$errorText$urlShow';
       });
     } catch (e) {
       if (mounted) setState(() => _engineProbe = '内核诊断异常: $e');
