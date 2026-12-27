@@ -72,6 +72,7 @@ type castDiscoverDiag struct {
 	Locations    int      `json:"locations"`
 	DescribeOK   int      `json:"describeOk"`
 	DescribeFail []string `json:"describeFail"`
+	Skipped      []string `json:"skipped"`
 }
 
 var castSearchTargets = []string{
@@ -100,38 +101,78 @@ func castLocation(packet []byte) string {
 
 func castSearchLocations(ctx context.Context) ([]string, castDiscoverDiag) {
 	d := castDiscoverDiag{}
-	bind := []net.IP{nil}
-	if addresses, err := net.InterfaceAddrs(); err == nil {
-		for _, address := range addresses {
-			if network, ok := address.(*net.IPNet); ok {
-				if ip := network.IP.To4(); ip != nil && !ip.IsLoopback() {
-					bind = append(bind, ip)
-					d.LocalIPs = append(d.LocalIPs, ip.String())
+	type bindTarget struct {
+		ip    net.IP
+		label string
+	}
+	var lan, skipped []bindTarget
+
+	// 优先按接口枚举：能拿到接口标志，识别并跳过 VPN/隧道（PointToPoint）网卡，
+	// 避免 SSDP 组播从隧道口发出、或回包被 VPN 路由截走。
+	if ifaces, err := net.Interfaces(); err == nil {
+		for _, ifc := range ifaces {
+			if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+				continue
+			}
+			addrs, _ := ifc.Addrs()
+			for _, a := range addrs {
+				if n, ok := a.(*net.IPNet); ok {
+					ip := n.IP.To4()
+					if ip == nil || ip.IsLoopback() {
+						continue
+					}
+					label := fmt.Sprintf("%s=%s", ifc.Name, ip)
+					t := bindTarget{ip: ip, label: label}
+					if ifc.Flags&net.FlagPointToPoint != 0 {
+						skipped = append(skipped, t)
+						d.Skipped = append(d.Skipped, fmt.Sprintf("%s(vpn)=%s", ifc.Name, ip))
+					} else {
+						lan = append(lan, t)
+						d.LocalIPs = append(d.LocalIPs, label)
+					}
+				}
+			}
+		}
+	} else {
+		// 退回：拿不到接口标志时按地址枚举，全部当作可用口。
+		if addresses, err := net.InterfaceAddrs(); err == nil {
+			for _, address := range addresses {
+				if network, ok := address.(*net.IPNet); ok {
+					if ip := network.IP.To4(); ip != nil && !ip.IsLoopback() {
+						lan = append(lan, bindTarget{ip: ip, label: ip.String()})
+						d.LocalIPs = append(d.LocalIPs, ip.String())
+					}
 				}
 			}
 		}
 	}
+	// 真实 LAN 口一个都没枚举到时，把被跳过的隧道口也纳入兜底，避免彻底不发。
+	if len(lan) == 0 && len(skipped) > 0 {
+		lan = skipped
+		d.Skipped = nil
+	}
+
 	deadline := time.Now().Add(3 * time.Second)
-	target := &net.UDPAddr{IP: net.IPv4(239, 255, 255, 250), Port: 1900}
+	group := &net.UDPAddr{IP: net.IPv4(239, 255, 255, 250), Port: 1900}
 	var mu sync.Mutex
-	var group sync.WaitGroup
+	var wg sync.WaitGroup
 	found := map[string]bool{}
-	for _, ip := range bind {
-		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ip})
+	for _, t := range lan {
+		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: t.ip})
 		if err != nil {
 			continue
 		}
 		d.BindCount++
-		group.Add(1)
+		wg.Add(1)
 		go func() {
-			defer group.Done()
+			defer wg.Done()
 			defer conn.Close()
 			stop := context.AfterFunc(ctx, func() { _ = conn.SetReadDeadline(time.Now()) })
 			defer stop()
 			_ = conn.SetReadDeadline(deadline)
 			burst := func() {
 				for _, search := range castSearchTargets {
-					_, _ = conn.WriteToUDP(castSearch(search), target)
+					_, _ = conn.WriteToUDP(castSearch(search), group)
 				}
 			}
 			burst()
@@ -152,7 +193,7 @@ func castSearchLocations(ctx context.Context) ([]string, castDiscoverDiag) {
 			}
 		}()
 	}
-	group.Wait()
+	wg.Wait()
 	locations := make([]string, 0, len(found))
 	for location := range found {
 		locations = append(locations, location)

@@ -150,9 +150,11 @@ class _CastDevicesState extends State<_CastDevices> {
   String? _formatCastDiag(Map<String, Object?>? d) {
     if (d == null) return null;
     final ips = (d['localIps'] as List? ?? const []).join(',');
+    final skip = (d['skipped'] as List? ?? const []).join(',');
     final fail = (d['describeFail'] as List? ?? const []).join('; ');
     return '本机IP=$ips 绑定=${d['bindCount']} 应答=${d['answers']} '
         '描述地址=${d['locations']} 解析成功=${d['describeOk']}'
+        '${skip.isNotEmpty ? ' 跳过VPN=$skip' : ''}'
         '${fail.isNotEmpty ? ' 失败=$fail' : ''}';
   }
 
