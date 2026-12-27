@@ -1,16 +1,16 @@
 import Flutter
 import UIKit
-import MediaPlayer
+import AVKit
+import AVFoundation
 
 /// AirPlay 路由按钮平台视图工厂。
 ///
 /// Dart 侧用 `UiKitView(viewType: "duanju/airplay_route")` 嵌入；原生承载一个
-/// MPVolumeView，隐藏音量滑条，只保留系统 AirPlay / 外接显示器路由按钮，
-/// 点击弹出系统输出设备选择器（投影仪 / 电视 / 音箱）。
+/// `AVRoutePickerView`（iOS 11+ 现代 AirPlay 选择器，替代旧 MPVolumeView），
+/// 点击弹出系统输出设备选择器（投影仪 / 电视 / 音箱），优先列出视频设备。
 ///
 /// 诊断用途：工厂持有最近创建的视图引用，供 `duanju/airplay_route` 的 `probe`
-/// 回传「工厂是否被调用、视图尺寸、是否挂载到窗口、内部子视图数」，用于在真机
-/// 上区分「平台视图没挂上」还是「MPVolumeView 路由钮没渲染」。
+/// 回传「工厂是否被调用、视图尺寸、是否挂载到窗口、选择器是否可用、内部子视图数」。
 final class AirPlayRouteButtonFactory: NSObject, FlutterPlatformViewFactory {
   static var lastView: AirPlayRouteButtonView?
 
@@ -38,7 +38,7 @@ final class AirPlayRouteButtonFactory: NSObject, FlutterPlatformViewFactory {
 
 final class AirPlayRouteButtonView: NSObject, FlutterPlatformView {
   let container: UIView
-  let volume: MPVolumeView
+  let routePicker: AVRoutePickerView
 
   init(frame: CGRect) {
     let bounds = frame.width > 0 && frame.height > 0
@@ -46,11 +46,22 @@ final class AirPlayRouteButtonView: NSObject, FlutterPlatformView {
       : CGRect(x: 0, y: 0, width: 44, height: 44)
     container = UIView(frame: bounds)
     container.backgroundColor = .clear
-    volume = MPVolumeView(frame: bounds)
-    volume.showsVolumeSlider = false
-    volume.backgroundColor = .clear
-    volume.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    container.addSubview(volume)
+    routePicker = AVRoutePickerView(frame: bounds)
+    // 优先把支持视频输出的设备（电视 / 投影仪）排到选择器前面。
+    routePicker.prioritizesVideoDevices = true
+    // 深色弹层背景下用白色图标，选中态用系统蓝。
+    routePicker.tintColor = .white
+    routePicker.activeTintColor = .systemBlue
+    routePicker.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    container.addSubview(routePicker)
+    // 确保音频会话允许 AirPlay 输出，否则系统枚举不到无线路由。
+    let session = AVAudioSession.sharedInstance()
+    try? session.setCategory(
+      .playback,
+      mode: .moviePlayback,
+      options: [.allowAirPlay]
+    )
+    try? session.setActive(true)
   }
 
   func view() -> UIView { container }
@@ -62,7 +73,8 @@ final class AirPlayRouteButtonView: NSObject, FlutterPlatformView {
       "width": Double(container.bounds.width),
       "height": Double(container.bounds.height),
       "attached": container.window != nil,
-      "subviews": volume.subviews.count,
+      "enabled": routePicker.isRoutePickerEnabled,
+      "subviews": routePicker.subviews.count,
     ]
   }
 }

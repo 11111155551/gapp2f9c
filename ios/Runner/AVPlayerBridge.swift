@@ -172,7 +172,7 @@ final class AvInstance {
         currentTag = tag
         next = nil
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .moviePlayback)
+        try? session.setCategory(.playback, mode: .moviePlayback, options: [.allowAirPlay])
         try? session.setActive(true)
 
         let options: [String: Any] = ["AVURLAssetHTTPHeaderFieldsKey": headers]
