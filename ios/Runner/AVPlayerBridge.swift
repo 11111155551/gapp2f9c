@@ -247,7 +247,7 @@ final class AvInstance {
             .first(where: { $0.assetTrack?.mediaType == .video })?
             .assetTrack?.naturalSize ?? .zero
         let nserr = item?.error as? NSError
-        let assetUrl = (item?.asset as? AVURLAsset)?.url?.absoluteString ?? ""
+        let assetUrl = (item?.asset as? AVURLAsset)?.url.absoluteString ?? ""
         return [
             "engine": "avplayer",
             "playing": player.rate > 0,
