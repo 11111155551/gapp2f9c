@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/huin/goupnp"
+	"github.com/huin/goupnp/httpu"
+	"github.com/huin/goupnp/ssdp"
 	"golang.org/x/net/html/charset"
 )
 
@@ -99,6 +101,31 @@ func castLocation(packet []byte) string {
 		}
 	}
 	return ""
+}
+
+// castLanIPs 枚举可对外发包的真实局域网 IPv4（跳过 VPN/隧道、环回、未起接口）。
+// goupnp 顶层发现会把所有组播口聚合，VPN 隧道口发组播会 no route to host，
+// 这里只取 LAN 口，绑给 httpu 客户端出口。
+func castLanIPs() []string {
+	var ips []string
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ips
+	}
+	for _, ifc := range ifaces {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 || ifc.Flags&net.FlagPointToPoint != 0 {
+			continue
+		}
+		addrs, _ := ifc.Addrs()
+		for _, a := range addrs {
+			if n, ok := a.(*net.IPNet); ok {
+				if ip := n.IP.To4(); ip != nil && !ip.IsLoopback() {
+					ips = append(ips, ip.String())
+				}
+			}
+		}
+	}
+	return ips
 }
 
 // castLocalNetDiag 枚举本机非 VPN/隧道 IPv4 口并做 UDP 自环自检，
@@ -321,39 +348,67 @@ func castDeviceFromRoot(root *goupnp.RootDevice, loc *url.URL) (castDevice, bool
 
 func (engine *nativeEngine) castDiscover(ctx context.Context) ([]castDevice, castDiscoverDiag) {
 	diag := castLocalNetDiag()
+	lanIPs := castLanIPs()
 
-	// 成熟 UPnP/DLNA 库 goupnp：SSDP 发现 + 设备描述解析一体完成。
 	searchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	found, err := goupnp.DiscoverDevicesCtx(searchCtx, "ssdp:all")
-	if err != nil && len(found) == 0 {
-		reason := strings.TrimSpace(err.Error())
-		if len(reason) > 120 {
-			reason = reason[:120]
+
+	// 只在真实 LAN 口建 goupnp HTTPU 客户端，避开 VPN/隧道口——
+	// 顶层 DiscoverDevicesCtx 会聚合所有组播口，VPN 口发组播报 no route to host 并拖累整体。
+	var clients []httpu.ClientInterfaceCtx
+	var closers []func()
+	for _, ip := range lanIPs {
+		c, err := httpu.NewHTTPUClientAddr(ip)
+		if err != nil {
+			continue
 		}
-		diag.DescribeFail = append(diag.DescribeFail, "发现失败: "+reason)
+		clients = append(clients, c)
+		closers = append(closers, func() { _ = c.Close() })
+	}
+	defer func() {
+		for _, closeFn := range closers {
+			closeFn()
+		}
+	}()
+
+	var responses []*http.Response
+	if len(clients) == 0 {
+		diag.DescribeFail = append(diag.DescribeFail, "未取到可用局域网网卡（已跳过 VPN/隧道口）")
+	} else {
+		client := httpu.NewMultiClientCtx(clients)
+		res, err := ssdp.RawSearch(searchCtx, client, "ssdp:all", 3)
+		if err != nil && len(res) == 0 {
+			reason := strings.TrimSpace(err.Error())
+			if len(reason) > 120 {
+				reason = reason[:120]
+			}
+			diag.DescribeFail = append(diag.DescribeFail, "发现失败: "+reason)
+		}
+		responses = res
 	}
 
 	known := map[string]castDevice{}
 	items := []castDevice{}
 	seenControls := map[string]bool{}
-	for _, m := range found {
-		if m.Location == nil {
+	for _, resp := range responses {
+		loc, err := resp.Location()
+		if err != nil || loc == nil {
 			continue
 		}
 		diag.Answers++
-		if m.Root == nil {
+		root, err := goupnp.DeviceByURLCtx(searchCtx, loc)
+		if err != nil || root == nil {
 			reason := "描述解析失败"
-			if m.Err != nil {
-				reason = strings.TrimSpace(m.Err.Error())
+			if err != nil {
+				reason = strings.TrimSpace(err.Error())
 			}
 			if len(reason) > 120 {
 				reason = reason[:120]
 			}
-			diag.DescribeFail = append(diag.DescribeFail, m.Location.String()+" → "+reason)
+			diag.DescribeFail = append(diag.DescribeFail, loc.String()+" → "+reason)
 			continue
 		}
-		device, ok := castDeviceFromRoot(m.Root, m.Location)
+		device, ok := castDeviceFromRoot(root, loc)
 		if !ok {
 			continue
 		}
