@@ -642,10 +642,14 @@ func (engine *nativeEngine) castStatus(ctx context.Context, device castDevice) (
 	// 个别设备在停止/切换瞬间拒绝 GetPositionInfo（701），此时只报
 	// 播放状态、进度归零，不要让整次轮询失败触发重连提示。
 	position, _ := castInvoke(ctx, device, "GetPositionInfo")
+	engine.cast.mu.Lock()
+	push := engine.cast.pushInfo
+	engine.cast.mu.Unlock()
 	return map[string]any{
 		"state":      castState(transport["CurrentTransportState"]),
 		"positionMs": castMilliseconds(position["RelTime"]),
 		"durationMs": castMilliseconds(position["TrackDuration"]),
+		"push":       push,
 	}, nil
 }
 
@@ -776,6 +780,10 @@ func (engine *nativeEngine) castPlay(ctx context.Context, input nativeInput) (an
 			}
 		}
 		address = origin + localURL.EscapedPath()
+		stream.lanMu.Lock()
+		stream.lanHits = 0
+		stream.lanLast = ""
+		stream.lanMu.Unlock()
 		if strings.HasSuffix(local, ".m3u8") {
 			contentType = "application/vnd.apple.mpegurl"
 		}
@@ -824,6 +832,21 @@ func (engine *nativeEngine) castPlay(ctx context.Context, input nativeInput) (an
 	engine.cast.mu.Lock()
 	engine.cast.pushInfo += " | Play 已下发"
 	engine.cast.mu.Unlock()
+	// 中转模式：起播后给投影几秒拉流窗口，回传局域网入站请求计数，
+	// 区分投影没连过来（AP 隔离/URL 不可达）与拉到流但解不了封装。
+	if direct == "" {
+		go func() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(2500 * time.Millisecond):
+			}
+			h, last := stream.lanFeedStats()
+			engine.cast.mu.Lock()
+			engine.cast.pushInfo += fmt.Sprintf(" | LAN入站=%d 最后=%s", h, last)
+			engine.cast.mu.Unlock()
+		}()
+	}
 	if input.StartMS > 0 {
 		engine.castResume(ctx, device, input.StartMS)
 	}

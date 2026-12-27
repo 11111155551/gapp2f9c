@@ -321,6 +321,7 @@ class _CastPageState extends State<CastPage> {
   bool _polling = false;
   bool _leaving = false;
   bool _intent = true;
+  String? _castDiag;
 
   PlaybackSession get _session => widget.session;
   List<Episode> get _episodes => _session.detail.episodes;
@@ -449,6 +450,8 @@ class _CastPageState extends State<CastPage> {
       setState(() {
         _state = status.state;
         _error = null;
+        final push = widget.repository.lastCastDiag?['push'];
+        _castDiag = push is String && push.isNotEmpty ? '推送=$push' : null;
       });
       if (ended && _index + 1 < _episodes.length) {
         _play(_index + 1);
@@ -571,6 +574,12 @@ class _CastPageState extends State<CastPage> {
                             error,
                             textAlign: TextAlign.center,
                             style: TextStyle(color: colors.error),
+                          ),
+                        if (_castDiag case final diag?)
+                          Text(
+                            diag,
+                            textAlign: TextAlign.center,
+                            style: muted.copyWith(fontSize: 12),
                           ),
                         Slider(
                           value: shown,

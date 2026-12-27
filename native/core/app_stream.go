@@ -89,6 +89,11 @@ type nativeStreamServer struct {
 	lan        *http.Server
 	lanPort    int
 	lanListen  string
+	// 局域网（投影/电视）入站喂流请求计数与最后一条记录，用于诊断
+	// 「SOAP 已下发但投影不出画」：区分投影根本没连过来 vs 拉到流解不了。
+	lanMu   sync.Mutex
+	lanHits int
+	lanLast string
 }
 
 func (stream *nativeStreamServer) lanOrigin(device string) (string, error) {
@@ -122,6 +127,13 @@ func (stream *nativeStreamServer) lanClose() {
 		_ = stream.lan.Close()
 		stream.lan = nil
 	}
+}
+
+// lanFeedStats 返回局域网（非本机回环）入站喂流请求计数与最后一条记录。
+func (stream *nativeStreamServer) lanFeedStats() (int, string) {
+	stream.lanMu.Lock()
+	defer stream.lanMu.Unlock()
+	return stream.lanHits, stream.lanLast
 }
 
 func (session *nativeStreamSession) lanPlaylist(request *http.Request, body string) string {
@@ -482,6 +494,13 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 	if request.Method != http.MethodGet && request.Method != http.MethodHead {
 		writer.WriteHeader(http.StatusMethodNotAllowed)
 		return
+	}
+	remote := request.RemoteAddr
+	if !strings.HasPrefix(remote, "127.0.0.1") {
+		stream.lanMu.Lock()
+		stream.lanHits++
+		stream.lanLast = remote + " " + request.Method + " " + request.URL.Path
+		stream.lanMu.Unlock()
 	}
 	parts := strings.Split(strings.Trim(request.URL.Path, "/"), "/")
 	if len(parts) != 2 {

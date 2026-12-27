@@ -822,6 +822,11 @@ class NativeRepository extends AppRepository {
   @override
   Future<CastStatus> castStatus() async {
     final result = await _call({'action': 'cast', 'command': 'status'});
+    final push = result['push'];
+    if (push is String && push.isNotEmpty) {
+      lastCastDiag = Map<String, Object?>.from(lastCastDiag ?? const {})
+        ..['push'] = push;
+    }
     return (
       state: result['state'] as String? ?? 'stopped',
       position: intValue(result['positionMs']) / 1000,
