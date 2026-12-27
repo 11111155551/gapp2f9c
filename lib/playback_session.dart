@@ -559,6 +559,17 @@ class PlaybackSession extends ChangeNotifier {
   bool get localFailure => _localFailure;
   bool get loginRequired => _loginRequired;
 
+  /// 当前队列播放器的诊断快照（AVPlayer/ExoPlayer 有实现；mpv 返回 null）。
+  Future<Map<String, Object?>?> currentDiagnostics() async {
+    final queue = _queuePlayer;
+    if (queue == null) return null;
+    try {
+      return await queue.videoDiagnostics();
+    } catch (_) {
+      return null;
+    }
+  }
+
   bool get verifyRequired => _verifyRequired;
   String? get saveWarning => _saveWarning;
   bool get ready => !_loading && _error == null;

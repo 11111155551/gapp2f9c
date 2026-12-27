@@ -41,6 +41,7 @@ Future<void> startCast(BuildContext context, PlaybackSession session) async {
     context,
     (context) => _CastDevices(
       repository: session.repository,
+      session: session,
       onPick: (device) {
         picked = device;
         Navigator.pop(context);
@@ -66,8 +67,13 @@ Future<void> startCast(BuildContext context, PlaybackSession session) async {
 }
 
 class _CastDevices extends StatefulWidget {
-  const _CastDevices({required this.repository, required this.onPick});
+  const _CastDevices({
+    required this.repository,
+    required this.session,
+    required this.onPick,
+  });
   final AppRepository repository;
+  final PlaybackSession session;
   final ValueChanged<CastDevice> onPick;
 
   @override
@@ -79,6 +85,7 @@ class _CastDevicesState extends State<_CastDevices> {
   bool _searching = false;
   String? _error;
   String? _airplayProbe;
+  String? _engineProbe;
 
   @override
   void initState() {
@@ -86,6 +93,7 @@ class _CastDevicesState extends State<_CastDevices> {
     unawaited(_search());
     if (Platform.isIOS) {
       Future.delayed(const Duration(milliseconds: 600), _probeAirplay);
+      Future.delayed(const Duration(milliseconds: 600), _probeEngine);
     }
   }
 
@@ -106,6 +114,29 @@ class _CastDevicesState extends State<_CastDevices> {
       });
     } catch (e) {
       if (mounted) setState(() => _airplayProbe = '通道异常: $e');
+    }
+  }
+
+  Future<void> _probeEngine() async {
+    if (!Platform.isIOS) return;
+    try {
+      final engine = widget.session.activeEngineLabel;
+      final diag = await widget.session.currentDiagnostics();
+      if (!mounted) return;
+      if (diag == null) {
+        setState(() => _engineProbe = '内核=$engine（无诊断）');
+        return;
+      }
+      final playing = diag['playing'] == true;
+      final error = diag['itemError'];
+      final errorText = error is String && error.isNotEmpty ? ' 错误=$error' : '';
+      setState(() {
+        _engineProbe = '内核=$engine 在播=$playing 视频轨=${diag['videoTracks']} '
+            '音频轨=${diag['audioTracks']} 尺寸=${diag['width']}x${diag['height']} '
+            '帧=${diag['framesPumped']}$errorText';
+      });
+    } catch (e) {
+      if (mounted) setState(() => _engineProbe = '内核诊断异常: $e');
     }
   }
 
@@ -169,6 +200,17 @@ class _CastDevicesState extends State<_CastDevices> {
                   padding: const EdgeInsets.only(top: 4),
                   child: Text(
                     _airplayProbe!,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              if (_engineProbe != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text(
+                    _engineProbe!,
                     style: TextStyle(
                       fontSize: 11,
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
