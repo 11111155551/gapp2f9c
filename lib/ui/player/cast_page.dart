@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../app_language.dart';
 import '../../core_bridge.dart';
@@ -28,6 +29,9 @@ Widget airPlayRouteButton() => Platform.isIOS
         ),
       )
     : const SizedBox.shrink();
+
+/// 诊断通道：原生回传 AirPlay 平台视图是否创建、尺寸、挂载状态。
+const _airplayChannel = MethodChannel('duanju/airplay_route');
 
 Future<void> startCast(BuildContext context, PlaybackSession session) async {
   session.pause();
@@ -74,11 +78,35 @@ class _CastDevicesState extends State<_CastDevices> {
   List<CastDevice> _devices = const [];
   bool _searching = false;
   String? _error;
+  String? _airplayProbe;
 
   @override
   void initState() {
     super.initState();
     unawaited(_search());
+    if (Platform.isIOS) {
+      Future.delayed(const Duration(milliseconds: 600), _probeAirplay);
+    }
+  }
+
+  Future<void> _probeAirplay() async {
+    if (!Platform.isIOS) return;
+    try {
+      final r = await _airplayChannel.invokeMethod<Map<Object?, Object?>>('probe');
+      if (!mounted) return;
+      setState(() {
+        if (r == null) {
+          _airplayProbe = '未回传';
+        } else if (r['created'] != true) {
+          _airplayProbe = '工厂未被调用：平台视图没挂上';
+        } else {
+          _airplayProbe =
+              '已创建 ${r['width']}×${r['height']} 挂载=${r['attached']} 子视图=${r['subviews']}';
+        }
+      });
+    } catch (e) {
+      if (mounted) setState(() => _airplayProbe = '通道异常: $e');
+    }
   }
 
   Future<void> _search() async {
@@ -94,6 +122,7 @@ class _CastDevicesState extends State<_CastDevices> {
       if (mounted) setState(() => _error = '$error');
     }
     if (mounted) setState(() => _searching = false);
+    if (Platform.isIOS) unawaited(_probeAirplay());
   }
 
   Widget _message(String text) => Center(
@@ -125,11 +154,27 @@ class _CastDevicesState extends State<_CastDevices> {
       if (Platform.isIOS)
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(tr('AirPlay 投到电视/投影仪')),
-              airPlayRouteButton(),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(tr('AirPlay 投到电视/投影仪')),
+                  airPlayRouteButton(),
+                ],
+              ),
+              if (_airplayProbe != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    _airplayProbe!,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
             ],
           ),
         ),

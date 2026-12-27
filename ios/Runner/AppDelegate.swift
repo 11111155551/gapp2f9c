@@ -44,7 +44,24 @@ import MediaPlayer
       )
     }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "AirPlayRoute") {
-      registrar.register(AirPlayRouteButtonFactory(), withId: "duanju/airplay_route")
+      let factory = AirPlayRouteButtonFactory()
+      registrar.register(factory, withId: "duanju/airplay_route")
+      // 诊断：回传平台视图是否被创建、尺寸、挂载状态，供 Dart 投屏页显示。
+      let airplayChannel = FlutterMethodChannel(
+        name: "duanju/airplay_route",
+        binaryMessenger: registrar.messenger()
+      )
+      airplayChannel.setMethodCallHandler { call, result in
+        guard call.method == "probe" else {
+          result(FlutterMethodNotImplemented)
+          return
+        }
+        if let view = AirPlayRouteButtonFactory.lastView {
+          result(view.probe())
+        } else {
+          result(["created": false])
+        }
+      }
     }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "MediaControls") {
       mediaControls = MediaControls(messenger: registrar.messenger())
