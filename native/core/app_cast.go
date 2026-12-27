@@ -40,6 +40,8 @@ type nativeCast struct {
 	active  bool
 	// 上次成功设置的设备音量，GetVolume 不可用时作增减基准；-1 为未知。
 	volume int
+	// 最近一次推送（SetAVTransportURI/Play）的过程诊断，供发现页回传定位。
+	pushInfo string
 }
 
 type castDescriptionDevice struct {
@@ -81,6 +83,8 @@ type castDiscoverDiag struct {
 	// no route to host，退化为对本网段逐 IP 单播 M-SEARCH 收集设备描述地址。
 	UnicastTried  int `json:"unicastTried"`
 	UnicastFound  int `json:"unicastFound"`
+	// 最近一次推送过程诊断（控制地址/媒体地址/SOAP 结果）。
+	Push string `json:"push"`
 }
 
 var castSearchTargets = []string{
@@ -535,6 +539,7 @@ func (engine *nativeEngine) castDiscover(ctx context.Context) ([]castDevice, cas
 		known[engine.cast.device.ID] = engine.cast.device
 	}
 	engine.cast.devices = known
+	diag.Push = engine.cast.pushInfo
 	engine.cast.mu.Unlock()
 	return items, diag
 }
@@ -745,8 +750,10 @@ func (engine *nativeEngine) castPlay(ctx context.Context, input nativeInput) (an
 	var token string
 	address := direct
 	contentType := "video/mp4"
+	streamMode := "直推"
 	if direct == "" {
 		// 中转：本机起明文会话喂给投影仪。
+		streamMode = "本机中转"
 		control, err := url.Parse(device.control)
 		if err != nil {
 			return nil, err
@@ -775,6 +782,9 @@ func (engine *nativeEngine) castPlay(ctx context.Context, input nativeInput) (an
 	} else if strings.HasSuffix(direct, ".m3u8") {
 		contentType = "application/vnd.apple.mpegurl"
 	}
+	engine.cast.mu.Lock()
+	engine.cast.pushInfo = fmt.Sprintf("控制地址=%s 模式=%s 媒体=%s 类型=%s", device.control, streamMode, address, contentType)
+	engine.cast.mu.Unlock()
 	if wasActive {
 		_, _ = castInvoke(ctx, previous, "Stop")
 		stream.nativeRelease(previousToken)
@@ -789,6 +799,9 @@ func (engine *nativeEngine) castPlay(ctx context.Context, input nativeInput) (an
 		// 设备还停在上一条媒体的异常状态时先 Stop 再重试一次。
 		_, _ = castInvoke(ctx, device, "Stop")
 		if _, err := castInvoke(ctx, device, "SetAVTransportURI", "CurrentURI", address, "CurrentURIMetaData", metadata); err != nil {
+			engine.cast.mu.Lock()
+			engine.cast.pushInfo += " | SetAVTransportURI 失败: " + strings.TrimSpace(err.Error())
+			engine.cast.mu.Unlock()
 			engine.castRelease()
 			return nil, err
 		}
@@ -801,10 +814,16 @@ func (engine *nativeEngine) castPlay(ctx context.Context, input nativeInput) (an
 		case <-time.After(600 * time.Millisecond):
 		}
 		if _, err := castInvoke(ctx, device, "Play", "Speed", "1"); err != nil {
+			engine.cast.mu.Lock()
+			engine.cast.pushInfo += " | Play 失败: " + strings.TrimSpace(err.Error())
+			engine.cast.mu.Unlock()
 			engine.castRelease()
 			return nil, err
 		}
 	}
+	engine.cast.mu.Lock()
+	engine.cast.pushInfo += " | Play 已下发"
+	engine.cast.mu.Unlock()
 	if input.StartMS > 0 {
 		engine.castResume(ctx, device, input.StartMS)
 	}
