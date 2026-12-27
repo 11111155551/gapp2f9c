@@ -91,9 +91,14 @@ type nativeStreamServer struct {
 	lanListen  string
 	// 局域网（投影/电视）入站喂流请求计数与最后一条记录，用于诊断
 	// 「SOAP 已下发但投影不出画」：区分投影根本没连过来 vs 拉到流解不了。
-	lanMu   sync.Mutex
-	lanHits int
-	lanLast string
+	// 最后一条额外记录返回给投影的状态码、字节数、封装类型，区分
+	// 中转返回错误/空 vs 流已流出但投影解码不兼容。
+	lanMu          sync.Mutex
+	lanHits        int
+	lanLast        string
+	lanLastStatus  int
+	lanLastBytes   int64
+	lanLastType    string
 }
 
 func (stream *nativeStreamServer) lanOrigin(device string) (string, error) {
@@ -133,7 +138,35 @@ func (stream *nativeStreamServer) lanClose() {
 func (stream *nativeStreamServer) lanFeedStats() (int, string) {
 	stream.lanMu.Lock()
 	defer stream.lanMu.Unlock()
-	return stream.lanHits, stream.lanLast
+	if stream.lanLast == "" {
+		return 0, ""
+	}
+	s := stream.lanLast
+	if stream.lanLastStatus != 0 {
+		s += fmt.Sprintf(" status=%d bytes=%d", stream.lanLastStatus, stream.lanLastBytes)
+		if t := stream.lanLastType; t != "" {
+			s += " type=" + t
+		}
+	}
+	return stream.lanHits, s
+}
+
+// lanRecorder 包裹写给投影的 ResponseWriter，记录状态码与写入字节数。
+type lanRecorder struct {
+	http.ResponseWriter
+	status int
+	bytes  int64
+}
+
+func (w *lanRecorder) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *lanRecorder) Write(b []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(b)
+	w.bytes += int64(n)
+	return n, err
 }
 
 func (session *nativeStreamSession) lanPlaylist(request *http.Request, body string) string {
@@ -500,7 +533,19 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 		stream.lanMu.Lock()
 		stream.lanHits++
 		stream.lanLast = remote + " " + request.Method + " " + request.URL.Path
+		stream.lanLastStatus = 0
+		stream.lanLastBytes = 0
+		stream.lanLastType = ""
 		stream.lanMu.Unlock()
+		rec := &lanRecorder{ResponseWriter: writer, status: http.StatusOK}
+		defer func() {
+			stream.lanMu.Lock()
+			stream.lanLastStatus = rec.status
+			stream.lanLastBytes = rec.bytes
+			stream.lanLastType = strings.TrimSpace(rec.Header().Get("Content-Type"))
+			stream.lanMu.Unlock()
+		}()
+		writer = rec
 	}
 	parts := strings.Split(strings.Trim(request.URL.Path, "/"), "/")
 	if len(parts) != 2 {
