@@ -42,6 +42,9 @@ type nativeCast struct {
 	volume int
 	// 最近一次推送（SetAVTransportURI/Play）的过程诊断，供发现页回传定位。
 	pushInfo string
+	// GENA 事件订阅句柄：SUBSCRIBE 拿到的 SID 与回调地址；空表示未订阅。
+	eventSID      string
+	eventCallback string
 }
 
 type castDescriptionDevice struct {
@@ -655,6 +658,9 @@ func (engine *nativeEngine) castStatus(ctx context.Context, device castDevice) (
 		if h, last := st.lanFeedStats(); h > 0 || last != "" {
 			push += fmt.Sprintf(" | LAN入站=%d 最后=%s", h, last)
 		}
+		if event := st.castEventSnapshot(); event != "" {
+			push += " | 事件=" + event
+		}
 	}
 	return map[string]any{
 		"state":      castState(transport["CurrentTransportState"]),
@@ -843,10 +849,56 @@ func (engine *nativeEngine) castPlay(ctx context.Context, input nativeInput) (an
 	engine.cast.mu.Lock()
 	engine.cast.pushInfo += " | Play 已下发"
 	engine.cast.mu.Unlock()
+	if stream != nil {
+		engine.castSubscribe(ctx, device, stream)
+	}
 	if input.StartMS > 0 {
 		engine.castResume(ctx, device, input.StartMS)
 	}
 	return map[string]string{"name": device.Name}, nil
+}
+
+// castSubscribe 向渲染器 AVTransport 服务发起 GENA 事件订阅，回调地址指向本机
+// 局域网喂流服务。订阅结果（SID / 失败原因）写进 pushInfo 供真机观测设备是否
+// 支持事件上报。订阅是观测手段：第二阶段再据事件内容闭合遥控器切集。
+func (engine *nativeEngine) castSubscribe(ctx context.Context, device castDevice, stream *nativeStreamServer) {
+	origin, err := stream.lanOrigin(device.control)
+	if err != nil {
+		engine.cast.mu.Lock()
+		engine.cast.pushInfo += " | 事件订阅失败: " + strings.TrimSpace(err.Error())
+		engine.cast.mu.Unlock()
+		return
+	}
+	callback := origin + "/cast/event"
+	request, err := http.NewRequest("SUBSCRIBE", device.control, nil)
+	if err != nil {
+		engine.cast.mu.Lock()
+		engine.cast.pushInfo += " | 事件订阅请求构造失败"
+		engine.cast.mu.Unlock()
+		return
+	}
+	request.Header.Set("CALLBACK", "<"+callback+">")
+	request.Header.Set("NT", "upnp:event")
+	request.Header.Set("TIMEOUT", "Seconds=1800")
+	response, err := castClient.Do(request)
+	if err != nil {
+		engine.cast.mu.Lock()
+		engine.cast.pushInfo += " | 事件订阅连接失败: " + strings.TrimSpace(err.Error())
+		engine.cast.mu.Unlock()
+		return
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		engine.cast.mu.Lock()
+		engine.cast.pushInfo += fmt.Sprintf(" | 事件订阅被拒: HTTP %d", response.StatusCode)
+		engine.cast.mu.Unlock()
+		return
+	}
+	sid := strings.TrimSpace(response.Header.Get("SID"))
+	engine.cast.mu.Lock()
+	engine.cast.eventSID = sid
+	engine.cast.eventCallback = callback
+	engine.cast.mu.Unlock()
 }
 
 func (engine *nativeEngine) castResume(ctx context.Context, device castDevice, startMS int64) {
@@ -889,6 +941,7 @@ func (engine *nativeEngine) castRelease() {
 	engine.cast.mu.Lock()
 	token := engine.cast.token
 	engine.cast.token, engine.cast.active = "", false
+	engine.cast.eventSID, engine.cast.eventCallback = "", ""
 	engine.cast.mu.Unlock()
 	engine.mu.Lock()
 	stream := engine.stream

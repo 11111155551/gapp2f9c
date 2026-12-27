@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -99,6 +100,10 @@ type nativeStreamServer struct {
 	lanLastStatus  int
 	lanLastBytes   int64
 	lanLastType    string
+	// GENA 事件回调观测：最近一次渲染器上报的 LastChange 变量摘要，
+	// 供投屏诊断回显，判断投影是否订阅后主动上报状态/曲目变化。
+	castEventMu sync.Mutex
+	castEvent   string
 }
 
 func (stream *nativeStreamServer) lanOrigin(device string) (string, error) {
@@ -149,6 +154,24 @@ func (stream *nativeStreamServer) lanFeedStats() (int, string) {
 		}
 	}
 	return stream.lanHits, s
+}
+
+// castEventSnapshot 返回最近一次渲染器 GENA 事件上报的变量摘要。
+func (stream *nativeStreamServer) castEventSnapshot() string {
+	stream.castEventMu.Lock()
+	defer stream.castEventMu.Unlock()
+	return stream.castEvent
+}
+
+// recordCastEvent 记录渲染器上报的 LastChange 摘要（截断过长内容）。
+func (stream *nativeStreamServer) recordCastEvent(summary string) {
+	summary = strings.TrimSpace(summary)
+	if len(summary) > 300 {
+		summary = summary[:300]
+	}
+	stream.castEventMu.Lock()
+	stream.castEvent = summary
+	stream.castEventMu.Unlock()
 }
 
 // lanRecorder 包裹写给投影的 ResponseWriter，记录状态码与写入字节数。
@@ -516,6 +539,55 @@ func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStr
 	return nativeNormalizeVOD(strings.Join(output, "\n")), nil
 }
 
+// serveCastEvent 接收渲染器 GENA 事件回调（SUBSCRIBE 后设备 POST LastChange 到本机）。
+// 仅观测记录：解析 property 变量名/值摘要回显到投屏诊断，判断投影是否主动上报状态/曲目变化。
+func (stream *nativeStreamServer) serveCastEvent(writer http.ResponseWriter, request *http.Request) {
+	body, _ := io.ReadAll(io.LimitReader(request.Body, 1<<16))
+	stream.recordCastEvent(castSummarizeLastChange(body))
+	writer.WriteHeader(http.StatusOK)
+}
+
+// castSummarizeLastChange 从 LastChange propertyset XML 提取 property 变量名=值摘要。
+func castSummarizeLastChange(body []byte) string {
+	dec := xml.NewDecoder(bytes.NewReader(body))
+	var parts []string
+	inProperty := false
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch element := tok.(type) {
+		case xml.StartElement:
+			if element.Name.Local == "property" {
+				inProperty = true
+				continue
+			}
+			if inProperty {
+				child := element.Name.Local
+				var text strings.Builder
+				for {
+					t2, err2 := dec.Token()
+					if err2 != nil {
+						break
+					}
+					if c, ok := t2.(xml.CharData); ok {
+						text.Write(c)
+					}
+					if _, ok := t2.(xml.EndElement); ok {
+						break
+					}
+				}
+				if val := strings.TrimSpace(text.String()); val != "" {
+					parts = append(parts, child+"="+val)
+				}
+				inProperty = false
+			}
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
 func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, request *http.Request) {
 	// 代理 handler 里任何 panic 都不能带崩整个 App 进程：
 	// 在线源播放数秒闪退且无崩溃栈，Go panic 是嫌疑之一。
@@ -524,6 +596,10 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 			http.Error(writer, "播放代理异常，请重试", http.StatusBadGateway)
 		}
 	}()
+	if request.Method == http.MethodPost && strings.HasPrefix(request.URL.Path, "/cast/event") {
+		stream.serveCastEvent(writer, request)
+		return
+	}
 	if request.Method != http.MethodGet && request.Method != http.MethodHead {
 		writer.WriteHeader(http.StatusMethodNotAllowed)
 		return
