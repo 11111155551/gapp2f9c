@@ -1048,7 +1048,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                   () => _openPanel(_Panel.episodes),
                   bold: true,
                 ),
-                if (_v3 && castSupported)
+                if (castSupported)
                   _icon(
                     Icons.cast_rounded,
                     tr('投屏'),
@@ -1501,7 +1501,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                       // 小窗/投屏已在全屏表面（顶栏/底胶囊，v3），
                       // 设置表不重复；非 v3 表面无投屏钮，保留唯一入口。
                       showMiniWindow: false,
-                      showCast: !_v3,
+                      showCast: true,
                       onCast: () {
                         _closePanel();
                         unawaited(startCast(context, session));

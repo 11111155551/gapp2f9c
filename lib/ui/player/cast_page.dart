@@ -37,9 +37,9 @@ Future<void> startCast(BuildContext context, PlaybackSession session) async {
   session.pause();
   final navigator = Navigator.of(context);
   CastDevice? picked;
-  // 横屏时屏高是短边，60% 会把设备列表挤出可视区；投屏弹层在横屏拉高到接近全屏，
-  // 竖屏给一个略宽裕的高度。
-  final tall = MediaQuery.orientationOf(context) == Orientation.landscape ? 0.9 : 0.72;
+  // 横屏屏高是短边，弹层高度按自适应上限：内容少就跟着内容收缩，内容超长整段可滚，
+  // 不再锁死固定高度把设备条目挤出可视区。
+  final tall = MediaQuery.orientationOf(context) == Orientation.landscape ? 0.95 : 0.75;
   await showPlayerSheet(
     context,
     (context) => _CastDevices(
@@ -50,6 +50,7 @@ Future<void> startCast(BuildContext context, PlaybackSession session) async {
         Navigator.pop(context);
       },
     ),
+    fitContent: true,
     heightFactor: tall,
   );
   final device = picked;
@@ -249,7 +250,7 @@ class _CastDevicesState extends State<_CastDevices> {
           ),
         ],
       ),
-      Expanded(
+      Flexible(
         child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(0, 4, 0, 20),
           child: Column(

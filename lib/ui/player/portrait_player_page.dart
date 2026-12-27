@@ -454,7 +454,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
       // 小窗在顶栏、投屏在底胶囊（v3），设置表不重复这两行；
       // 非 v3 表面无投屏钮，保留设置表里的唯一入口。
       showMiniWindow: false,
-      showCast: !_v3,
+      showCast: true,
     ),
   );
 
