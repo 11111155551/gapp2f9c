@@ -137,8 +137,13 @@ class _CastDevicesState extends State<_CastDevices> {
         final u = Uri.tryParse(urlRaw);
         if (u != null) urlShow = ' ${u.host}${u.path}';
       }
+      final rate = diag['rate'];
+      final status = diag['itemStatus'];
+      final bufEmpty = diag['bufferEmpty'] == true;
+      final pos = diag['positionMs'];
       setState(() {
-        _engineProbe = '内核=$engine 在播=$playing 视频轨=${diag['videoTracks']} '
+        _engineProbe = '内核=$engine 在播=$playing 速率=$rate 状态=$status '
+            '缓冲空=$bufEmpty 进度=${pos}ms 视频轨=${diag['videoTracks']} '
             '音频轨=${diag['audioTracks']} 尺寸=${diag['width']}x${diag['height']} '
             '帧=${diag['framesPumped']} 码=${diag['errorCode']}$errorText$urlShow';
       });
@@ -152,7 +157,7 @@ class _CastDevicesState extends State<_CastDevices> {
     final ips = (d['localIps'] as List? ?? const []).join(',');
     final skip = (d['skipped'] as List? ?? const []).join(',');
     final fail = (d['describeFail'] as List? ?? const []).join('; ');
-    return '本机IP=$ips 绑定=${d['bindCount']} 应答=${d['answers']} '
+    return '本机IP=$ips 绑定=${d['bindCount']} 自环=${d['selfLoop']} 应答=${d['answers']} '
         '描述地址=${d['locations']} 解析成功=${d['describeOk']}'
         '${skip.isNotEmpty ? ' 跳过VPN=$skip' : ''}'
         '${fail.isNotEmpty ? ' 失败=$fail' : ''}';

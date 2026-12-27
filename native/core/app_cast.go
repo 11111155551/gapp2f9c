@@ -73,6 +73,7 @@ type castDiscoverDiag struct {
 	DescribeOK   int      `json:"describeOk"`
 	DescribeFail []string `json:"describeFail"`
 	Skipped      []string `json:"skipped"`
+	SelfLoop     int      `json:"selfLoop"`
 }
 
 var castSearchTargets = []string{
@@ -150,6 +151,23 @@ func castSearchLocations(ctx context.Context) ([]string, castDiscoverDiag) {
 	if len(lan) == 0 && len(skipped) > 0 {
 		lan = skipped
 		d.Skipped = nil
+	}
+
+	// 本机 UDP 自环自检：与对端无关，先判断 Go UDP 收发栈在本机是否可用。
+	// 自环=0 说明 socket 收发在本机就不通（需换原生网络框架）；自环=1 则栈正常，
+	// 应答=0 是组播出口/对端（投影 DLNA、网络隔离）问题。
+	if selfConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}); err == nil {
+		_ = selfConn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+		if local, ok := selfConn.LocalAddr().(*net.UDPAddr); ok {
+			probe := []byte("SELFLOOP")
+			if _, werr := selfConn.WriteToUDP(probe, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: local.Port}); werr == nil {
+				buf := make([]byte, 64)
+				if n, _, rerr := selfConn.ReadFromUDP(buf); rerr == nil && n > 0 {
+					d.SelfLoop = 1
+				}
+			}
+		}
+		_ = selfConn.Close()
 	}
 
 	deadline := time.Now().Add(3 * time.Second)
