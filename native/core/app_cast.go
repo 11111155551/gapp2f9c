@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/huin/goupnp"
 	"golang.org/x/net/html/charset"
 )
 
@@ -100,7 +101,9 @@ func castLocation(packet []byte) string {
 	return ""
 }
 
-func castSearchLocations(ctx context.Context) ([]string, castDiscoverDiag) {
+// castLocalNetDiag 枚举本机非 VPN/隧道 IPv4 口并做 UDP 自环自检，
+// 填充诊断回显字段（LocalIPs/Skipped/SelfLoop/BindCount），与对端发现无关。
+func castLocalNetDiag() castDiscoverDiag {
 	d := castDiscoverDiag{}
 	type bindTarget struct {
 		ip    net.IP
@@ -108,8 +111,6 @@ func castSearchLocations(ctx context.Context) ([]string, castDiscoverDiag) {
 	}
 	var lan, skipped []bindTarget
 
-	// 优先按接口枚举：能拿到接口标志，识别并跳过 VPN/隧道（PointToPoint）网卡，
-	// 避免 SSDP 组播从隧道口发出、或回包被 VPN 路由截走。
 	if ifaces, err := net.Interfaces(); err == nil {
 		for _, ifc := range ifaces {
 			if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
@@ -135,7 +136,6 @@ func castSearchLocations(ctx context.Context) ([]string, castDiscoverDiag) {
 			}
 		}
 	} else {
-		// 退回：拿不到接口标志时按地址枚举，全部当作可用口。
 		if addresses, err := net.InterfaceAddrs(); err == nil {
 			for _, address := range addresses {
 				if network, ok := address.(*net.IPNet); ok {
@@ -147,14 +147,13 @@ func castSearchLocations(ctx context.Context) ([]string, castDiscoverDiag) {
 			}
 		}
 	}
-	// 真实 LAN 口一个都没枚举到时，把被跳过的隧道口也纳入兜底，避免彻底不发。
 	if len(lan) == 0 && len(skipped) > 0 {
 		lan = skipped
 		d.Skipped = nil
 	}
+	d.BindCount = len(lan)
 
-	// 本机 UDP 自环自检：与对端无关，先判断 Go UDP 收发栈在本机是否可用。
-	// 自环=0 说明 socket 收发在本机就不通（需换原生网络框架）；自环=1 则栈正常，
+	// 本机 UDP 自环自检：自环=0 说明 socket 收发在本机就不通；自环=1 栈正常，
 	// 应答=0 是组播出口/对端（投影 DLNA、网络隔离）问题。
 	if selfConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}); err == nil {
 		_ = selfConn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
@@ -168,6 +167,21 @@ func castSearchLocations(ctx context.Context) ([]string, castDiscoverDiag) {
 			}
 		}
 		_ = selfConn.Close()
+	}
+	return d
+}
+
+func castSearchLocations(ctx context.Context) ([]string, castDiscoverDiag) {
+	d := castLocalNetDiag()
+	type bindTarget struct {
+		ip    net.IP
+		label string
+	}
+	var lan []bindTarget
+	for _, ipStr := range d.LocalIPs {
+		if parsed := net.ParseIP(strings.Split(ipStr, "=")[1]); parsed != nil {
+			lan = append(lan, bindTarget{ip: parsed, label: ipStr})
+		}
 	}
 
 	deadline := time.Now().Add(3 * time.Second)
@@ -280,51 +294,80 @@ func castDescribe(ctx context.Context, location string) (castDevice, error) {
 	return device, nil
 }
 
+// castDeviceFromRoot 从 goupnp 解析出的 UPnP 根设备提取投屏所需的
+// AVTransport / RenderingControl 控制地址，填充既有 castDevice。
+func castDeviceFromRoot(root *goupnp.RootDevice, loc *url.URL) (castDevice, bool) {
+	av := root.Device.FindService("urn:schemas-upnp-org:service:AVTransport:1")
+	if len(av) == 0 || !av[0].ControlURL.Ok {
+		return castDevice{}, false
+	}
+	avSvc := av[0]
+	name := strings.TrimSpace(root.Device.FriendlyName)
+	if name == "" {
+		name = loc.Hostname()
+	}
+	dev := castDevice{
+		ID:      loc.String(),
+		Name:    name,
+		control: avSvc.ControlURL.URL.String(),
+		service: avSvc.ServiceType,
+	}
+	if rc := root.Device.FindService("urn:schemas-upnp-org:service:RenderingControl:1"); len(rc) > 0 && rc[0].ControlURL.Ok {
+		dev.renderingControl = rc[0].ControlURL.URL.String()
+		dev.renderingService = rc[0].ServiceType
+	}
+	return dev, true
+}
+
 func (engine *nativeEngine) castDiscover(ctx context.Context) ([]castDevice, castDiscoverDiag) {
-	locations, diag := castSearchLocations(ctx)
-	if len(locations) == 0 && ctx.Err() == nil {
-		// 第一轮全灭多半是组播被丢或设备刚开机，再搜一轮。
-		second, d2 := castSearchLocations(ctx)
-		locations = second
-		diag.Answers += d2.Answers
-		diag.Locations = len(locations)
+	diag := castLocalNetDiag()
+
+	// 成熟 UPnP/DLNA 库 goupnp：SSDP 发现 + 设备描述解析一体完成。
+	searchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	found, err := goupnp.DiscoverDevicesCtx(searchCtx, "ssdp:all")
+	if err != nil && len(found) == 0 {
+		reason := strings.TrimSpace(err.Error())
+		if len(reason) > 120 {
+			reason = reason[:120]
+		}
+		diag.DescribeFail = append(diag.DescribeFail, "发现失败: "+reason)
 	}
-	devices := make([]castDevice, len(locations))
-	var failMu sync.Mutex
-	var group sync.WaitGroup
-	for index, location := range locations {
-		group.Add(1)
-		go func() {
-			defer group.Done()
-			device, err := castDescribe(ctx, location)
-			devices[index] = device
-			if err != nil {
-				reason := strings.TrimSpace(err.Error())
-				if len(reason) > 120 {
-					reason = reason[:120]
-				}
-				failMu.Lock()
-				diag.DescribeFail = append(diag.DescribeFail, location+" → "+reason)
-				failMu.Unlock()
-			}
-		}()
-	}
-	group.Wait()
+
 	known := map[string]castDevice{}
 	items := []castDevice{}
 	seenControls := map[string]bool{}
-	for _, device := range devices {
-		// 同一设备会以多个描述地址应答 ssdp:all，按控制地址去重，
-		// 否则列表里同一台电视出现好几次。
+	for _, m := range found {
+		if m.Location == nil {
+			continue
+		}
+		diag.Answers++
+		if m.Root == nil {
+			reason := "描述解析失败"
+			if m.Err != nil {
+				reason = strings.TrimSpace(m.Err.Error())
+			}
+			if len(reason) > 120 {
+				reason = reason[:120]
+			}
+			diag.DescribeFail = append(diag.DescribeFail, m.Location.String()+" → "+reason)
+			continue
+		}
+		device, ok := castDeviceFromRoot(m.Root, m.Location)
+		if !ok {
+			continue
+		}
+		// 同一设备会以多个描述地址应答 ssdp:all，按控制地址去重。
 		if device.ID == "" || seenControls[device.control] {
 			continue
 		}
 		seenControls[device.control] = true
 		known[device.ID] = device
 		items = append(items, device)
+		diag.DescribeOK++
 	}
+	diag.Locations = len(items)
 	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
-	diag.DescribeOK = len(items)
 	if len(diag.DescribeFail) > 3 {
 		diag.DescribeFail = diag.DescribeFail[:3]
 	}

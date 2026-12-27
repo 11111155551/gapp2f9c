@@ -9,6 +9,7 @@ require (
 	github.com/bogdanfinn/utls v1.7.8-barnius
 	github.com/bogdanfinn/websocket v1.5.6-barnius
 	github.com/dop251/goja v0.0.0-20261027234916-5f913d1693d9
+	github.com/huin/goupnp v1.3.0
 	github.com/sagernet/sing v0.9.7-0.20261206004712-46da6330808e
 	github.com/sagernet/sing-box v1.14.9
 	github.com/xtls/xray-core v1.260327.0
