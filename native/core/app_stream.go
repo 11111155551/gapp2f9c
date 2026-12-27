@@ -100,6 +100,10 @@ type nativeStreamServer struct {
 	lanLastStatus  int
 	lanLastBytes   int64
 	lanLastType    string
+	// 按封装分类计数：HLS 清单 / 分片 / 密钥，定位「清单拉到了但分片一个都没拉」。
+	lanCountPlaylist int
+	lanCountSegment  int
+	lanCountKey      int
 	// GENA 事件回调观测：最近一次渲染器上报的 LastChange 变量摘要，
 	// 供投屏诊断回显，判断投影是否订阅后主动上报状态/曲目变化。
 	castEventMu sync.Mutex
@@ -107,10 +111,13 @@ type nativeStreamServer struct {
 }
 
 func (stream *nativeStreamServer) lanOrigin(device string) (string, error) {
-	if _, _, err := net.SplitHostPort(device); err != nil {
-		device = net.JoinHostPort(device, "80")
+	// 入参可能是完整 control URL（含 scheme/path）或裸 host:port；
+	// 先抽出 host:port 再做 UDP 拨号探测本机出口地址，避免把整串 URL 当主机名解析。
+	hostport := device
+	if u, err := url.Parse(device); err == nil && u.Host != "" {
+		hostport = u.Host
 	}
-	probe, err := net.Dial("udp4", device)
+	probe, err := net.Dial("udp4", hostport)
 	if err != nil {
 		return "", fmt.Errorf("无法确定本机在局域网中的地址：%w", err)
 	}
@@ -147,6 +154,9 @@ func (stream *nativeStreamServer) lanFeedStats() (int, string) {
 		return 0, ""
 	}
 	s := stream.lanLast
+	if stream.lanCountPlaylist+stream.lanCountSegment+stream.lanCountKey > 0 {
+		s += fmt.Sprintf(" [清单=%d 分片=%d 密钥=%d]", stream.lanCountPlaylist, stream.lanCountSegment, stream.lanCountKey)
+	}
 	if stream.lanLastStatus != 0 {
 		s += fmt.Sprintf(" status=%d bytes=%d", stream.lanLastStatus, stream.lanLastBytes)
 		if t := stream.lanLastType; t != "" {
@@ -619,6 +629,14 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 			stream.lanLastStatus = rec.status
 			stream.lanLastBytes = rec.bytes
 			stream.lanLastType = strings.TrimSpace(rec.Header().Get("Content-Type"))
+			switch ct := stream.lanLastType; {
+			case strings.Contains(ct, "mpegurl"):
+				stream.lanCountPlaylist++
+			case strings.Contains(ct, "octet-stream"):
+				stream.lanCountKey++
+			case strings.HasPrefix(ct, "video/"):
+				stream.lanCountSegment++
+			}
 			stream.lanMu.Unlock()
 		}()
 		writer = rec

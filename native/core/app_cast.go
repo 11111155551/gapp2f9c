@@ -800,6 +800,9 @@ func (engine *nativeEngine) castPlay(ctx context.Context, input nativeInput) (an
 		stream.lanMu.Lock()
 		stream.lanHits = 0
 		stream.lanLast = ""
+		stream.lanCountPlaylist = 0
+		stream.lanCountSegment = 0
+		stream.lanCountKey = 0
 		stream.lanMu.Unlock()
 		if strings.HasSuffix(local, ".m3u8") {
 			contentType = "application/vnd.apple.mpegurl"
