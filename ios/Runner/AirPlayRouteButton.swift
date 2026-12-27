@@ -10,7 +10,7 @@ import AVFoundation
 /// 点击弹出系统输出设备选择器（投影仪 / 电视 / 音箱），优先列出视频设备。
 ///
 /// 诊断用途：工厂持有最近创建的视图引用，供 `duanju/airplay_route` 的 `probe`
-/// 回传「工厂是否被调用、视图尺寸、是否挂载到窗口、选择器是否可用、内部子视图数」。
+/// 回传「工厂是否被调用、视图尺寸、是否挂载到窗口、内部子视图数」。
 final class AirPlayRouteButtonFactory: NSObject, FlutterPlatformViewFactory {
   static var lastView: AirPlayRouteButtonView?
 
@@ -73,7 +73,6 @@ final class AirPlayRouteButtonView: NSObject, FlutterPlatformView {
       "width": Double(container.bounds.width),
       "height": Double(container.bounds.height),
       "attached": container.window != nil,
-      "enabled": routePicker.isRoutePickerEnabled,
       "subviews": routePicker.subviews.count,
     ]
   }

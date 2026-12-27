@@ -101,7 +101,7 @@ class _CastDevicesState extends State<_CastDevices> {
           _airplayProbe = '工厂未被调用：平台视图没挂上';
         } else {
           _airplayProbe =
-              '已创建 ${r['width']}×${r['height']} 挂载=${r['attached']} 可用=${r['enabled']} 子视图=${r['subviews']}';
+              '已创建 ${r['width']}×${r['height']} 挂载=${r['attached']} 子视图=${r['subviews']}';
         }
       });
     } catch (e) {
