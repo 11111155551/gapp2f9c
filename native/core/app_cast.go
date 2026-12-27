@@ -77,6 +77,10 @@ type castDiscoverDiag struct {
 	DescribeFail []string `json:"describeFail"`
 	Skipped      []string `json:"skipped"`
 	SelfLoop     int      `json:"selfLoop"`
+	// 单播网段兜底：组播出站在裁剪栈无法指定组播接口、iOS 多接口下可能
+	// no route to host，退化为对本网段逐 IP 单播 M-SEARCH 收集设备描述地址。
+	UnicastTried  int `json:"unicastTried"`
+	UnicastFound  int `json:"unicastFound"`
 }
 
 var castSearchTargets = []string{
@@ -101,6 +105,95 @@ func castLocation(packet []byte) string {
 		}
 	}
 	return ""
+}
+
+// castUnicastSearchMessage 构造单播 M-SEARCH 报文，HOST 头填目的设备地址
+// （组播报文里 HOST 固定为 239.255.255.250:1900，单播时按规范替换）。
+func castUnicastSearchMessage(target, host string) []byte {
+	return []byte("M-SEARCH * HTTP/1.1\r\nHOST: " + host + ":1900\r\n" +
+		"MAN: \"ssdp:discover\"\r\nMX: 2\r\nST: " + target + "\r\n\r\n")
+}
+
+// castUnicastSearch 对本机所在 /24 网段逐 IP 单播发 M-SEARCH，收 SSDP 应答里的
+// LOCATION 描述地址。组播在裁剪栈无法指定组播出接口、iOS 多接口下可能
+// no route to host，单播到直连网段走 Wi-Fi 口更可靠。返回去重后的描述地址。
+func castUnicastSearch(ctx context.Context, lanIPs []string) ([]string, castDiscoverDiag) {
+	var diag castDiscoverDiag
+	if len(lanIPs) == 0 {
+		return nil, diag
+	}
+	our := net.ParseIP(lanIPs[0]).To4()
+	if our == nil {
+		return nil, diag
+	}
+	prefix := fmt.Sprintf("%d.%d.%d", our[0], our[1], our[2])
+
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero})
+	if err != nil {
+		diag.DescribeFail = append(diag.DescribeFail, "单播扫描开UDP失败: "+strings.TrimSpace(err.Error()))
+		return nil, diag
+	}
+	defer conn.Close()
+
+	searchCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+	_ = conn.SetReadDeadline(time.Now().Add(2500 * time.Millisecond))
+
+	var mu sync.Mutex
+	found := map[string]bool{}
+	var wg sync.WaitGroup
+
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, _, readErr := conn.ReadFromUDP(buf)
+			if readErr != nil {
+				return
+			}
+			if loc := castLocation(buf[:n]); loc != "" {
+				mu.Lock()
+				if !found[loc] {
+					found[loc] = true
+				}
+				mu.Unlock()
+			}
+		}
+	}()
+
+	for i := 1; i <= 254; i++ {
+		addr := fmt.Sprintf("%s.%d", prefix, i)
+		if addr == our.String() {
+			continue
+		}
+		diag.UnicastTried++
+		wg.Add(1)
+		go func(host string) {
+			defer wg.Done()
+			select {
+			case <-searchCtx.Done():
+				return
+			default:
+			}
+			dst := &net.UDPAddr{IP: net.ParseIP(host), Port: 1900}
+			for _, target := range castSearchTargets {
+				_, _ = conn.WriteToUDP(castUnicastSearchMessage(target, host), dst)
+			}
+		}(addr)
+	}
+	wg.Wait()
+
+	// 留出少量时间让最后一批应答落库，再统一汇总。
+	select {
+	case <-searchCtx.Done():
+	case <-time.After(400 * time.Millisecond):
+	}
+
+	diag.UnicastFound = len(found)
+	locations := make([]string, 0, len(found))
+	for loc := range found {
+		locations = append(locations, loc)
+	}
+	return locations, diag
 }
 
 // castLanIPs 枚举可对外发包的真实局域网 IPv4（跳过 VPN/隧道、环回、未起接口）。
@@ -353,17 +446,17 @@ func (engine *nativeEngine) castDiscover(ctx context.Context) ([]castDevice, cas
 	searchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	// 只在真实 LAN 口建 goupnp HTTPU 客户端，避开 VPN/隧道口——
-	// 顶层 DiscoverDevicesCtx 会聚合所有组播口，VPN 口发组播报 no route to host 并拖累整体。
+	// 组播：goupnp 客户端绑全网 :0，让内核按组播路由选出接口。裁剪栈导出不了
+	// SetMulticastInterface，绑单播 IP 在 iOS 多接口下反而可能 no route to host。
+	var multicastLocs []*url.URL
 	var clients []httpu.ClientInterfaceCtx
 	var closers []func()
-	for _, ip := range lanIPs {
-		c, err := httpu.NewHTTPUClientAddr(ip)
-		if err != nil {
-			continue
+	if len(lanIPs) > 0 {
+		c, err := httpu.NewHTTPUClient()
+		if err == nil {
+			clients = append(clients, c)
+			closers = append(closers, func() { _ = c.Close() })
 		}
-		clients = append(clients, c)
-		closers = append(closers, func() { _ = c.Close() })
 	}
 	defer func() {
 		for _, closeFn := range closers {
@@ -371,7 +464,6 @@ func (engine *nativeEngine) castDiscover(ctx context.Context) ([]castDevice, cas
 		}
 	}()
 
-	var responses []*http.Response
 	if len(clients) == 0 {
 		diag.DescribeFail = append(diag.DescribeFail, "未取到可用局域网网卡（已跳过 VPN/隧道口）")
 	} else {
@@ -384,17 +476,29 @@ func (engine *nativeEngine) castDiscover(ctx context.Context) ([]castDevice, cas
 			}
 			diag.DescribeFail = append(diag.DescribeFail, "发现失败: "+reason)
 		}
-		responses = res
+		for _, resp := range res {
+			if loc, locErr := resp.Location(); locErr == nil && loc != nil {
+				multicastLocs = append(multicastLocs, loc)
+			}
+		}
+	}
+
+	// 单播网段兜底：组播出站受限时，对本网段逐 IP 单播 M-SEARCH 收集描述地址。
+	uniLocs, uniDiag := castUnicastSearch(searchCtx, lanIPs)
+	diag.UnicastTried = uniDiag.UnicastTried
+	diag.UnicastFound = uniDiag.UnicastFound
+	allLocs := make([]*url.URL, 0, len(multicastLocs)+len(uniLocs))
+	allLocs = append(allLocs, multicastLocs...)
+	for _, raw := range uniLocs {
+		if loc, err := url.Parse(raw); err == nil && loc != nil && loc.Scheme == "http" {
+			allLocs = append(allLocs, loc)
+		}
 	}
 
 	known := map[string]castDevice{}
 	items := []castDevice{}
 	seenControls := map[string]bool{}
-	for _, resp := range responses {
-		loc, err := resp.Location()
-		if err != nil || loc == nil {
-			continue
-		}
+	for _, loc := range allLocs {
 		diag.Answers++
 		root, err := goupnp.DeviceByURLCtx(searchCtx, loc)
 		if err != nil || root == nil {

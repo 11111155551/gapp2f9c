@@ -157,8 +157,11 @@ class _CastDevicesState extends State<_CastDevices> {
     final ips = (d['localIps'] as List? ?? const []).join(',');
     final skip = (d['skipped'] as List? ?? const []).join(',');
     final fail = (d['describeFail'] as List? ?? const []).join('; ');
+    final uniTried = d['unicastTried'];
+    final uniFound = d['unicastFound'];
     return '本机IP=$ips 绑定=${d['bindCount']} 自环=${d['selfLoop']} 应答=${d['answers']} '
         '描述地址=${d['locations']} 解析成功=${d['describeOk']}'
+        '${uniTried != null ? ' 单播扫描=$uniTried 单播应答=$uniFound' : ''}'
         '${skip.isNotEmpty ? ' 跳过VPN=$skip' : ''}'
         '${fail.isNotEmpty ? ' 失败=$fail' : ''}';
   }
