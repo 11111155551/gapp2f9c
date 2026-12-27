@@ -450,7 +450,7 @@ class _CastPageState extends State<CastPage> {
       setState(() {
         _state = status.state;
         _error = null;
-        final push = widget.repository.lastCastDiag?['push'];
+        final push = widget.session.repository.lastCastDiag?['push'];
         _castDiag = push is String && push.isNotEmpty ? '推送=$push' : null;
       });
       if (ended && _index + 1 < _episodes.length) {
