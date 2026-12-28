@@ -141,6 +141,7 @@ final class AvInstance {
         self.registry = registry
         self.bridge = bridge
         player.allowsExternalPlayback = true
+        player.usesExternalPlaybackWhileExternalScreenIsActive = true
         attachAirPlayLayer()
     }
 
@@ -265,6 +266,8 @@ final class AvInstance {
             "errorDomain": nserr?.domain ?? "",
             "assetUrl": assetUrl,
             "bufferEmpty": item?.isPlaybackBufferEmpty ?? false,
+            "externalActive": player.isExternalPlaybackActive,
+            "allowsExternal": player.allowsExternalPlayback,
             "framesPumped": framesPumped,
             "copiedCount": texture.copiedCount,
             "lastBufferW": texture.lastBufferW,
