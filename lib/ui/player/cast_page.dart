@@ -34,7 +34,9 @@ Widget airPlayRouteButton() => Platform.isIOS
 const _airplayChannel = MethodChannel('duanju/airplay_route');
 
 Future<void> startCast(BuildContext context, PlaybackSession session) async {
-  session.pause();
+  // 注意：这里不能无条件暂停本机播放器。
+  // AirPlay 靠本机播放器实时推流到投影，暂停会导致外部无视频流；
+  // DLNA 直推在选中设备、投影开始拉流后，由 CastPage 暂停本机。
   final navigator = Navigator.of(context);
   CastDevice? picked;
   // 横屏屏高是短边，弹层高度按自适应上限：内容少就跟着内容收缩，内容超长整段可滚，
@@ -391,6 +393,8 @@ class _CastPageState extends State<CastPage> {
           position: position,
         );
         _started = true;
+        // DLNA 直推：投影已开始拉流，暂停本机避免两边同时出声。
+        _session.pause();
       } catch (error) {
         _error = '$error';
       }
