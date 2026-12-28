@@ -560,6 +560,7 @@ class ExternalSubtitle {
 class PlaybackPlan {
   const PlaybackPlan({
     required this.url,
+    this.rawUrl = '',
     this.decryptedUrl = '',
     this.headers = const {},
     this.decryptionKey = '',
@@ -577,6 +578,7 @@ class PlaybackPlan {
     this.subtitles = const [],
   });
   final String url;
+  final String rawUrl;
   final String decryptedUrl;
   final Map<String, String> headers;
   final String decryptionKey;
@@ -595,8 +597,16 @@ class PlaybackPlan {
   bool get hasDanmaku => session.isNotEmpty && danmakuId.isNotEmpty;
   bool get hasAlternative => session.isNotEmpty && routeIndex + 1 < routeCount;
   String get decryptedOrRawUrl => decryptedUrl.isNotEmpty ? decryptedUrl : url;
+  /// 可直连上游的公网直链：无解密密钥且保留了原始地址时非空。
+  /// 系统播放器（AVPlayer）直拉该地址，便于本机起稳并把 URL 交 AirPlay。
+  String get directRawUrl =>
+      decryptionKey.isEmpty &&
+      (rawUrl.startsWith('http://') || rawUrl.startsWith('https://'))
+      ? rawUrl
+      : '';
   factory PlaybackPlan.fromJson(Map<String, dynamic> json) => PlaybackPlan(
     url: json['url'] as String? ?? '',
+    rawUrl: json['rawUrl'] as String? ?? '',
     decryptedUrl: json['decryptedUrl'] as String? ?? '',
     local: json['local'] == true,
     live: json['live'] == true,

@@ -511,10 +511,25 @@ class PlaybackSession extends ChangeNotifier {
   bool get _canFallbackEngine =>
       !_engineFellBack && _nativeFallback != null && _queuePlayer != null;
 
-  String _mediaUrl(Player target, PlaybackPlan plan) =>
-      target.platform is SeamlessQueuePlayer && target.platform is! NativePlayer
-      ? plan.decryptedOrRawUrl
-      : plan.url;
+  String _mediaUrl(Player target, PlaybackPlan plan) {
+    if (target.platform is SeamlessQueuePlayer &&
+        target.platform is! NativePlayer) {
+      // 系统播放器优先直拉上游公网直链（无解密密钥时）；需要本地解密的片
+      // 仍走收编后的明文地址。
+      if (plan.directRawUrl.isNotEmpty) return plan.directRawUrl;
+      return plan.decryptedOrRawUrl;
+    }
+    return plan.url;
+  }
+
+  /// 系统 AVPlayer 原生不支持的直播容器（flv / 直播流），回落 mpv 本机播放。
+  bool _isUnsupportedAvLive(PlaybackPlan plan) {
+    final probe =
+        '${plan.decryptedOrRawUrl} ${plan.rawUrl}'.toLowerCase();
+    return plan.live ||
+        probe.contains('.flv') ||
+        probe.contains('/live/');
+  }
   double _openedAt = 0;
   double _speed = 1;
   int _quality = 0;
@@ -2203,6 +2218,13 @@ class PlaybackSession extends ChangeNotifier {
           return;
         }
         if (plan.url.isEmpty) throw AppFailure(tr('站源未返回播放地址，请重试'));
+        // 系统 AVPlayer 原生不解 flv 直播容器：半糖这类直播不进 AvPlayer，
+        // 直接回落 mpv 本机播放，避免卡在 readyToPlay 但无首帧。
+        if (_player.platform is IOSAvPlayer && _isUnsupportedAvLive(plan)) {
+          _plan = plan;
+          await _fallbackEngine('unsupported_live_container');
+          return;
+        }
         await _configure(player, plan);
         await _limitCache(player, !_engaged);
         await _selectAudio(player, true);

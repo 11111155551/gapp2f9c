@@ -169,6 +169,7 @@ type nativePlan struct {
 	Local           bool              `json:"local"`
 	Live            bool              `json:"live,omitempty"`
 	URL             string            `json:"url"`
+	RawURL          string            `json:"rawUrl,omitempty"`
 	DecryptedURL    string            `json:"decryptedUrl,omitempty"`
 	Headers         map[string]string `json:"headers"`
 	Key             string            `json:"decryptionKey,omitempty"`
