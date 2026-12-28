@@ -147,7 +147,9 @@ class _CastDevicesState extends State<_CastDevices> {
       final bufEmpty = diag['bufferEmpty'] == true;
       final pos = diag['positionMs'];
       setState(() {
-        _engineProbe = '内核=$engine 在播=$playing 速率=$rate 状态=$status '
+        final route = widget.session.playbackRoute;
+        final key = widget.session.hasPlaybackKey ? '有' : '无';
+        _engineProbe = '内核=$engine 链路=$route 密钥=$key 在播=$playing 速率=$rate 状态=$status '
             '缓冲空=$bufEmpty 进度=${pos}ms 视频轨=${diag['videoTracks']} '
             '音频轨=${diag['audioTracks']} 尺寸=${diag['width']}x${diag['height']} '
             '帧=${diag['framesPumped']} 码=${diag['errorCode']}$errorText$urlShow';

@@ -636,6 +636,19 @@ class PlaybackSession extends ChangeNotifier {
   bool get local => _plan?.local == true;
   bool get live => _plan?.live == true;
 
+  /// 诊断/投屏归因：当前片走的播放链路。
+  String get playbackRoute {
+    final p = _plan;
+    if (p == null) return '未知';
+    if (p.decryptionKey.isNotEmpty) return '本机解密';
+    if (p.directRawUrl.isNotEmpty) return '直连上游';
+    final u = p.url;
+    if (u.contains('127.0.0.1') || u.contains('localhost')) return '本机中转';
+    return '上游直链';
+  }
+
+  bool get hasPlaybackKey => _plan?.decryptionKey.isNotEmpty == true;
+
   /// 可选清晰度：当前档不在本集档位表里时也补进去，
   /// 否则菜单里没有任何一项是选中态、看不出当前画质。
   List<int> get qualities {
