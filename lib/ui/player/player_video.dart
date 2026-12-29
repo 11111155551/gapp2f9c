@@ -319,11 +319,13 @@ class _AvVideoState extends State<_AvVideo> {
   void initState() {
     super.initState();
     widget.platform.textureId.addListener(_onChange);
+    widget.platform.surfaceViewId.addListener(_onChange);
   }
 
   @override
   void dispose() {
     widget.platform.textureId.removeListener(_onChange);
+    widget.platform.surfaceViewId.removeListener(_onChange);
     super.dispose();
   }
 
@@ -331,6 +333,17 @@ class _AvVideoState extends State<_AvVideo> {
 
   @override
   Widget build(BuildContext context) {
+    final surfaceId = widget.platform.surfaceViewId.value;
+    if (surfaceId != null) {
+      return IgnorePointer(
+        child: UiKitView(
+          viewType: 'duanju/avplayer_view',
+          layoutDirection: TextDirection.ltr,
+          creationParams: {'playerId': surfaceId},
+          creationParamsCodec: const StandardMessageCodec(),
+        ),
+      );
+    }
     final textureId = widget.platform.textureId.value;
     if (textureId == null) {
       return const ColoredBox(color: Colors.black);

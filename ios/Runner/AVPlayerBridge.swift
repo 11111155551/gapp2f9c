@@ -126,6 +126,11 @@ final class AvInstance {
     private var lastSize: CGSize = .zero
     private var framesPumped: Int = 0
 
+    /// 系统标准播放容器。AVPlayerViewController 被系统自动识别为可外部输出的
+    /// 视频播放器（接管 AirPlay 视频路由 / 控制中心 / 锁屏识别）；本地画面由其内置
+    /// 图层呈现，平台视图工厂把它的 view 嵌进 Flutter 视频位。
+    let playerVC: AVPlayerViewController
+
     init(
         id: Int,
         player: AVPlayer,
@@ -140,6 +145,14 @@ final class AvInstance {
         self.textureId = textureId
         self.registry = registry
         self.bridge = bridge
+        let vc = AVPlayerViewController()
+        vc.player = player
+        vc.showsPlaybackControls = false
+        vc.allowsPictureInPicturePlayback = false
+        if #available(iOS 16.0, *) {
+            vc.videoGravity = .resizeAspect
+        }
+        self.playerVC = vc
         player.allowsExternalPlayback = true
         player.usesExternalPlaybackWhileExternalScreenIsActive = true
         attachAirPlayLayer()
@@ -329,6 +342,10 @@ final class AvInstance {
         hostView?.removeFromSuperview()
         playerLayer = nil
         hostView = nil
+        playerVC.willMove(toParent: nil)
+        playerVC.view.removeFromSuperview()
+        playerVC.removeFromParent()
+        playerVC.player = nil
         if let registry { registry.unregisterTexture(textureId) }
     }
 
@@ -541,7 +558,9 @@ final class AVPlayerBridge {
                 bridge: self
             )
             instances[id] = instance
-            result(["id": id, "useSurfaceView": false, "textureId": textureId])
+            // 方案 A：本地画面由 AVPlayerViewController 内置图层呈现，走平台视图
+            // （surface 路线），不再把视频帧抽到 Flutter 纹理。
+            result(["id": id, "useSurfaceView": true, "textureId": textureId])
 
         case "open":
             guard let id = args["id"] as? Int,

@@ -42,6 +42,10 @@ import MediaPlayer
         messenger: registrar.messenger(),
         registry: registrar.textures(),
       )
+      registrar.register(
+        AvPlayerViewFactory(bridge: avPlayerBridge),
+        withId: "duanju/avplayer_view"
+      )
     }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "AirPlayRoute") {
       let factory = AirPlayRouteButtonFactory()
@@ -254,7 +258,12 @@ final class MediaControls {
     let commands = MPRemoteCommandCenter.shared()
     if targets.isEmpty {
       let session = AVAudioSession.sharedInstance()
-      try? session.setCategory(.playback, mode: .moviePlayback, options: [.allowAirPlay])
+      try? session.setCategory(
+        .playback,
+        mode: .moviePlayback,
+        policy: .longFormVideo,
+        options: [.allowAirPlay]
+      )
       try? session.setActive(true)
       bind(commands.playCommand) { [weak self] _ in self?.send("play") }
       bind(commands.pauseCommand) { [weak self] _ in self?.send("pause") }
