@@ -152,7 +152,15 @@ class _CastDevicesState extends State<_CastDevices> {
         final route = widget.session.playbackRoute;
         final key = widget.session.hasPlaybackKey ? '有' : '无';
         final extActive = diag['externalActive'] == true;
-        _engineProbe = '内核=$engine 链路=$route 密钥=$key 外部=${extActive ? '真' : '假'} 在播=$playing 速率=$rate 状态=$status '
+        final allowsExt = diag['allowsExternal'] == true;
+        final protectedContent = diag['protectedContent'] == true;
+        final hostAttached = diag['hostAttached'] == true;
+        final layerInTree = diag['layerInTree'] == true;
+        final obscured = diag['obscured'] == true;
+        _engineProbe = '内核=$engine 链路=$route 密钥=$key 外部=${extActive ? '真' : '假'} '
+            '允许外部=${allowsExt ? '真' : '假'} 受保护=$protectedContent '
+            '挂载=$hostAttached 层在树=$layerInTree 遮蔽=$obscured '
+            '在播=$playing 速率=$rate 状态=$status '
             '缓冲空=$bufEmpty 进度=${pos}ms 视频轨=${diag['videoTracks']} '
             '音频轨=${diag['audioTracks']} 尺寸=${diag['width']}x${diag['height']} '
             '帧=${diag['framesPumped']} 码=${diag['errorCode']}$errorText$urlShow';

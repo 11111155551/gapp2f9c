@@ -59,6 +59,7 @@ final class AirPlayRouteButtonView: NSObject, FlutterPlatformView {
     try? session.setCategory(
       .playback,
       mode: .moviePlayback,
+      policy: .longFormVideo,
       options: [.allowAirPlay]
     )
     try? session.setActive(true)

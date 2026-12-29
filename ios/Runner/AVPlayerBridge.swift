@@ -147,24 +147,44 @@ final class AvInstance {
 
     // MARK: - AirPlay 后台渲染层
 
-    /// 挂一个移出屏幕的不可见 UIView + AVPlayerLayer，让系统把该播放器识别为
-    /// 可外部 AirPlay 视频输出；不影响本地 Flutter 纹理供帧。
-    private func attachAirPlayLayer() {
+    /// 取当前 key window；兜底退回场景里第一个窗口。
+    private func keyWindow() -> UIWindow? {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first { $0.isKeyWindow }
+            ?? UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first
+    }
+
+    /// 挂一个不可见但真正处在主窗口层级里的 AVPlayerLayer，让系统把该播放器
+    /// 识别为可外部 AirPlay 视频输出；本地画面仍走 Flutter 纹理供帧。
+    /// 可重复调用：已挂载则复用，不重复加 view。
+    private func ensureHostLayer() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            let view = UIView(frame: CGRect(x: -100, y: -100, width: 1, height: 1))
+            if let host = self.hostView, host.window != nil {
+                self.playerLayer?.frame = host.bounds
+                return
+            }
+            guard let window = self.keyWindow() else { return }
+            let view = UIView(frame: window.bounds)
             view.isUserInteractionEnabled = false
+            view.alpha = 0
             let layer = AVPlayerLayer(player: self.player)
             layer.frame = view.bounds
+            layer.videoGravity = .resizeAspect
             view.layer.addSublayer(layer)
-            if let window = UIApplication.shared.connectedScenes
-                .compactMap({ $0 as? UIWindowScene })
-                .flatMap({ $0.windows }).first {
-                window.addSubview(view)
-            }
+            window.addSubview(view)
             self.hostView = view
             self.playerLayer = layer
         }
+    }
+
+    private func attachAirPlayLayer() {
+        ensureHostLayer()
     }
 
     // MARK: - 播放控制
@@ -173,8 +193,16 @@ final class AvInstance {
         currentTag = tag
         next = nil
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .moviePlayback, options: [.allowAirPlay])
+        // 长视频路由策略：让系统把该会话按视频 App 处理，AirPlay 才会推视频而非仅切音频路线。
+        try? session.setCategory(
+            .playback,
+            mode: .moviePlayback,
+            policy: .longFormVideo,
+            options: [.allowAirPlay]
+        )
         try? session.setActive(true)
+        // 播放时兜底确保渲染层已挂进主窗口层级（init 时窗口可能尚未就绪）。
+        ensureHostLayer()
 
         let options: [String: Any] = ["AVURLAssetHTTPHeaderFieldsKey": headers]
         let asset = AVURLAsset(url: url, options: options)
@@ -268,6 +296,10 @@ final class AvInstance {
             "bufferEmpty": item?.isPlaybackBufferEmpty ?? false,
             "externalActive": player.isExternalPlaybackActive,
             "allowsExternal": player.allowsExternalPlayback,
+            "protectedContent": item?.asset?.hasProtectedContent ?? false,
+            "hostAttached": hostView?.window != nil,
+            "layerInTree": playerLayer?.superlayer != nil,
+            "obscured": player.isOutputObscuredDueToInsufficientExternalProtection,
             "framesPumped": framesPumped,
             "copiedCount": texture.copiedCount,
             "lastBufferW": texture.lastBufferW,
