@@ -942,7 +942,12 @@ class PlaybackSession extends ChangeNotifier {
     if (!_playIntent && !controls.owns(this)) return;
     final state = player.state;
     final playing = _playIntent && state.playing;
-    if (!_backgroundPlayback) {
+    // 系统 AvPlayer 跑在 Flutter 平台视图里，media_kit 那套原生媒体信息不归它写；
+    // 前台也上报 NowPlaying（视频类型 + 在播速率），系统路由/控制中心才认得出
+    // 一个正在播的视频播放器，AirPlay 外部视频路由才有可挂的活跃会话。mpv/Exo
+    // 维持原 track 路径，不覆盖各自原生层自管的媒体信息。
+    final useUpdate = _backgroundPlayback || player.platform is IOSAvPlayer;
+    if (!useUpdate) {
       controls.track(this, playing, _mediaCommand);
       return;
     }

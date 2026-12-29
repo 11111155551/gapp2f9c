@@ -205,15 +205,7 @@ final class AvInstance {
     func open(url: URL, headers: [String: String], startMs: Double, play: Bool, tag: String?) {
         currentTag = tag
         next = nil
-        let session = AVAudioSession.sharedInstance()
-        // 长视频路由策略：让系统把该会话按视频 App 处理，AirPlay 才会推视频而非仅切音频路线。
-        try? session.setCategory(
-            .playback,
-            mode: .moviePlayback,
-            policy: .longFormVideo,
-            options: [.allowAirPlay]
-        )
-        try? session.setActive(true)
+        activatePlaybackSession()
         // 播放时兜底确保渲染层已挂进主窗口层级（init 时窗口可能尚未就绪）。
         ensureHostLayer()
 
@@ -227,6 +219,25 @@ final class AvInstance {
             player.seek(to: CMTime(seconds: startMs / 1000.0, preferredTimescale: 600))
         }
         if play { player.play() }
+    }
+
+    /// 把音频会话落到 playback 类别：绕过 Ring/Silent 静音拨杆，并允许 AirPlay
+    /// 输出。先 deactivate 再重设类别，避免在已激活会话上带 policy 的重载抛错被
+    /// `try?` 吞掉、类别停留在默认 soloAmbient（表现为静音拨杆压声、系统按 ambient
+    /// 路由不推视频）。不带 longFormVideo policy，对齐 Apple 长视频示例最简写法。
+    private func activatePlaybackSession() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        do {
+            try session.setCategory(.playback, mode: .moviePlayback, options: [.allowAirPlay])
+        } catch {
+            NSLog("[AvPlayer] setCategory failed: \(error)")
+        }
+        do {
+            try session.setActive(true)
+        } catch {
+            NSLog("[AvPlayer] setActive failed: \(error)")
+        }
     }
 
     func play() { player.play() }
@@ -313,6 +324,9 @@ final class AvInstance {
             "hostAttached": hostView?.window != nil,
             "layerInTree": playerLayer?.superlayer != nil,
             "obscured": player.isOutputObscuredDueToInsufficientExternalProtection,
+            "sessionCategory": AVAudioSession.sharedInstance().category.rawValue,
+            "outputRoute": AVAudioSession.sharedInstance().currentRoute.outputs
+                .map { $0.portType.rawValue }.joined(separator: ","),
             "framesPumped": framesPumped,
             "copiedCount": texture.copiedCount,
             "lastBufferW": texture.lastBufferW,

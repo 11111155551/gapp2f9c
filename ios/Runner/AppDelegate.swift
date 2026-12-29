@@ -258,12 +258,8 @@ final class MediaControls {
     let commands = MPRemoteCommandCenter.shared()
     if targets.isEmpty {
       let session = AVAudioSession.sharedInstance()
-      try? session.setCategory(
-        .playback,
-        mode: .moviePlayback,
-        policy: .longFormVideo,
-        options: [.allowAirPlay]
-      )
+      try? session.setActive(false, options: .notifyOthersOnDeactivation)
+      try? session.setCategory(.playback, mode: .moviePlayback, options: [.allowAirPlay])
       try? session.setActive(true)
       bind(commands.playCommand) { [weak self] _ in self?.send("play") }
       bind(commands.pauseCommand) { [weak self] _ in self?.send("pause") }

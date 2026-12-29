@@ -53,11 +53,22 @@ private final class AvPlayerHostView: UIView {
 
     private func attachParentIfNeeded() {
         guard let vc = playerVC, vc.parent == nil else { return }
-        guard let parent = nearestViewController() else { return }
+        // 平台视图内 responder 链通常找不到父控制器；回退到 key window 的
+        // rootViewController 作为正规父控制器，完成 containment，系统才会把
+        // 这个 AVPlayerViewController 识别为可外部输出的标准播放器。
+        let parent = nearestViewController() ?? fallbackRootViewController()
+        guard let parent else { return }
         parent.addChild(vc)
         vc.view.frame = bounds
         vc.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         vc.didMove(toParent: parent)
+    }
+
+    private func fallbackRootViewController() -> UIViewController? {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first { $0.isKeyWindow }?.rootViewController
     }
 
     private func nearestViewController() -> UIViewController? {
