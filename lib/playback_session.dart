@@ -514,9 +514,10 @@ class PlaybackSession extends ChangeNotifier {
   String _mediaUrl(Player target, PlaybackPlan plan) {
     if (target.platform is SeamlessQueuePlayer &&
         target.platform is! NativePlayer) {
-      // 系统播放器优先直拉上游公网直链（无解密密钥时）；需要本地解密的片
-      // 仍走收编后的明文地址。
+      // 系统播放器优先直拉上游公网直链（无解密密钥时）；中转/加密片用局域网起源
+      // 喂流（AirPlay 投影自拉流可达）；都没有再退回本机回环明文地址。
       if (plan.directRawUrl.isNotEmpty) return plan.directRawUrl;
+      if (plan.lanUrl.isNotEmpty) return plan.lanUrl;
       return plan.decryptedOrRawUrl;
     }
     return plan.url;

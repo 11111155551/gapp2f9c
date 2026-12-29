@@ -131,6 +131,16 @@ func (engine *nativeEngine) nativeOpenPlayback(ctx context.Context, choice nativ
 	if len(media.CENCKey) > 0 {
 		plan.DecryptedURL = plan.URL + "?decrypt=1"
 	}
+	// 派生局域网起源喂流地址给 AvPlayer（AirPlay 投影自拉流）；本机 mpv 仍走回环 plan.URL。
+	if lanBase := stream.lanSelfBase(); lanBase != "" && plan.URL != "" {
+		path := strings.TrimPrefix(plan.URL, stream.address)
+		if lanURL := lanBase + path; lanURL != lanBase {
+			if len(media.CENCKey) > 0 {
+				lanURL += "?decrypt=1"
+			}
+			plan.LanURL = lanURL
+		}
+	}
 	choice.created = time.Now()
 	engine.registerPlayback(plan.Session, choice, stream)
 	if err := ctx.Err(); err != nil {

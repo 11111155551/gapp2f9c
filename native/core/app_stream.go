@@ -123,18 +123,40 @@ func (stream *nativeStreamServer) lanOrigin(device string) (string, error) {
 	}
 	host := probe.LocalAddr().(*net.UDPAddr).IP.String()
 	_ = probe.Close()
-	stream.mu.Lock()
-	defer stream.mu.Unlock()
-	if stream.lan == nil {
-		listener, err := net.Listen("tcp4", stream.lanListen)
-		if err != nil {
-			return "", fmt.Errorf("无法开启局域网投屏服务：%w", err)
-		}
-		stream.lan = &http.Server{Handler: http.HandlerFunc(stream.nativeServe), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
-		stream.lanPort = listener.Addr().(*net.TCPAddr).Port
-		go func(server *http.Server) { _ = server.Serve(listener) }(stream.lan)
+	if err := stream.ensureLan(); err != nil {
+		return "", err
 	}
 	return "http://" + net.JoinHostPort(host, strconv.Itoa(stream.lanPort)), nil
+}
+
+// ensureLan 确保局域网（0.0.0.0）喂流 listener 已开启；DLNA 中转与 AvPlayer 外部喂流共用。
+func (stream *nativeStreamServer) ensureLan() error {
+	stream.mu.Lock()
+	defer stream.mu.Unlock()
+	if stream.lan != nil {
+		return nil
+	}
+	listener, err := net.Listen("tcp4", stream.lanListen)
+	if err != nil {
+		return fmt.Errorf("无法开启局域网投屏服务：%w", err)
+	}
+	stream.lan = &http.Server{Handler: http.HandlerFunc(stream.nativeServe), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+	stream.lanPort = listener.Addr().(*net.TCPAddr).Port
+	go func(server *http.Server) { _ = server.Serve(listener) }(stream.lan)
+	return nil
+}
+
+// lanSelfBase 返回本机局域网 IP + lan 端口的 http 起源；无可达 LAN IP 时返回空串。
+// AvPlayer 用它生成投屏设备可达的喂流地址：AirPlay 会把 AVPlayerItem 的媒体 URL 交给
+// 投屏设备自己拉流，回环 127.0.0.1 投影访问不到，局域网起源投影才可拉。
+func (stream *nativeStreamServer) lanSelfBase() string {
+	if err := stream.ensureLan(); err != nil {
+		return ""
+	}
+	for _, ip := range castLanIPs() {
+		return "http://" + net.JoinHostPort(ip, strconv.Itoa(stream.lanPort))
+	}
+	return ""
 }
 
 func (stream *nativeStreamServer) lanClose() {

@@ -562,6 +562,7 @@ class PlaybackPlan {
     required this.url,
     this.rawUrl = '',
     this.decryptedUrl = '',
+    this.lanUrl = '',
     this.headers = const {},
     this.decryptionKey = '',
     this.quality = 0,
@@ -580,6 +581,8 @@ class PlaybackPlan {
   final String url;
   final String rawUrl;
   final String decryptedUrl;
+  /// 局域网起源喂流地址（投影可达），AvPlayer 走 AirPlay 时优先；为空退回回环/直链。
+  final String lanUrl;
   final Map<String, String> headers;
   final String decryptionKey;
   final int quality;
@@ -608,6 +611,7 @@ class PlaybackPlan {
     url: json['url'] as String? ?? '',
     rawUrl: json['rawUrl'] as String? ?? '',
     decryptedUrl: json['decryptedUrl'] as String? ?? '',
+    lanUrl: json['lanUrl'] as String? ?? '',
     local: json['local'] == true,
     live: json['live'] == true,
     headers: (json['headers'] as Map? ?? {}).map(

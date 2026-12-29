@@ -171,6 +171,9 @@ type nativePlan struct {
 	URL             string            `json:"url"`
 	RawURL          string            `json:"rawUrl,omitempty"`
 	DecryptedURL    string            `json:"decryptedUrl,omitempty"`
+	// LanURL 是局域网起源的喂流地址（投影可达），供 AvPlayer 走 AirPlay 外部拉流；
+	// 为空表示本机无可达 LAN 地址，退回本机回环喂流。
+	LanURL          string            `json:"lanUrl,omitempty"`
 	Headers         map[string]string `json:"headers"`
 	Key             string            `json:"decryptionKey,omitempty"`
 	Quality         int               `json:"quality"`
