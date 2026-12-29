@@ -296,7 +296,7 @@ final class AvInstance {
             "bufferEmpty": item?.isPlaybackBufferEmpty ?? false,
             "externalActive": player.isExternalPlaybackActive,
             "allowsExternal": player.allowsExternalPlayback,
-            "protectedContent": item?.asset?.hasProtectedContent ?? false,
+            "protectedContent": item?.asset.hasProtectedContent ?? false,
             "hostAttached": hostView?.window != nil,
             "layerInTree": playerLayer?.superlayer != nil,
             "obscured": player.isOutputObscuredDueToInsufficientExternalProtection,
