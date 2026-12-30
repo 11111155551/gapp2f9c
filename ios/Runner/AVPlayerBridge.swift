@@ -119,6 +119,9 @@ final class AvInstance {
     private var disposed = false
     private var lastSize: CGSize = .zero
     private var framesPumped: Int = 0
+    /// 外部视频播放（AirPlay）激活状态观察：外部会话起来后保持播放器在播，
+    /// 避免外部会话期间被任一路径暂停、导致投影只建链不出流。
+    private var externalPlaybackObserver: NSKeyValueObservation?
 
     /// 系统标准播放容器。AVPlayerViewController 被系统自动识别为可外部输出的
     /// 视频播放器（接管 AirPlay 视频路由 / 控制中心 / 锁屏识别）；本地画面由其内置
@@ -149,6 +152,13 @@ final class AvInstance {
         self.playerVC = vc
         player.allowsExternalPlayback = true
         player.usesExternalPlaybackWhileExternalScreenIsActive = true
+        // AirPlay 外部会话激活时，若播放器停在 0 速，主动恢复播放，保证外部有实时流。
+        externalPlaybackObserver = player.observe(\.isExternalPlaybackActive, options: [.new]) { [weak self] player, _ in
+            guard let self, !self.disposed, player.isExternalPlaybackActive else { return }
+            if let item = player.currentItem, item.status == .readyToPlay, player.rate == 0 {
+                player.play()
+            }
+        }
     }
 
     // MARK: - 播放控制
@@ -173,12 +183,13 @@ final class AvInstance {
     /// 把音频会话落到 playback 类别：绕过 Ring/Silent 静音拨杆，并允许 AirPlay
     /// 输出。先 deactivate 再重设类别，避免在已激活会话上带 policy 的重载抛错被
     /// `try?` 吞掉、类别停留在默认 soloAmbient（表现为静音拨杆压声、系统按 ambient
-    /// 路由不推视频）。不带 longFormVideo policy，对齐 Apple 长视频示例最简写法。
+    /// 路由不推视频）。policy 用 longFormVideo 配对 Info.plist 的 LongFormVideo：
+    /// 不设此策略的视频内容会被留在本机，即便系统在把长视频路由到 AirPlay 也不外推。
     private func activatePlaybackSession() {
         let session = AVAudioSession.sharedInstance()
         try? session.setActive(false, options: .notifyOthersOnDeactivation)
         do {
-            try session.setCategory(.playback, mode: .moviePlayback, options: [.allowAirPlay])
+            try session.setCategory(.playback, mode: .moviePlayback, policy: .longFormVideo, options: [.allowAirPlay])
         } catch {
             NSLog("[AvPlayer] setCategory failed: \(error)")
         }
@@ -293,6 +304,8 @@ final class AvInstance {
     func dispose() {
         guard !disposed else { return }
         disposed = true
+        externalPlaybackObserver?.invalidate()
+        externalPlaybackObserver = nil
         displayLink?.invalidate()
         displayLink = nil
         if let timeObserver { player.removeTimeObserver(timeObserver) }

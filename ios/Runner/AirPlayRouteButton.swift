@@ -55,10 +55,10 @@ final class AirPlayRouteButtonView: NSObject, FlutterPlatformView {
     routePicker.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     container.addSubview(routePicker)
     // 确保音频会话允许 AirPlay 输出，否则系统枚举不到无线路由。先 deactivate 再
-    // 重设类别，避免在已激活会话上带 policy 的重载抛错被吞；不带 longFormVideo policy。
+    // 重设类别，避免在已激活会话上带 policy 的重载抛错被吞；policy 用 longFormVideo。
     let session = AVAudioSession.sharedInstance()
     try? session.setActive(false, options: .notifyOthersOnDeactivation)
-    try? session.setCategory(.playback, mode: .moviePlayback, options: [.allowAirPlay])
+    try? session.setCategory(.playback, mode: .moviePlayback, policy: .longFormVideo, options: [.allowAirPlay])
     try? session.setActive(true)
   }
 
