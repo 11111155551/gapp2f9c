@@ -1103,10 +1103,8 @@ class SettingsSection extends StatelessWidget {
                 : null,
           ),
           if (mode == 'manual')
-            SettingsTile(
-              title: tr('代理地址'),
-              subtitle: tr('支持 HTTP、HTTPS、SOCKS5；仅保存在本机，不进入配置备份'),
-              value: settings!.proxyUrl.isEmpty ? tr('未设置') : tr('已设置'),
+            _ProxyAddressTile(
+              settings: settings!,
               enabled: editable,
               onTap: () => _editProxy(context, settings),
             ),
@@ -1885,6 +1883,70 @@ class _PrefChips<T> extends StatelessWidget {
             ),
           ),
       ],
+    );
+  }
+}
+
+/// 「代理地址」一行。
+///
+/// 内置内核跑起来后会强制把请求路由到 `socks5://127.0.0.1:<实际端口>`，
+/// 而实际端口在首选端口被占用时会临时让位（31600 → 31602 …）。以前内核
+/// 把这个新端口回写进「代理地址」，用户看到的是地址自己变了、随后又连不上。
+/// 这里改成：内核在跑就只读显示内核真正使用的端口，关掉代理后才允许手填。
+class _ProxyAddressTile extends StatefulWidget {
+  const _ProxyAddressTile({
+    required this.settings,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final ResourceSettings settings;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  State<_ProxyAddressTile> createState() => _ProxyAddressTileState();
+}
+
+class _ProxyAddressTileState extends State<_ProxyAddressTile> {
+  bool _running = false;
+  int _port = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  Future<void> _load() async {
+    try {
+      final state = await AppScope.of(context).repository.proxyAgentStatus();
+      if (!mounted) return;
+      setState(() {
+        _running = state.enabled && state.running;
+        _port = state.port;
+      });
+    } catch (_) {
+      // 内核状态取不到就按「未运行」处理，保持原来的手填入口可用。
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_running && _port > 0) {
+      return SettingsTile(
+        title: tr('代理地址'),
+        subtitle: tr('内核运行中，端口由内核自动接管；关掉代理后才能手填'),
+        value: 'socks5://127.0.0.1:$_port',
+        enabled: false,
+      );
+    }
+    return SettingsTile(
+      title: tr('代理地址'),
+      subtitle: tr('支持 HTTP、HTTPS、SOCKS5；仅保存在本机，不进入配置备份'),
+      value: widget.settings.proxyUrl.isEmpty ? tr('未设置') : tr('已设置'),
+      enabled: widget.enabled,
+      onTap: widget.onTap,
     );
   }
 }

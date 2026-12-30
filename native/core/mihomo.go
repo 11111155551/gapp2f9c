@@ -139,7 +139,7 @@ func (m *mihomoManager) logLocked(line string) {
 	if len(line) > 512 {
 		line = line[:512]
 	}
-	m.logs = append(m.logs, time.Now().Format("15:04:05")+" "+line)
+	m.logs = append(m.logs, proxyLogStamp()+" "+line)
 	if len(m.logs) > 200 {
 		m.logs = m.logs[len(m.logs)-200:]
 	}

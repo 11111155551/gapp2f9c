@@ -98,6 +98,16 @@ const proxyNodeProbeTarget = "1.1.1.1:443"
 // errProxyNodeDown 表示「不是这个站的问题，是当前节点连不上」。
 var errProxyNodeDown = errors.New("当前节点连不上，请在「网络与代理」里测速或换一个节点")
 
+// proxyLogClock 是代理日志用的时区。iOS 侧进程拿到的 time.Now() 常是 UTC，
+// 直接显示会让用户看到「日志时间一直停在凌晨」，与实际操作对不上；
+// 统一按东八区打戳，和手机状态栏一致。
+var proxyLogClock = time.FixedZone("CST", 8*3600)
+
+// proxyLogStamp 返回日志行首的「时:分:秒」。
+func proxyLogStamp() string {
+	return time.Now().In(proxyLogClock).Format("15:04:05")
+}
+
 const (
 	proxyAgentDefaultPort = 31600
 	proxyAgentMaxNodes    = 2000
@@ -257,12 +267,16 @@ type proxyAgentStatus struct {
 }
 
 type proxyAgent struct {
-	mu        sync.Mutex
-	engine    *nativeEngine
-	settings  proxyAgentSettings
-	loaded    bool
-	listener  net.Listener
-	running   bool
+	mu       sync.Mutex
+	engine   *nativeEngine
+	settings proxyAgentSettings
+	loaded   bool
+	listener net.Listener
+	running  bool
+	// port 是本次真正绑上的监听端口。settings.Port 是用户的首选端口，
+	// 首选端口被占时会临时让位到别的端口监听，但不回写 settings.Port，
+	// 否则用户手填的地址会被静默改掉、下次启动又往后挪一格。
+	port      int
 	startedAt time.Time
 	lastError string
 	logs      []string
@@ -472,7 +486,7 @@ func (agent *proxyAgent) note(message string) {
 	if agent.engine != nil && agent.engine.downloader != nil && !agent.engine.downloader.loggingOn() {
 		return
 	}
-	agent.logs = append(agent.logs, time.Now().Format("15:04:05")+" "+message)
+	agent.logs = append(agent.logs, proxyLogStamp()+" "+message)
 	if len(agent.logs) > 500 {
 		agent.logs = agent.logs[len(agent.logs)-500:]
 	}
@@ -1578,7 +1592,7 @@ func (agent *proxyAgent) recoverIfDown() proxyAgentStatus {
 	agent.mu.Lock()
 	enabled := agent.settings.Enabled
 	hasNodes := len(agent.settings.Nodes) > 0
-	port := agent.settings.Port
+	port := agent.activePortLocked()
 	agent.mu.Unlock()
 	if !enabled || !hasNodes {
 		return agent.status()
@@ -1596,6 +1610,19 @@ func (agent *proxyAgent) recoverIfDown() proxyAgentStatus {
 	return agent.status()
 }
 
+// activePortLocked 返回此刻真正在监听的端口：运行中用实际绑上的端口，
+// 没运行时回落到用户的首选端口。界面显示、探活、订阅拉取都用它，
+// 这样首选端口被占而临时让位时，「代理地址」也不会和实际端口错位。
+func (agent *proxyAgent) activePortLocked() int {
+	if agent.running && agent.port > 0 {
+		return agent.port
+	}
+	if agent.settings.Port >= 1024 && agent.settings.Port <= 65535 {
+		return agent.settings.Port
+	}
+	return proxyAgentDefaultPort
+}
+
 func (agent *proxyAgent) status() proxyAgentStatus {
 	agent.mu.Lock()
 	defer agent.mu.Unlock()
@@ -1607,7 +1634,7 @@ func (agent *proxyAgent) statusLocked() proxyAgentStatus {
 		Running:            agent.running,
 		Enabled:            agent.settings.Enabled,
 		Testing:            agent.speedTesting,
-		Port:               agent.settings.Port,
+		Port:               agent.activePortLocked(),
 		WebPort:            agent.webPort,
 		SubscriptionURL:    agent.settings.SubscriptionURL,
 		SubscriptionName:   agent.settings.SubscriptionName,
@@ -1665,21 +1692,18 @@ func (agent *proxyAgent) start() error {
 	return agent.startLocked()
 }
 
-func (agent *proxyAgent) startLocked() error {
-	if agent.running {
-		return nil
-	}
-	if _, err := agent.selectedNodeLocked(); err != nil {
-		return err
-	}
-	agent.settingsMuPrepareLocked()
-	agent.startTrafficFlusherLocked()
-	port := agent.settings.Port
-	if port < 1024 || port > 65535 {
-		port = proxyAgentDefaultPort
-	}
-	var listener net.Listener
-	var err error
+// listenAgentPort 在 127.0.0.1 上给代理内核找一个监听端口。
+//
+// 先试用户的首选端口；被占用就往后挪，最多挪 11 格。返回的 port 是真正
+// 绑上的端口，调用方只把它记在 agent.port 上，**不写回 settings.Port**：
+// 首选端口冲突一次就把用户手填的地址改掉，会让「代理地址」和实际端口错位，
+// 而且每次启动都再往后挪一格（31600 → 31602 → …）。
+func listenAgentPort(preferred int) (net.Listener, int, error) {
+	port := preferred
+	var (
+		listener net.Listener
+		err      error
+	)
 	for attempt := 0; attempt < 12; attempt++ {
 		listener, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 		if err == nil {
@@ -1694,23 +1718,48 @@ func (agent *proxyAgent) startLocked() error {
 		}
 	}
 	if err != nil || listener == nil {
-		agent.lastError = "本地端口不可用"
-		return errors.New(agent.lastError)
+		return nil, 0, err
 	}
 	if address, ok := listener.Addr().(*net.TCPAddr); ok {
 		port = address.Port
 	}
+	return listener, port, nil
+}
+
+func (agent *proxyAgent) startLocked() error {
+	if agent.running {
+		return nil
+	}
+	if _, err := agent.selectedNodeLocked(); err != nil {
+		return err
+	}
+	agent.settingsMuPrepareLocked()
+	agent.startTrafficFlusherLocked()
+	preferred := agent.settings.Port
+	if preferred < 1024 || preferred > 65535 {
+		preferred = proxyAgentDefaultPort
+	}
+	listener, port, err := listenAgentPort(preferred)
+	if err != nil || listener == nil {
+		agent.lastError = fmt.Sprintf("本地端口 %d 不可用，请关闭占用它的程序或换一个端口", preferred)
+		return errors.New(agent.lastError)
+	}
 	agent.listener = listener
+	agent.port = port
 	agent.running = true
 	agent.startedAt = time.Now()
 	agent.lastError = ""
-	agent.settings.Port = port
+	// 只记录本次实际监听端口，绝不回写 settings.Port：用户填多少就是多少，
+	// 免得端口冲突一次就把「代理地址」静默改掉、之后每次启动都再往后挪一格。
 	agent.settings.Enabled = true
 	if agent.settings.Delays == nil {
 		agent.settings.Delays = map[string]int{}
 		agent.settings.Errors = map[string]string{}
 	}
 	node, _ := agent.selectedNodeLocked()
+	if port != preferred {
+		agent.note(fmt.Sprintf("首选端口 %d 被占用，本次改用 %d 监听（设置里的端口保持不变）", preferred, port))
+	}
 	agent.note(fmt.Sprintf("代理已开启，端口 %d，节点 %s", port, node.displayName()))
 	agent.saveLocked()
 	go (&proxyLocalServer{agent: agent, listener: listener}).serve()
@@ -1766,6 +1815,7 @@ func (agent *proxyAgent) stopLocked() {
 		_ = agent.listener.Close()
 		agent.listener = nil
 	}
+	agent.port = 0
 	for _, ep := range agent.xrayByID {
 		ep.close()
 	}
@@ -1876,7 +1926,7 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 		}
 	}
 	if proxyActive {
-		proxyActive = agent.localPortAlive(agent.settings.Port)
+		proxyActive = agent.localPortAlive(agent.activePortLocked())
 	}
 	agent.mu.Unlock()
 
