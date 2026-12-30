@@ -48,8 +48,8 @@ jobs:
           name: Install Flutter 3.47.9
           command: |
             set -euo pipefail
-            git clone --depth 1 --branch 3.47.9 https://github.com/flutter/flutter.git /opt/flutter
-            export PATH=/opt/flutter/bin:$PATH
+            git clone --depth 1 --branch 3.47.9 https://github.com/flutter/flutter.git "$HOME/flutter"
+            export PATH="$HOME/flutter/bin:$PATH"
             flutter --version
             flutter precache --ios
 
@@ -57,7 +57,7 @@ jobs:
           name: Build unsigned iOS package
           command: |
             set -euo pipefail
-            export PATH=/opt/flutter/bin:/usr/local/go/bin:$PATH
+            export PATH="$HOME/flutter/bin:/usr/local/go/bin:$PATH"
             python3 scripts/build_ios.py
 
       - store_artifacts:
