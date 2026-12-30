@@ -28,11 +28,14 @@ final class AvPlayerViewFactory: NSObject, FlutterPlatformViewFactory {
     }
 }
 
-/// 承载 AVPlayerViewController.view 的容器。挂父控制器（containment）放在
-/// `didMoveToWindow` 里做：平台视图被 Flutter 加入层级前，nextResponder 链上还
-/// 没有父控制器。
+/// 承载 AVPlayerViewController.view 的容器。按官方内联接法（embedInline）完成
+/// containment：addChild → addSubview → AutoLayout 填满 → didMove(toParent:)。
+/// 平台视图被 Flutter 加入层级前 responder 链上可能还没有父控制器，故在
+/// `didMoveToWindow` 与创建后各挂一次，父控制器找不到时回退 key window 根 VC。
 private final class AvPlayerHostView: UIView {
     weak var playerVC: AVPlayerViewController?
+    /// 本容器自己建立的四条填满约束；只建一次，重复 attach 不叠加、不动容器内部约束。
+    private var edgeConstraints: [NSLayoutConstraint] = []
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -48,20 +51,42 @@ private final class AvPlayerHostView: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        attachParentIfNeeded()
+        attach()
     }
 
-    private func attachParentIfNeeded() {
-        guard let vc = playerVC, vc.parent == nil else { return }
-        // 平台视图内 responder 链通常找不到父控制器；回退到 key window 的
-        // rootViewController 作为正规父控制器，完成 containment，系统才会把
-        // 这个 AVPlayerViewController 识别为可外部输出的标准播放器。
+    /// 补正规挂载：重复调用幂等，晚就绪兜底重挂。
+    func attach() {
+        guard let vc = playerVC else { return }
         let parent = nearestViewController() ?? fallbackRootViewController()
         guard let parent else { return }
-        parent.addChild(vc)
-        vc.view.frame = bounds
-        vc.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        vc.didMove(toParent: parent)
+
+        if vc.parent == nil {
+            parent.addChild(vc)
+        } else if vc.parent !== parent {
+            // 父控制器晚就绪变更：先从旧 parent 脱离，再挂到新 parent。
+            vc.willMove(toParent: nil)
+            vc.removeFromParent()
+            parent.addChild(vc)
+        }
+
+        if vc.view.superview != self {
+            addSubview(vc.view)
+        }
+        vc.view.translatesAutoresizingMaskIntoConstraints = false
+
+        if edgeConstraints.isEmpty {
+            edgeConstraints = [
+                vc.view.topAnchor.constraint(equalTo: topAnchor),
+                vc.view.leadingAnchor.constraint(equalTo: leadingAnchor),
+                vc.view.trailingAnchor.constraint(equalTo: trailingAnchor),
+                vc.view.bottomAnchor.constraint(equalTo: bottomAnchor),
+            ]
+            NSLayoutConstraint.activate(edgeConstraints)
+        }
+
+        if vc.parent === parent {
+            vc.didMove(toParent: parent)
+        }
     }
 
     private func fallbackRootViewController() -> UIViewController? {
@@ -91,11 +116,7 @@ final class AvPlayerPlatformView: NSObject, FlutterPlatformView {
         let vc = bridge?.instance(byId: playerId)?.playerVC
         self.playerVC = vc
         host.playerVC = vc
-        if let vc {
-            vc.view.frame = host.bounds
-            vc.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            host.addSubview(vc.view)
-        }
+        host.attach()
     }
 
     func view() -> UIView { container }

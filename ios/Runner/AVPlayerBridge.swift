@@ -5,10 +5,9 @@
 //  iOS 系统 AVPlayer 备选内核桥接。MethodChannel `duanju/avplayer`，
 // 协议与 lib/ios_av_player.dart 对齐。
 //
-// 视频面走 FlutterTexture 供帧：AVPlayerItemVideoOutput 取出 CVPixelBuffer，
-// 经 FlutterTexture 交给 Dart 侧 `Texture(textureId:)` 渲染。
-// （此前的 UiKitView 平台视图路线在本壳里视图挂不上窗口层级、bounds 0，
-// 表现为有声无画；对照 mpv 插件走 registrar.textures() 可正常出画，故回到纹理路线。）
+// 视频面：AVPlayerViewController 标准容器经 UiKitView 平台视图嵌进 Flutter 视频位，
+// 由容器内置图层呈现本地画面，系统据此识别可外部输出的标准播放器（AirPlay 视频路由）。
+// VideoOutput 抽帧仍挂在实例上作兼容备用，Dart 表面路线不渲染该纹理。
 // mpv 仍是默认内核，本内核仅在设置里选中 PlayerEngine.avplayer 时启用。
 //
 // 能力边界：
@@ -28,7 +27,6 @@ import AVKit
 import UIKit
 import CoreMedia
 import CoreVideo
-import QuartzCore
 
 // MARK: - Flutter 纹理供帧
 
@@ -113,10 +111,6 @@ final class AvInstance {
 
     private weak var registry: FlutterTextureRegistry?
     private var output: AVPlayerItemVideoOutput?
-    // 后台不可见渲染层：AVPlayer 本身是非可视化对象，挂一个后台 AVPlayerLayer
-    // 才能让系统识别视频轨道并允许 AirPlay 外部视频输出；本地画面仍走 Flutter 纹理。
-    private var hostView: UIView?
-    private var playerLayer: AVPlayerLayer?
     private var displayLink: CADisplayLink?
     private var observers: [NSObjectProtocol] = []
     private var timeObserver: Any?
@@ -155,49 +149,6 @@ final class AvInstance {
         self.playerVC = vc
         player.allowsExternalPlayback = true
         player.usesExternalPlaybackWhileExternalScreenIsActive = true
-        attachAirPlayLayer()
-    }
-
-    // MARK: - AirPlay 后台渲染层
-
-    /// 取当前 key window；兜底退回场景里第一个窗口。
-    private func keyWindow() -> UIWindow? {
-        UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap { $0.windows }
-            .first { $0.isKeyWindow }
-            ?? UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap { $0.windows }
-            .first
-    }
-
-    /// 挂一个不可见但真正处在主窗口层级里的 AVPlayerLayer，让系统把该播放器
-    /// 识别为可外部 AirPlay 视频输出；本地画面仍走 Flutter 纹理供帧。
-    /// 可重复调用：已挂载则复用，不重复加 view。
-    private func ensureHostLayer() {
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            if let host = self.hostView, host.window != nil {
-                self.playerLayer?.frame = host.bounds
-                return
-            }
-            guard let window = self.keyWindow() else { return }
-            let view = UIView(frame: window.bounds)
-            view.isUserInteractionEnabled = false
-            view.alpha = 0
-            let layer = AVPlayerLayer(player: self.player)
-            layer.frame = view.bounds
-            layer.videoGravity = .resizeAspect
-            view.layer.addSublayer(layer)
-            window.addSubview(view)
-            self.hostView = view
-            self.playerLayer = layer
-        }
-    }
-
-    private func attachAirPlayLayer() {
-        ensureHostLayer()
     }
 
     // MARK: - 播放控制
@@ -206,8 +157,6 @@ final class AvInstance {
         currentTag = tag
         next = nil
         activatePlaybackSession()
-        // 播放时兜底确保渲染层已挂进主窗口层级（init 时窗口可能尚未就绪）。
-        ensureHostLayer()
 
         let options: [String: Any] = ["AVURLAssetHTTPHeaderFieldsKey": headers]
         let asset = AVURLAsset(url: url, options: options)
@@ -321,8 +270,8 @@ final class AvInstance {
             "externalActive": player.isExternalPlaybackActive,
             "allowsExternal": player.allowsExternalPlayback,
             "protectedContent": item?.asset.hasProtectedContent ?? false,
-            "hostAttached": hostView?.window != nil,
-            "layerInTree": playerLayer?.superlayer != nil,
+            "hostAttached": playerVC.view.window != nil,
+            "layerInTree": playerVC.view.superview != nil,
             "obscured": player.isOutputObscuredDueToInsufficientExternalProtection,
             "sessionCategory": AVAudioSession.sharedInstance().category.rawValue,
             "outputRoute": AVAudioSession.sharedInstance().currentRoute.outputs
@@ -351,11 +300,6 @@ final class AvInstance {
         observers.removeAll()
         player.pause()
         player.replaceCurrentItem(with: nil)
-        playerLayer?.player = nil
-        playerLayer?.removeFromSuperlayer()
-        hostView?.removeFromSuperview()
-        playerLayer = nil
-        hostView = nil
         playerVC.willMove(toParent: nil)
         playerVC.view.removeFromSuperview()
         playerVC.removeFromParent()
