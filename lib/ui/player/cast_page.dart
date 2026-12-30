@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../../app_language.dart';
 import '../../core_bridge.dart';
@@ -29,9 +28,6 @@ Widget airPlayRouteButton() => Platform.isIOS
         ),
       )
     : const SizedBox.shrink();
-
-/// 诊断通道：原生回传 AirPlay 平台视图是否创建、尺寸、挂载状态。
-const _airplayChannel = MethodChannel('duanju/airplay_route');
 
 Future<void> startCast(BuildContext context, PlaybackSession session) async {
   // 注意：这里不能无条件暂停本机播放器。
@@ -91,99 +87,11 @@ class _CastDevicesState extends State<_CastDevices> {
   List<CastDevice> _devices = const [];
   bool _searching = false;
   String? _error;
-  String? _airplayProbe;
-  String? _engineProbe;
-  String? _castDiag;
 
   @override
   void initState() {
     super.initState();
     unawaited(_search());
-    if (Platform.isIOS) {
-      Future.delayed(const Duration(milliseconds: 600), _probeAirplay);
-      Future.delayed(const Duration(milliseconds: 600), _probeEngine);
-    }
-  }
-
-  Future<void> _probeAirplay() async {
-    if (!Platform.isIOS) return;
-    try {
-      final r = await _airplayChannel.invokeMethod<Map<Object?, Object?>>('probe');
-      if (!mounted) return;
-      setState(() {
-        if (r == null) {
-          _airplayProbe = '未回传';
-        } else if (r['created'] != true) {
-          _airplayProbe = '工厂未被调用：平台视图没挂上';
-        } else {
-          _airplayProbe =
-              '已创建 ${r['width']}×${r['height']} 挂载=${r['attached']} 子视图=${r['subviews']}';
-        }
-      });
-    } catch (e) {
-      if (mounted) setState(() => _airplayProbe = '通道异常: $e');
-    }
-  }
-
-  Future<void> _probeEngine() async {
-    if (!Platform.isIOS) return;
-    try {
-      final engine = widget.session.activeEngineLabel;
-      final diag = await widget.session.currentDiagnostics();
-      if (!mounted) return;
-      if (diag == null) {
-        setState(() => _engineProbe = '内核=$engine（无诊断）');
-        return;
-      }
-      final playing = diag['playing'] == true;
-      final error = diag['itemError'];
-      final errorText = error is String && error.isNotEmpty ? ' 错误=$error' : '';
-      final urlRaw = diag['assetUrl']?.toString() ?? '';
-      var urlShow = '';
-      if (urlRaw.isNotEmpty) {
-        final u = Uri.tryParse(urlRaw);
-        if (u != null) urlShow = ' ${u.host}${u.path}';
-      }
-      final rate = diag['rate'];
-      final status = diag['itemStatus'];
-      final bufEmpty = diag['bufferEmpty'] == true;
-      final pos = diag['positionMs'];
-      setState(() {
-        final route = widget.session.playbackRoute;
-        final key = widget.session.hasPlaybackKey ? '有' : '无';
-        final extActive = diag['externalActive'] == true;
-        final allowsExt = diag['allowsExternal'] == true;
-        final protectedContent = diag['protectedContent'] == true;
-        final hostAttached = diag['hostAttached'] == true;
-        final layerInTree = diag['layerInTree'] == true;
-        final obscured = diag['obscured'] == true;
-        _engineProbe = '内核=$engine 链路=$route 密钥=$key 外部=${extActive ? '真' : '假'} '
-            '允许外部=${allowsExt ? '真' : '假'} 受保护=$protectedContent '
-            '挂载=$hostAttached 层在树=$layerInTree 遮蔽=$obscured '
-            '在播=$playing 速率=$rate 状态=$status '
-            '缓冲空=$bufEmpty 进度=${pos}ms 视频轨=${diag['videoTracks']} '
-            '音频轨=${diag['audioTracks']} 尺寸=${diag['width']}x${diag['height']} '
-            '帧=${diag['framesPumped']} 码=${diag['errorCode']}$errorText$urlShow';
-      });
-    } catch (e) {
-      if (mounted) setState(() => _engineProbe = '内核诊断异常: $e');
-    }
-  }
-
-  String? _formatCastDiag(Map<String, Object?>? d) {
-    if (d == null) return null;
-    final ips = (d['localIps'] as List? ?? const []).join(',');
-    final skip = (d['skipped'] as List? ?? const []).join(',');
-    final fail = (d['describeFail'] as List? ?? const []).join('; ');
-    final uniTried = d['unicastTried'];
-    final uniFound = d['unicastFound'];
-    final push = (d['push'] as String? ?? '').trim();
-    return '本机IP=$ips 绑定=${d['bindCount']} 自环=${d['selfLoop']} 应答=${d['answers']} '
-        '描述地址=${d['locations']} 解析成功=${d['describeOk']}'
-        '${uniTried != null ? ' 单播扫描=$uniTried 单播应答=$uniFound' : ''}'
-        '${push.isNotEmpty ? '\n推送=$push' : ''}'
-        '${skip.isNotEmpty ? ' 跳过VPN=$skip' : ''}'
-        '${fail.isNotEmpty ? ' 失败=$fail' : ''}';
   }
 
   Future<void> _search() async {
@@ -197,14 +105,12 @@ class _CastDevicesState extends State<_CastDevices> {
       if (mounted) {
         setState(() {
           _devices = devices;
-          _castDiag = _formatCastDiag(widget.repository.lastCastDiag);
         });
       }
     } catch (error) {
       if (mounted) setState(() => _error = '$error');
     }
     if (mounted) setState(() => _searching = false);
-    if (Platform.isIOS) unawaited(_probeAirplay());
   }
 
   Widget _message(String text) => Center(
@@ -272,49 +178,11 @@ class _CastDevicesState extends State<_CastDevices> {
               if (Platform.isIOS)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(tr('AirPlay 投到电视/投影仪')),
-                          airPlayRouteButton(),
-                        ],
-                      ),
-                      if (_airplayProbe != null)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: Text(
-                            _airplayProbe!,
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: Theme.of(context).colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                      if (_engineProbe != null)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 2),
-                          child: Text(
-                            _engineProbe!,
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: Theme.of(context).colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                      if (_castDiag != null)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 2),
-                          child: Text(
-                            _castDiag!,
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: Theme.of(context).colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
+                      Text(tr('AirPlay 投到电视/投影仪')),
+                      airPlayRouteButton(),
                     ],
                   ),
                 ),
@@ -353,7 +221,6 @@ class _CastPageState extends State<CastPage> {
   bool _polling = false;
   bool _leaving = false;
   bool _intent = true;
-  String? _castDiag;
 
   PlaybackSession get _session => widget.session;
   List<Episode> get _episodes => _session.detail.episodes;
@@ -484,8 +351,6 @@ class _CastPageState extends State<CastPage> {
       setState(() {
         _state = status.state;
         _error = null;
-        final push = widget.session.repository.lastCastDiag?['push'];
-        _castDiag = push is String && push.isNotEmpty ? '推送=$push' : null;
       });
       if (ended && _index + 1 < _episodes.length) {
         _play(_index + 1);
@@ -608,12 +473,6 @@ class _CastPageState extends State<CastPage> {
                             error,
                             textAlign: TextAlign.center,
                             style: TextStyle(color: colors.error),
-                          ),
-                        if (_castDiag case final diag?)
-                          Text(
-                            diag,
-                            textAlign: TextAlign.center,
-                            style: muted.copyWith(fontSize: 12),
                           ),
                         Slider(
                           value: shown,
