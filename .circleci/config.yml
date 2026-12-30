@@ -1,0 +1,65 @@
+version: 2.1
+
+# 备用通道：CircleCI macOS 未签名 iOS 包。
+# 与 GH .github/workflows/ios-only.yml 保持同一套构建步骤；
+# 产物落在 dist/ios，由 store_artifacts 上传，不做 GH release。
+
+workflows:
+  ios-unsigned:
+    jobs:
+      - ios
+
+jobs:
+  ios:
+    macos:
+      xcode: 16.4.0
+    resource_class: m4pro.medium
+    environment:
+      GOPROXY: https://proxy.golang.org,direct
+      GOSUMDB: sum.golang.org
+      PYTHONUTF8: "1"
+      PACKAGE_NAME: com.jiaguoliang.candy
+      BUNDLED_MODULES: bundled-modules/hongguo
+      IOS_C_EXT_PACKAGES: pycryptodome,lxml
+    steps:
+      - checkout
+
+      - run:
+          name: Verify Xcode / CocoaPods / Python
+          command: |
+            set -euo pipefail
+            xcode-select -p
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-path
+            if ! command -v pod >/dev/null 2>&1; then brew install cocoapods; fi
+            pod --version
+            python3 --version
+
+      - run:
+          name: Install Go 1.26.10
+          command: |
+            set -euo pipefail
+            curl -fsSL https://go.dev/dl/go1.26.10.darwin-arm64.tar.gz -o /tmp/go.tgz
+            sudo rm -rf /usr/local/go
+            sudo tar -C /usr/local -xzf /tmp/go.tgz
+            /usr/local/go/bin/go version
+
+      - run:
+          name: Install Flutter 3.47.9
+          command: |
+            set -euo pipefail
+            git clone --depth 1 --branch 3.47.9 https://github.com/flutter/flutter.git /opt/flutter
+            export PATH=/opt/flutter/bin:$PATH
+            flutter --version
+            flutter precache --ios
+
+      - run:
+          name: Build unsigned iOS package
+          command: |
+            set -euo pipefail
+            export PATH=/opt/flutter/bin:/usr/local/go/bin:$PATH
+            python3 scripts/build_ios.py
+
+      - store_artifacts:
+          path: dist/ios
+          destination: ios
