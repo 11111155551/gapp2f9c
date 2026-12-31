@@ -66,7 +66,7 @@ class _LinkDiagnosticsViewState extends State<LinkDiagnosticsView> {
     }
   }
 
-  /// 一键切换到可用地址：仓库写回 moduleIndexUrl（官方/个人
+  /// 一键切换到可用地址：仓库写回 moduleIndexUrl（预置
   /// 仓库的镜像地址），影视接口写回当前接口地址；模块只提示
   /// 更新，不擅自改记录。
   Future<void> _switchTo(LinkCheckResult result) async {

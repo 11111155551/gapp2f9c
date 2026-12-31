@@ -316,6 +316,19 @@ class _LoginVerifyViewState extends State<LoginVerifyView> {
         }
         await store.saveCookies(cookieMap);
         if (uaMap.isNotEmpty) await store.saveUserAgents(uaMap);
+        // 双轨模块自己存一份本地会话（account("setCookies") 写入）：只存内核
+        // 兜底 jar，模块本地会话仍是空的，它自己的状态判定和自带 UA 都对不上，
+        // 表现就是「验证过了还让去验证」。这里按登录分支同一套协议把凭证回写
+        // 一份给模块；模块不支持账号协议时静默跳过，退回纯内核 jar 兜底，
+        // 不影响本次验证标记。
+        try {
+          await _repository.sourceAccountLogin(module.id, {
+            'cookie': result.cookie,
+            'ua': result.userAgent,
+          });
+        } catch (_) {
+          // 纯内核 jar 兜底模块没有 account 协议，忽略。
+        }
         await store.mark(module.id, ModuleAuthKind.verify);
         await _pushCookies(store);
       }

@@ -6,10 +6,12 @@ import 'source_modules.dart';
 import 'ui/app_scope.dart';
 import 'ui/modules/module_install.dart';
 
-/// 在线仓库预置地址，与模块页「官方仓库」「xg-modules 个人仓库」保持一致。
+/// 在线仓库预置地址，与模块页「官方仓库」「xg-modules 个人仓库」
+/// 「zhao-zg 公共仓库」保持一致。
 const moduleAutoUpdateRepos = <String>[
   'https://raw.githubusercontent.com/guoapp-modules/index/main/index.json',
   'https://raw.githubusercontent.com/1021419217/xg-modules/main/index.json',
+  'https://raw.githubusercontent.com/zhao-zg/index/main/index.json',
 ];
 
 /// 已装模块的静默联网更新。

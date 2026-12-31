@@ -54,8 +54,8 @@ const englishTexts = <String, String>{
       'The Python engine is not built in on this platform; Python sites are marked as skipped. Use JS spiders and type4 API sites.',
   'Python / JS / type4 引擎已内置，状态见模块中心':
       'Python / JS / type4 engines are built in; see Module Center for status',
-  '在模块中心切换到另一个在线仓库（官方/个人）':
-      'Switch to the other online repository (official/personal) in Module Center',
+  '在模块中心切换到另一个在线仓库（官方/个人/zhao-zg）':
+      'Switch to another online repository (official/personal/zhao-zg) in Module Center',
   '输入 FongMi 影视接口，站点由内置 Python / JS 引擎运行（Java jar 站点已不支持）。换接口后旧接口的站点消失、不保留；下面只能启用或禁止站点。爬虫是第三方代码，可访问网络与本机文件，仅载入信任的接口。':
       'Enter a FongMi video interface; sites run on the built-in Python / JS engines (Java jar sites are no longer supported). Switching interfaces removes the old sites. Below you can only enable or disable sites. Spiders are third-party code with network and file access; only load interfaces you trust.',
   '高级': 'Advanced',

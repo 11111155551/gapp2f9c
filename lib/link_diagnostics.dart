@@ -178,7 +178,7 @@ String _suggestionFor(LinkTarget target, bool ok, bool switched) {
   if (ok && switched) return tr('原地址不可用，已找到可用镜像/备用地址，可一键切换');
   if (ok) return '';
   return switch (target.kind) {
-    LinkKind.repo => tr('在模块中心切换到另一个在线仓库（官方/个人）'),
+    LinkKind.repo => tr('在模块中心切换到另一个在线仓库（官方/个人/zhao-zg）'),
     LinkKind.module => tr('到在线仓库检查更新，或卸载后从其他仓库重装'),
     LinkKind.config => tr('接口可能已失效，换一条影视接口地址重新载入'),
   };
@@ -251,7 +251,7 @@ Future<LinkCheckResult> checkLink(
   );
 }
 
-/// 收集全部诊断目标：在线仓库（官方/个人）、影视接口
+/// 收集全部诊断目标：预置在线仓库、影视接口
 /// （当前+历史）、已安装模块的来源地址与索引模块的仓库 manifest。
 List<LinkTarget> collectLinkTargets(
   LocalStore store, {
@@ -265,11 +265,12 @@ List<LinkTarget> collectLinkTargets(
     targets.add(target);
   }
 
-  // 在线仓库（index.json）：只保留官方 + 个人，当前选中优先，
-  // 另一个作备用；旧版存的第三方/自定义地址回落官方仓库。
+  // 在线仓库（index.json）：官方 + 个人 + zhao-zg 公共仓库，当前选中优先，
+  // 其余作备用；旧版存的第三方/自定义地址回落官方仓库。
   const indexRepos = [
     'https://raw.githubusercontent.com/guoapp-modules/index/main/index.json',
     'https://raw.githubusercontent.com/1021419217/xg-modules/main/index.json',
+    'https://raw.githubusercontent.com/zhao-zg/index/main/index.json',
   ];
   final savedIndexUrl = store.preferences.getString('moduleIndexUrl');
   final indexUrl =

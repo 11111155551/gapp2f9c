@@ -106,7 +106,7 @@ class _ModulesPageState extends State<ModulesPage>
   bool _batchInstalled = false;
   final _installedPicked = <String>{};
 
-  /// 在线仓库（index.json）：只保留官方 + 个人两个预置仓库，
+  /// 在线仓库（index.json）：预置官方、个人与 zhao-zg 公共仓库，
   /// 可切换，当前地址持久化并在页签顶部明示；不再提供添加
   /// 第三方仓库入口，旧版存的自定义/第三方地址回落官方仓库。
   static const _indexRepos = <String, String>{
@@ -114,10 +114,12 @@ class _ModulesPageState extends State<ModulesPage>
         'https://raw.githubusercontent.com/guoapp-modules/index/main/index.json',
     'xg-modules 个人仓库':
         'https://raw.githubusercontent.com/1021419217/xg-modules/main/index.json',
+    'zhao-zg 公共仓库':
+        'https://raw.githubusercontent.com/zhao-zg/index/main/index.json',
   };
   String get _indexUrl {
     final saved = _store.preferences.getString('moduleIndexUrl');
-    // 只认官方/个人仓库及其镜像派生地址（链接诊断一键切换写入），
+    // 只认预置仓库及其镜像派生地址（链接诊断一键切换写入），
     // 旧版第三方/自定义地址回落官方仓库。
     if (saved != null &&
         _indexRepos.values.any(
@@ -1686,7 +1688,7 @@ class _ModulesPageState extends State<ModulesPage>
     });
   }
 
-  /// 在官方/个人两个预置仓库间切换，不提供添加第三方仓库入口。
+  /// 在官方/个人/zhao-zg 三个预置仓库间切换，不提供添加第三方仓库入口。
   Future<void> _switchIndexRepo() async {
     final picked = await showDialog<String>(
       context: context,
