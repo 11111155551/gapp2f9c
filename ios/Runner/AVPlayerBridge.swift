@@ -5,8 +5,9 @@
 //  iOS 系统 AVPlayer 备选内核桥接。MethodChannel `duanju/avplayer`，
 // 协议与 lib/ios_av_player.dart 对齐。
 //
-// 视频面：AVPlayerViewController 标准容器经 UiKitView 平台视图嵌进 Flutter 视频位，
-// 由容器内置图层呈现本地画面，系统据此识别可外部输出的标准播放器（AirPlay 视频路由）。
+// 视频面：裸 AVPlayerLayer 直接挂到宿主 HostView.layer（对齐红果 AvPlayerEngine），
+// 本地画面由该图层呈现；AirPlay 外部视频识别与 PiP 控制器都绑在这同一个图层上。
+// 不再使用 AVPlayerViewController 容器，也不另建悬空 PiP 图层。
 // VideoOutput 抽帧仍挂在实例上作兼容备用，Dart 表面路线不渲染该纹理。
 // mpv 仍是默认内核，本内核仅在设置里选中 PlayerEngine.avplayer 时启用。
 //
@@ -109,6 +110,11 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
     let textureId: Int64
     weak var bridge: AVPlayerBridge?
 
+    /// 主显示图层：裸 AVPlayerLayer 直接挂到宿主 HostView.layer。AirPlay 外部
+    /// 视频识别与 PiP 控制器都绑这同一个图层，避免容器内嵌 Flutter 时父子控制器
+    /// 链不完整、以及双可视化面干扰系统识别。
+    let playerLayer: AVPlayerLayer
+
     private weak var registry: FlutterTextureRegistry?
     private var output: AVPlayerItemVideoOutput?
     private var displayLink: CADisplayLink?
@@ -126,16 +132,9 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
     /// 避免外部会话期间被任一路径暂停、导致投影只建链不出流。
     private var externalPlaybackObserver: NSKeyValueObservation?
 
-    /// 画中画：独立后台 AVPlayerLayer 作为 PiP 控制器内容源。容器 VC 已持有的
-    /// 内置图层不对外暴露，自建 layer 不挂进视图树、只供 PiP 控制器取播放器。
-    private var pipLayer: AVPlayerLayer?
+    /// 画中画：控制器绑主 playerLayer（图层在视图树内），仅手动进入。
     private var pipController: AVPictureInPictureController?
     private var pipStarting = false
-
-    /// 系统标准播放容器。AVPlayerViewController 被系统自动识别为可外部输出的
-    /// 视频播放器（接管 AirPlay 视频路由 / 控制中心 / 锁屏识别）；本地画面由其内置
-    /// 图层呈现，平台视图工厂把它的 view 嵌进 Flutter 视频位。
-    let playerVC: AVPlayerViewController
 
     init(
         id: Int,
@@ -151,14 +150,9 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
         self.textureId = textureId
         self.registry = registry
         self.bridge = bridge
-        let vc = AVPlayerViewController()
-        vc.player = player
-        vc.showsPlaybackControls = false
-        vc.allowsPictureInPicturePlayback = true
-        if #available(iOS 16.0, *) {
-            vc.videoGravity = .resizeAspect
-        }
-        self.playerVC = vc
+        let layer = AVPlayerLayer(player: player)
+        layer.videoGravity = .resizeAspect
+        self.playerLayer = layer
         super.init()
         player.allowsExternalPlayback = true
         player.usesExternalPlaybackWhileExternalScreenIsActive = true
@@ -250,9 +244,8 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
 
     private func ensurePipController() {
         guard pipController == nil else { return }
-        let layer = AVPlayerLayer(player: player)
-        pipLayer = layer
-        guard let controller = AVPictureInPictureController(playerLayer: layer) else { return }
+        // 绑主显示图层：图层在宿主视图树内，系统才判定 possible=true。
+        guard let controller = AVPictureInPictureController(playerLayer: playerLayer) else { return }
         controller.delegate = self
         // 退后台不自动弹画中画：自动进入一律关闭，只能由用户手动点小窗。
         controller.canStartPictureInPictureAutomaticallyFromInline = false
@@ -396,8 +389,8 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
             "externalActive": player.isExternalPlaybackActive,
             "allowsExternal": player.allowsExternalPlayback,
             "protectedContent": item?.asset.hasProtectedContent ?? false,
-            "hostAttached": playerVC.view.window != nil,
-            "layerInTree": playerVC.view.superview != nil,
+            "hostAttached": playerLayer.superlayer != nil,
+            "layerInTree": playerLayer.window != nil,
             "obscured": player.isOutputObscuredDueToInsufficientExternalProtection,
             "sessionCategory": AVAudioSession.sharedInstance().category.rawValue,
             "outputRoute": AVAudioSession.sharedInstance().currentRoute.outputs
@@ -435,13 +428,9 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
             pipController?.stopPictureInPicture()
         }
         pipController = nil
-        pipLayer = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
-        playerVC.willMove(toParent: nil)
-        playerVC.view.removeFromSuperview()
-        playerVC.removeFromParent()
-        playerVC.player = nil
+        playerLayer.player = nil
         if let registry { registry.unregisterTexture(textureId) }
     }
 
@@ -688,8 +677,8 @@ final class AVPlayerBridge {
                 bridge: self
             )
             instances[id] = instance
-            // 方案 A：本地画面由 AVPlayerViewController 内置图层呈现，走平台视图
-            // （surface 路线），不再把视频帧抽到 Flutter 纹理。
+            // 本地画面由裸 playerLayer 呈现，走平台视图（surface 路线），
+            // 不再把视频帧抽到 Flutter 纹理。
             result(["id": id, "useSurfaceView": true, "textureId": textureId])
 
         case "open":

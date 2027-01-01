@@ -1,12 +1,12 @@
 import Flutter
 import UIKit
-import AVKit
+import AVFoundation
 
-/// AvPlayer 标准容器视图工厂（方案 A）。
+/// AvPlayer 裸图层视图工厂（对齐红果 AvPlayerEngine）。
 ///
-/// Dart 侧用 `UiKitView(PlatformViewLink, viewType: "duanju/avplayer_view")` 承载；
-/// 原生把 AvInstance 持有的 `AVPlayerViewController` 视图嵌进容器，由系统标准容器
-/// 呈现本地画面并接管 AirPlay 视频路由 / 控制中心识别。
+/// Dart 侧用 `UiKitView(viewType: "duanju/avplayer_view")` 承载；原生把 AvInstance
+/// 的主 `playerLayer` 挂到宿主 HostView.layer，铺满并跟随宿主尺寸。AirPlay 外部
+/// 视频识别与 PiP 控制器都绑这同一个图层，不再使用 AVPlayerViewController 容器。
 final class AvPlayerViewFactory: NSObject, FlutterPlatformViewFactory {
     private weak var bridge: AVPlayerBridge?
 
@@ -28,14 +28,10 @@ final class AvPlayerViewFactory: NSObject, FlutterPlatformViewFactory {
     }
 }
 
-/// 承载 AVPlayerViewController.view 的容器。按官方内联接法（embedInline）完成
-/// containment：addChild → addSubview → AutoLayout 填满 → didMove(toParent:)。
-/// 平台视图被 Flutter 加入层级前 responder 链上可能还没有父控制器，故在
-/// `didMoveToWindow` 与创建后各挂一次，父控制器找不到时回退 key window 根 VC。
+/// 承载主 playerLayer 的宿主视图。图层由 AvInstance 持有，这里只负责挂载、
+/// 铺满与尺寸跟随；平台视图 dispose 时摘下。
 private final class AvPlayerHostView: UIView {
-    weak var playerVC: AVPlayerViewController?
-    /// 本容器自己建立的四条填满约束；只建一次，重复 attach 不叠加、不动容器内部约束。
-    private var edgeConstraints: [NSLayoutConstraint] = []
+    weak var playerLayer: AVPlayerLayer?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -54,77 +50,43 @@ private final class AvPlayerHostView: UIView {
         attach()
     }
 
-    /// 补正规挂载：重复调用幂等，晚就绪兜底重挂。
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        playerLayer?.frame = bounds
+    }
+
+    /// 幂等挂载：图层不在本宿主图层树内时挂上，并铺满当前 bounds。
     func attach() {
-        guard let vc = playerVC else { return }
-        let parent = nearestViewController() ?? fallbackRootViewController()
-        guard let parent else { return }
-
-        if vc.parent == nil {
-            parent.addChild(vc)
-        } else if vc.parent !== parent {
-            // 父控制器晚就绪变更：先从旧 parent 脱离，再挂到新 parent。
-            vc.willMove(toParent: nil)
-            vc.removeFromParent()
-            parent.addChild(vc)
-        }
-
-        if vc.view.superview != self {
-            addSubview(vc.view)
-        }
-        vc.view.translatesAutoresizingMaskIntoConstraints = false
-
-        if edgeConstraints.isEmpty {
-            edgeConstraints = [
-                vc.view.topAnchor.constraint(equalTo: topAnchor),
-                vc.view.leadingAnchor.constraint(equalTo: leadingAnchor),
-                vc.view.trailingAnchor.constraint(equalTo: trailingAnchor),
-                vc.view.bottomAnchor.constraint(equalTo: bottomAnchor),
-            ]
-            NSLayoutConstraint.activate(edgeConstraints)
-        }
-
-        if vc.parent === parent {
-            vc.didMove(toParent: parent)
+        guard let layer = playerLayer else { return }
+        if layer.superlayer !== self.layer {
+            layer.removeFromSuperlayer()
+            layer.frame = bounds
+            layer.videoGravity = .resizeAspect
+            self.layer.addSublayer(layer)
         }
     }
 
-    private func fallbackRootViewController() -> UIViewController? {
-        UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap { $0.windows }
-            .first { $0.isKeyWindow }?.rootViewController
-    }
-
-    private func nearestViewController() -> UIViewController? {
-        var responder: UIResponder? = self
-        while let r = responder {
-            if let vc = r as? UIViewController { return vc }
-            responder = r.next
-        }
-        return nil
+    func detach() {
+        playerLayer?.removeFromSuperlayer()
     }
 }
 
 final class AvPlayerPlatformView: NSObject, FlutterPlatformView {
     private let container: AvPlayerHostView
-    private weak var playerVC: AVPlayerViewController?
+    private weak var playerLayer: AVPlayerLayer?
 
     init(frame: CGRect, bridge: AVPlayerBridge?, playerId: Int) {
         let host = AvPlayerHostView(frame: frame)
         self.container = host
-        let vc = bridge?.instance(byId: playerId)?.playerVC
-        self.playerVC = vc
-        host.playerVC = vc
+        let layer = bridge?.instance(byId: playerId)?.playerLayer
+        self.playerLayer = layer
+        host.playerLayer = layer
         host.attach()
     }
 
     func view() -> UIView { container }
 
     func dispose() {
-        guard let vc = playerVC else { return }
-        vc.willMove(toParent: nil)
-        vc.view.removeFromSuperview()
-        vc.removeFromParent()
+        container.detach()
     }
 }
