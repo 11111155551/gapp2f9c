@@ -390,7 +390,7 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
             "allowsExternal": player.allowsExternalPlayback,
             "protectedContent": item?.asset.hasProtectedContent ?? false,
             "hostAttached": playerLayer.superlayer != nil,
-            "layerInTree": playerLayer.window != nil,
+            "layerInTree": (playerLayer.superlayer?.delegate as? UIView)?.window != nil,
             "obscured": player.isOutputObscuredDueToInsufficientExternalProtection,
             "sessionCategory": AVAudioSession.sharedInstance().category.rawValue,
             "outputRoute": AVAudioSession.sharedInstance().currentRoute.outputs
