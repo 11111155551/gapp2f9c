@@ -159,6 +159,7 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
             vc.videoGravity = .resizeAspect
         }
         self.playerVC = vc
+        super.init()
         player.allowsExternalPlayback = true
         player.usesExternalPlaybackWhileExternalScreenIsActive = true
         // AirPlay 外部会话状态：接通/断开都作为事件回传 Dart；接通时若 0 速则
