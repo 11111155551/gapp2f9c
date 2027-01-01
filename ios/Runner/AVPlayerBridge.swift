@@ -388,7 +388,6 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
             "bufferEmpty": item?.isPlaybackBufferEmpty ?? false,
             "externalActive": player.isExternalPlaybackActive,
             "allowsExternal": player.allowsExternalPlayback,
-            "externalPlaybackSupported": item?.isExternalPlaybackSupported ?? false,
             "protectedContent": item?.asset.hasProtectedContent ?? false,
             "hostAttached": playerLayer.superlayer != nil,
             "layerInTree": (playerLayer.superlayer?.delegate as? UIView)?.window != nil,

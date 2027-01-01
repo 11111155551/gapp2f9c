@@ -333,7 +333,7 @@ class PlaybackSession extends ChangeNotifier {
           'frames=${info['framesPumped']} copied=${info['copiedCount']} '
           'buf=${info['lastBufferW']}x${info['lastBufferH']} fmt=${info['bufferFormat']} '
           'luma=${info['avgLuma']} bright=${info['brightRatio']} '
-          'airPlay=${info['externalActive']} extSupported=${info['externalPlaybackSupported']} '
+          'airPlay=${info['externalActive']} '
           'allows=${info['allowsExternal']} protected=${info['protectedContent']} '
           'obscured=${info['obscured']} host=${info['hostSize']} route=${info['outputRoute']} '
           'cat=${info['sessionCategory']} mode=${info['sessionMode']} policy=${info['sessionPolicy']} '
