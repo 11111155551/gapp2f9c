@@ -10,6 +10,7 @@ import '../../app_language.dart';
 import '../../background_playback.dart';
 import '../../diary_service.dart';
 import '../../follow_notifications.dart';
+import '../../ios_av_player.dart';
 import '../../models.dart';
 import '../../local_store.dart';
 import '../../picture_in_picture.dart';
@@ -770,9 +771,30 @@ class _PlaybackPageState extends State<PlaybackPage> {
     final session = _session;
     final state = session.player.state;
     if (Platform.isIOS) {
-      // iOS 侧彻底关闭画中画：不再把播放状态同步给原生控制器，
-      // 系统就没有可自动接管的内容，退到后台不会弹悬浮小窗。
-      _pip.updateIOS(null);
+      if (session.player.platform is IOSAvPlayer) {
+        // AVPlayer 备选线走自有系统画中画控制器，不向 mpv PiP 通道喂状态。
+        return;
+      }
+      // 音频场景没有画面，不喂视频画中画；其余场景按当前播放状态同步给
+      // 原生控制器，使系统画中画可用。进入方式保持手动：autoEnter 恒 false，
+      // 不做退后台自动进小窗（原生侧自动进入也已强制关闭）。
+      if (session.audio) {
+        _pip.updateIOS(null);
+      } else {
+        _pip.updateIOS((
+          player: session.player,
+          generation: session.videoGeneration,
+          acceptingFrames: session.videoOpened,
+          opened: session.videoOpened,
+          failed: false,
+          playing: state.playing,
+          autoEnter: false,
+          continues: session.hasNextOrSeason,
+          position: state.position,
+          duration: state.duration,
+          rate: state.rate,
+        ));
+      }
     } else {
       _pip.update(
         aspectRatio: session.aspectRatio,
@@ -894,7 +916,13 @@ class _PlaybackPageState extends State<PlaybackPage> {
     _session.setLocked(false);
     Future<void> enter() async {
       if (!mounted) return;
-      await _pip.enter(_session.aspectRatio, frame: widget.store.miniWindow);
+      final platform = _session.player.platform;
+      if (platform is IOSAvPlayer) {
+        // AVPlayer 备选内核：走自带的系统画中画控制器，手动进入。
+        await platform.pipStart();
+      } else {
+        await _pip.enter(_session.aspectRatio, frame: widget.store.miniWindow);
+      }
     }
 
     if (desktopPlatform) {
@@ -1028,7 +1056,11 @@ class _PlaybackPageState extends State<PlaybackPage> {
         ),
       );
     }
-    final mini = _pip.available && (!Platform.isIOS || !_audio)
+    final miniPlatform = _session.player.platform;
+    final pipAvailable = miniPlatform is IOSAvPlayer
+        ? miniPlatform.pipSupported.value
+        : _pip.available;
+    final mini = pipAvailable && (!Platform.isIOS || !_audio)
         ? () => unawaited(_enterMini())
         : null;
     if (_audio && form != FormFactor.television) {

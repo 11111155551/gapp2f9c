@@ -418,7 +418,11 @@ abstract final class ModuleBundleUpdate {
               _compareVersion(entry.value.version, current) > 0,
           sourceLabel: source.label,
           hosts: source.hosts,
-          category: entry.value.category,
+          category: moduleCategoryOf(
+            name: entry.value.name,
+            description: entry.value.description,
+            adult: entry.value.adult,
+          ),
           description: entry.value.description,
           adult: entry.value.adult,
         );

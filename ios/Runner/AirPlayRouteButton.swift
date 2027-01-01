@@ -54,12 +54,11 @@ final class AirPlayRouteButtonView: NSObject, FlutterPlatformView {
     routePicker.activeTintColor = .systemBlue
     routePicker.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     container.addSubview(routePicker)
-    // 确保音频会话允许 AirPlay 输出，否则系统枚举不到无线路由。先 deactivate 再
-    // 重设类别，避免在已激活会话上带 policy 的重载抛错被吞；policy 用 longFormVideo。
+    // 确保音频会话允许 AirPlay 输出，否则系统枚举不到无线路由。类别配齐一次，
+    // 不做 deactivate（反复 deactivate 会丢掉已建立的 AirPlay 路由）；policy longFormVideo。
     let session = AVAudioSession.sharedInstance()
-    try? session.setActive(false, options: .notifyOthersOnDeactivation)
     try? session.setCategory(.playback, mode: .moviePlayback, policy: .longFormVideo, options: [.allowAirPlay])
-    try? session.setActive(true)
+    if !session.isActive { try? session.setActive(true) }
   }
 
   func view() -> UIView { container }

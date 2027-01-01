@@ -19,6 +19,7 @@ class FormTextField extends StatelessWidget {
     this.autofocus = false,
     this.maxLength,
     this.onSubmitted,
+    this.onChanged,
   });
   final TextEditingController controller;
   final InputDecoration decoration;
@@ -30,6 +31,7 @@ class FormTextField extends StatelessWidget {
   final bool autofocus;
   final int? maxLength;
   final ValueChanged<String>? onSubmitted;
+  final ValueChanged<String>? onChanged;
 
   /// 调用方只给 label/hint 时补玻璃输入框样式（填充/描边/圆角 16）；
   /// 调用方已写 border/filled 的保持原样。
@@ -78,6 +80,7 @@ class FormTextField extends StatelessWidget {
             if (maxLength != null) LengthLimitingTextInputFormatter(maxLength),
           ],
           onSubmitted: onSubmitted,
+          onChanged: onChanged,
           decoration: _styled(context),
         );
 }
@@ -121,6 +124,7 @@ class _TelevisionTextFieldState extends State<_TelevisionTextField> {
       maxLength: _field.maxLength,
       onChanged: (text) {
         if (mounted) _field.controller.text = text;
+        _field.onChanged?.call(text);
       },
       onDone: (text, submit) {
         if (!mounted) return;

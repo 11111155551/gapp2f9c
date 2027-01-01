@@ -99,6 +99,10 @@ class _ModulesPageState extends State<ModulesPage>
   final _archiveSelected = <String>{};
   LanShareServer? _lanShare;
 
+  /// 顶部共用搜索框：按名称 / 标识 / 描述实时过滤各模块列表。
+  final TextEditingController _searchController = TextEditingController();
+  String _searchQuery = '';
+
   /// 顶部分类横条当前选中；null 表示全部。
   String? _categoryFilter;
 
@@ -157,6 +161,19 @@ class _ModulesPageState extends State<ModulesPage>
 
   bool get _canInstall => _store.profile.admin && !_store.locked && !_busy;
 
+  /// 顶部搜索过滤：名称 / 标识 / 描述任一包含查询词即命中；空查询不过滤。
+  bool _moduleMatchesQuery({
+    required String name,
+    required String id,
+    String description = '',
+  }) {
+    final q = _searchQuery.trim().toLowerCase();
+    if (q.isEmpty) return true;
+    return name.toLowerCase().contains(q) ||
+        id.toLowerCase().contains(q) ||
+        description.toLowerCase().contains(q);
+  }
+
   /// 安装/更新模块前的独立模块密码门禁；通过才继续。
   Future<bool> _authModuleAction() => requireModuleAuth(context, _store);
 
@@ -190,6 +207,7 @@ class _ModulesPageState extends State<ModulesPage>
   @override
   void dispose() {
     _lanShare?.stop();
+    _searchController.dispose();
     _tabs.dispose();
     _groupsScope.dispose();
     _detailScope.dispose();
@@ -1223,7 +1241,11 @@ class _ModulesPageState extends State<ModulesPage>
     final installed = [
       for (final module in modules ?? const <SourceModule>[])
         if (!module.isCatvod) module,
-    ];
+    ].where((module) => _moduleMatchesQuery(
+      name: module.name,
+      id: module.id,
+      description: module.description,
+    )).toList();
     final canManage = _store.profile.admin && !_store.locked && !_busy;
     return _list([
       _Note(
@@ -1760,12 +1782,20 @@ class _ModulesPageState extends State<ModulesPage>
     final visible = _showLoginModules
         ? listed
         : listed.where((e) => !e.loginRequired).toList();
-    final entries = [...visible]
-      ..sort(
-        (a, b) => (missing.containsKey(a.id) ? 0 : 1).compareTo(
-          missing.containsKey(b.id) ? 0 : 1,
-        ),
-      );
+    final entries = [
+      for (final entry in [...visible]
+        ..sort(
+          (a, b) => (missing.containsKey(a.id) ? 0 : 1).compareTo(
+            missing.containsKey(b.id) ? 0 : 1,
+          ),
+        ))
+        if (_moduleMatchesQuery(
+          name: entry.name,
+          id: entry.id,
+          description: entry.description,
+        ))
+          entry,
+    ];
     // 按内容细分分组：在线仓库与内置页都按这套类目归并展示。
     final byCategory = <String, List<ModuleIndexEntry>>{};
     for (final entry in entries) {
@@ -2288,6 +2318,18 @@ class _ModulesPageState extends State<ModulesPage>
   Widget _body() => Column(
     children: [
       if (_busy) const LinearProgressIndicator(),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+        child: FormTextField(
+          controller: _searchController,
+          onChanged: (text) => setState(() => _searchQuery = text),
+          decoration: InputDecoration(
+            prefixIcon: const Icon(Icons.search_rounded, size: 20),
+            hintText: tr('搜尋模組名稱或標識'),
+            isDense: true,
+          ),
+        ),
+      ),
       Expanded(
         child: TabBarView(
           controller: _tabs,
@@ -2520,6 +2562,7 @@ class _ModuleCard extends StatelessWidget {
     required this.iconColor,
     this.subtitle,
     this.subtitleColor,
+    this.subtitle2,
     this.trailing,
     this.leading,
     this.actions = const [],
@@ -2530,6 +2573,7 @@ class _ModuleCard extends StatelessWidget {
   final Color iconColor;
   final String? subtitle;
   final Color? subtitleColor;
+  final String? subtitle2;
   final Widget? trailing;
 
   /// 左侧附加控件（批量选择时的勾选框），排在图标之前。
@@ -2576,6 +2620,16 @@ class _ModuleCard extends StatelessWidget {
                     style: theme.textTheme.bodySmall?.copyWith(
                       color:
                           subtitleColor ?? theme.colorScheme.onSurfaceVariant,
+                      height: 1.3,
+                    ),
+                  ),
+                if (subtitle2 case final subtitle2? when subtitle2.isNotEmpty)
+                  Text(
+                    subtitle2,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
                       height: 1.3,
                     ),
                   ),
@@ -2633,20 +2687,23 @@ class _IndexCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final (icon, iconColor) = _moduleIcon('', entry.name);
+    final locked = entry.loginRequired;
+    final metaLine = [
+      if (entry.version.isNotEmpty) tr('版本：{0}', [entry.version]),
+      tr('标识：{0}', [entry.id]),
+    ].join(' · ');
     return _ModuleCard(
       name: entry.name,
       adult: entry.adult,
       icon: icon,
       iconColor: iconColor,
-      subtitle: entry.loginRequired
+      subtitle: locked
           ? tr('需登录 · 已下线')
           : records != null
           ? tr('待恢复：{0}', [records])
-          : [
-              if (entry.version.isNotEmpty) entry.version,
-              if (entry.description.isNotEmpty) entry.description,
-            ].join(' · '),
-      subtitleColor: entry.loginRequired
+          : metaLine,
+      subtitle2: locked || records != null ? '' : entry.description,
+      subtitleColor: locked
           ? colors.error
           : records != null
           ? colors.primary

@@ -46,6 +46,9 @@ class IOSAvPlayer extends PlatformPlayer implements SeamlessQueuePlayer {
 
   final ValueNotifier<int?> textureId = ValueNotifier<int?>(null);
   final ValueNotifier<int?> surfaceViewId = ValueNotifier<int?>(null);
+  final ValueNotifier<bool> externalActive = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> pipActive = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> pipSupported = ValueNotifier<bool>(false);
   final ValueNotifier<Rect> videoCrop = ValueNotifier<Rect>(
     const Rect.fromLTRB(0, 0, 1, 1),
   );
@@ -97,6 +100,7 @@ class IOSAvPlayer extends PlatformPlayer implements SeamlessQueuePlayer {
       _ready = true;
       if (!completer.isCompleted) completer.complete();
       configuration.ready?.call();
+      unawaited(_refreshPipSupported());
     } catch (error, stack) {
       _initError = error;
       if (!completer.isCompleted) completer.completeError(error, stack);
@@ -257,6 +261,10 @@ class IOSAvPlayer extends PlatformPlayer implements SeamlessQueuePlayer {
         ];
         state = state.copyWith(subtitle: lines);
         subtitleController.add(lines);
+      case 'externalPlayback':
+        externalActive.value = event['active'] == true;
+      case 'pip':
+        pipActive.value = event['active'] == true;
       case 'error':
         final message = event['message'] as String? ?? tr('播放出错');
         errorController.add(message);
@@ -343,6 +351,30 @@ class IOSAvPlayer extends PlatformPlayer implements SeamlessQueuePlayer {
     final id = await _requireId();
     if (id == null) return null;
     return _channel.invokeMapMethod<String, Object?>('diagnostics', {'id': id});
+  }
+
+  /// 手动进入系统画中画；仅用户点击触发，不做退后台自动进。
+  Future<bool> pipStart() async {
+    final id = await _requireId();
+    if (id == null) return false;
+    return await _channel.invokeMethod<bool>('pipStart', {'id': id}) ?? false;
+  }
+
+  Future<void> pipStop() async {
+    final id = await _requireId();
+    if (id == null) return;
+    await _channel.invokeMethod<void>('pipStop', {'id': id});
+  }
+
+  Future<Map<String, Object?>?> pipStatus() async {
+    final id = await _requireId();
+    if (id == null) return null;
+    return _channel.invokeMapMethod<String, Object?>('pipStatus', {'id': id});
+  }
+
+  Future<void> _refreshPipSupported() async {
+    final status = await pipStatus();
+    pipSupported.value = status?['supported'] == true;
   }
 
   @override
@@ -439,6 +471,9 @@ class IOSAvPlayer extends PlatformPlayer implements SeamlessQueuePlayer {
     surfaceViewId.value = null;
     textureId.value = null;
     videoCrop.value = const Rect.fromLTRB(0, 0, 1, 1);
+    externalActive.value = false;
+    pipActive.value = false;
+    pipSupported.value = false;
     await _transitionController.close();
     await super.dispose();
   }

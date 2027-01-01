@@ -102,7 +102,7 @@ final class AvTexture: NSObject, FlutterTexture {
 
 // MARK: - 播放实例
 
-final class AvInstance {
+final class AvInstance: AVPictureInPictureControllerDelegate {
     let id: Int
     let player: AVPlayer
     let texture: AvTexture
@@ -113,6 +113,9 @@ final class AvInstance {
     private var output: AVPlayerItemVideoOutput?
     private var displayLink: CADisplayLink?
     private var observers: [NSObjectProtocol] = []
+    private var sessionObservers: [NSObjectProtocol] = []
+    private var statusTokens: [NSKeyValueObservation] = []
+    private var resumeAfterInterruption = false
     private var timeObserver: Any?
     private var next: (url: URL, headers: [String: String], tag: String)?
     private var currentTag: String?
@@ -122,6 +125,12 @@ final class AvInstance {
     /// 外部视频播放（AirPlay）激活状态观察：外部会话起来后保持播放器在播，
     /// 避免外部会话期间被任一路径暂停、导致投影只建链不出流。
     private var externalPlaybackObserver: NSKeyValueObservation?
+
+    /// 画中画：独立后台 AVPlayerLayer 作为 PiP 控制器内容源。容器 VC 已持有的
+    /// 内置图层不对外暴露，自建 layer 不挂进视图树、只供 PiP 控制器取播放器。
+    private var pipLayer: AVPlayerLayer?
+    private var pipController: AVPictureInPictureController?
+    private var pipStarting = false
 
     /// 系统标准播放容器。AVPlayerViewController 被系统自动识别为可外部输出的
     /// 视频播放器（接管 AirPlay 视频路由 / 控制中心 / 锁屏识别）；本地画面由其内置
@@ -145,20 +154,57 @@ final class AvInstance {
         let vc = AVPlayerViewController()
         vc.player = player
         vc.showsPlaybackControls = false
-        vc.allowsPictureInPicturePlayback = false
+        vc.allowsPictureInPicturePlayback = true
         if #available(iOS 16.0, *) {
             vc.videoGravity = .resizeAspect
         }
         self.playerVC = vc
         player.allowsExternalPlayback = true
         player.usesExternalPlaybackWhileExternalScreenIsActive = true
-        // AirPlay 外部会话激活时，若播放器停在 0 速，主动恢复播放，保证外部有实时流。
-        externalPlaybackObserver = player.observe(\.isExternalPlaybackActive, options: [.new]) { [weak self] player, _ in
-            guard let self, !self.disposed, player.isExternalPlaybackActive else { return }
-            if let item = player.currentItem, item.status == .readyToPlay, player.rate == 0 {
+        // AirPlay 外部会话状态：接通/断开都作为事件回传 Dart；接通时若 0 速则
+        // 主动恢复播放，保证外部有实时流。
+        externalPlaybackObserver = player.observe(\.isExternalPlaybackActive, options: [.initial, .new]) { [weak self] player, _ in
+            guard let self, !self.disposed else { return }
+            let active = player.isExternalPlaybackActive
+            self.emit(progress: ["type": "externalPlayback", "active": active])
+            if active, let item = player.currentItem, item.status == .readyToPlay, player.rate == 0 {
                 player.play()
             }
         }
+        installSessionObservers()
+    }
+
+    /// 会话级中断 / 路由变化通知：跨条目常驻，dispose 时统一移除。
+    private func installSessionObservers() {
+        let center = NotificationCenter.default
+        sessionObservers.append(center.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let self, !self.disposed else { return }
+            let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            guard let type = AVAudioSession.InterruptionType(rawValue: raw ?? 0) else { return }
+            if type == .began {
+                self.resumeAfterInterruption = self.player.rate > 0
+                self.player.pause()
+                return
+            }
+            let options = AVAudioSession.InterruptionOptions(
+                rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            if self.resumeAfterInterruption, options.contains(.shouldResume) {
+                self.player.play()
+            }
+            self.resumeAfterInterruption = false
+        })
+        sessionObservers.append(center.addObserver(
+            forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let self, !self.disposed else { return }
+            let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            guard let reason = AVAudioSession.RouteChangeReason(rawValue: raw ?? 0) else { return }
+            if reason == .oldDeviceUnavailable {
+                self.player.pause()
+            }
+        })
     }
 
     // MARK: - 播放控制
@@ -181,23 +227,93 @@ final class AvInstance {
     }
 
     /// 把音频会话落到 playback 类别：绕过 Ring/Silent 静音拨杆，并允许 AirPlay
-    /// 输出。先 deactivate 再重设类别，避免在已激活会话上带 policy 的重载抛错被
-    /// `try?` 吞掉、类别停留在默认 soloAmbient（表现为静音拨杆压声、系统按 ambient
-    /// 路由不推视频）。policy 用 longFormVideo 配对 Info.plist 的 LongFormVideo：
-    /// 不设此策略的视频内容会被留在本机，即便系统在把长视频路由到 AirPlay 也不外推。
+    /// 输出。类别只在首次配齐一次，全程不 `setActive(false)`——反复 deactivate
+    /// 会丢掉已建立的 AirPlay 路由；仅当会话未激活时再激活。policy 用
+    /// longFormVideo 配对 Info.plist 的 LongFormVideo：不设此策略的视频内容会被
+    /// 留在本机，即便系统在把长视频路由到 AirPlay 也不外推。
     private func activatePlaybackSession() {
         let session = AVAudioSession.sharedInstance()
-        try? session.setActive(false, options: .notifyOthersOnDeactivation)
         do {
             try session.setCategory(.playback, mode: .moviePlayback, policy: .longFormVideo, options: [.allowAirPlay])
         } catch {
             NSLog("[AvPlayer] setCategory failed: \(error)")
         }
-        do {
-            try session.setActive(true)
-        } catch {
-            NSLog("[AvPlayer] setActive failed: \(error)")
+        if !session.isActive {
+            do {
+                try session.setActive(true)
+            } catch {
+                NSLog("[AvPlayer] setActive failed: \(error)")
+            }
         }
+    }
+
+    // MARK: - 画中画（仅手动进入）
+
+    private func ensurePipController() {
+        guard pipController == nil else { return }
+        let layer = AVPlayerLayer(player: player)
+        pipLayer = layer
+        let controller = AVPictureInPictureController(playerLayer: layer)
+        controller.delegate = self
+        // 退后台不自动弹画中画：自动进入一律关闭，只能由用户手动点小窗。
+        controller.canStartPictureInPictureAutomaticallyFromInline = false
+        pipController = controller
+    }
+
+    func pipStart() -> Bool {
+        guard !disposed else { return false }
+        ensurePipController()
+        guard let controller = pipController,
+              controller.isPictureInPicturePossible else { return false }
+        pipStarting = true
+        controller.startPictureInPicture()
+        return true
+    }
+
+    func pipStop() {
+        guard pipController?.isPictureInPictureActive == true else { return }
+        pipController?.stopPictureInPicture()
+    }
+
+    func pipStatus() -> [String: Any] {
+        ensurePipController()
+        let controller = pipController
+        return [
+            "supported": AVPictureInPictureController.isPictureInPictureSupported(),
+            "possible": controller?.isPictureInPicturePossible ?? false,
+            "active": controller?.isPictureInPictureActive ?? false,
+        ]
+    }
+
+    private func emitPip(active: Bool) {
+        emit(progress: ["type": "pip", "active": active])
+    }
+
+    func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        // 退到后台不悬浮：只有 App 在前台、由用户手动点小窗（pipStart 已置 pipStarting）才允许进入。
+        if !pipStarting && UIApplication.shared.applicationState != .active {
+            controller.stopPictureInPicture()
+            return
+        }
+        pipStarting = true
+    }
+
+    func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        pipStarting = false
+        emitPip(active: true)
+    }
+
+    func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
+        pipStarting = false
+        emitPip(active: false)
+    }
+
+    func pictureInPictureController(
+        _ controller: AVPictureInPictureController,
+        failedToStartPictureInPictureWithError error: Error
+    ) {
+        pipStarting = false
+        emit(errorMessage: error.localizedDescription)
     }
 
     func play() { player.play() }
@@ -309,8 +425,18 @@ final class AvInstance {
         displayLink?.invalidate()
         displayLink = nil
         if let timeObserver { player.removeTimeObserver(timeObserver) }
+        timeObserver = nil
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers.removeAll()
+        for observer in sessionObservers { NotificationCenter.default.removeObserver(observer) }
+        sessionObservers.removeAll()
+        statusTokens.forEach { $0.invalidate() }
+        statusTokens.removeAll()
+        if pipController?.isPictureInPictureActive == true {
+            pipController?.stopPictureInPicture()
+        }
+        pipController = nil
+        pipLayer = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
         playerVC.willMove(toParent: nil)
@@ -323,6 +449,9 @@ final class AvInstance {
     // MARK: - 内部装配
 
     private func attach(item: AVPlayerItem) {
+        // 先拆掉上一条 item 的观察者、时间监听和状态观察，换片后旧通知/旧回调不再累积。
+        teardownPreviousAttachments()
+
         // 前向预缓冲拉满（对齐 Exo 大缓冲档位）；AVPlayer 内部有自己的上限，
         // 超出部分由系统收敛。保持 VideoToolbox 硬解，不在选项里禁用。
         item.preferredForwardBufferDuration = 35
@@ -340,6 +469,22 @@ final class AvInstance {
             self?.emitPlaybackState(completed: true)
         })
 
+        observers.append(NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] note in
+            let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
+            self?.emit(errorMessage: err?.localizedDescription ?? "播放失败")
+        })
+
+        // item 状态失败：status 变 failed 立即回传错误，不等下一轮进度轮询。
+        statusTokens.append(item.observe(\.status, options: [.new]) { [weak self] observed, _ in
+            guard let self, !self.disposed, observed.status == .failed else { return }
+            let err = observed.error as? NSError
+            self?.emit(errorMessage: err?.localizedDescription ?? "播放失败")
+        })
+
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.2, preferredTimescale: 600),
             queue: .main
@@ -351,6 +496,21 @@ final class AvInstance {
             displayLink = CADisplayLink(target: self, selector: #selector(pumpFrame))
             displayLink?.add(to: .main, forMode: .common)
         }
+    }
+
+    /// 移除上一条 item 挂载的全部观察者、时间监听与状态 KVO。
+    private func teardownPreviousAttachments() {
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        observers.removeAll()
+        if let timeObserver {
+            player.removeTimeObserver(timeObserver)
+        }
+        timeObserver = nil
+        statusTokens.forEach { $0.invalidate() }
+        statusTokens.removeAll()
+        output = nil
     }
 
     @objc private func pumpFrame() {
@@ -600,6 +760,16 @@ final class AVPlayerBridge {
 
         case "diagnostics":
             result(instances[args["id"] as? Int ?? -1]?.diagnostics())
+
+        case "pipStart":
+            result(instances[args["id"] as? Int ?? -1]?.pipStart() ?? false)
+
+        case "pipStop":
+            instances[args["id"] as? Int ?? -1]?.pipStop()
+            result(nil)
+
+        case "pipStatus":
+            result(instances[args["id"] as? Int ?? -1]?.pipStatus())
 
         case "dispose":
             if let id = args["id"] as? Int, let instance = instances.removeValue(forKey: id) {
