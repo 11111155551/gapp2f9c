@@ -388,11 +388,15 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
             "bufferEmpty": item?.isPlaybackBufferEmpty ?? false,
             "externalActive": player.isExternalPlaybackActive,
             "allowsExternal": player.allowsExternalPlayback,
+            "externalPlaybackSupported": item?.isExternalPlaybackSupported ?? false,
             "protectedContent": item?.asset.hasProtectedContent ?? false,
             "hostAttached": playerLayer.superlayer != nil,
             "layerInTree": (playerLayer.superlayer?.delegate as? UIView)?.window != nil,
+            "hostSize": hostViewSize(),
             "obscured": player.isOutputObscuredDueToInsufficientExternalProtection,
             "sessionCategory": AVAudioSession.sharedInstance().category.rawValue,
+            "sessionMode": AVAudioSession.sharedInstance().mode.rawValue,
+            "sessionPolicy": AVAudioSession.sharedInstance().routeSharingPolicy.rawValue,
             "outputRoute": AVAudioSession.sharedInstance().currentRoute.outputs
                 .map { $0.portType.rawValue }.joined(separator: ","),
             "framesPumped": framesPumped,
@@ -403,6 +407,12 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
             "avgLuma": texture.avgLuma,
             "brightRatio": texture.brightRatio,
         ]
+    }
+
+    /// 宿主视图当前尺寸（经图层 delegate 取回 UIView），用于判断视频面是否真在树内并有非零尺寸。
+    private func hostViewSize() -> String {
+        guard let host = playerLayer.superlayer?.delegate as? UIView else { return "none" }
+        return "\(Int(host.bounds.width))x\(Int(host.bounds.height))"
     }
 
     func networkSpeed() -> NSNull? { nil }

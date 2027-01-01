@@ -332,7 +332,12 @@ class PlaybackSession extends ChangeNotifier {
           'itemStatus=${info['itemStatus']} itemError=${info['itemError']} '
           'frames=${info['framesPumped']} copied=${info['copiedCount']} '
           'buf=${info['lastBufferW']}x${info['lastBufferH']} fmt=${info['bufferFormat']} '
-          'luma=${info['avgLuma']} bright=${info['brightRatio']}',
+          'luma=${info['avgLuma']} bright=${info['brightRatio']} '
+          'airPlay=${info['externalActive']} extSupported=${info['externalPlaybackSupported']} '
+          'allows=${info['allowsExternal']} protected=${info['protectedContent']} '
+          'obscured=${info['obscured']} host=${info['hostSize']} route=${info['outputRoute']} '
+          'cat=${info['sessionCategory']} mode=${info['sessionMode']} policy=${info['sessionPolicy']} '
+          'url=${info['assetUrl']}',
         );
       }
       return;
@@ -514,11 +519,12 @@ class PlaybackSession extends ChangeNotifier {
   String _mediaUrl(Player target, PlaybackPlan plan) {
     if (target.platform is SeamlessQueuePlayer &&
         target.platform is! NativePlayer) {
-      // 系统播放器优先直拉上游公网直链（无解密密钥时）；中转/加密片走本机回环
-      // 明文地址（回环不依赖局域网可达性，本机起帧最稳）；局域网起源地址仅作兜底。
+      // 系统播放器（AvPlayer）喂流优先用局域网起源地址：AirPlay 接收器要按
+      // AVPlayerItem 的 URL 自己拉分片，回环 127.0.0.1 投影访问不到，只能出声；
+      // 局域网起源本机与投影都可达。公网直链其次，回环明文地址最后兜底。
+      if (plan.lanUrl.isNotEmpty) return plan.lanUrl;
       if (plan.directRawUrl.isNotEmpty) return plan.directRawUrl;
-      if (plan.decryptedOrRawUrl.isNotEmpty) return plan.decryptedOrRawUrl;
-      return plan.lanUrl;
+      return plan.decryptedOrRawUrl;
     }
     return plan.url;
   }
