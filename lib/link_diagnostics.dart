@@ -265,13 +265,24 @@ List<LinkTarget> collectLinkTargets(
     targets.add(target);
   }
 
-  // 在线仓库（index.json）：官方 + 个人 + zhao-zg 公共仓库，当前选中优先，
-  // 其余作备用；旧版存的第三方/自定义地址回落官方仓库。
-  const indexRepos = [
+  // 在线仓库（index.json）：预置官方 + 个人 + zhao-zg 公共仓库，
+  // 另并入用户自定义仓库；当前选中优先，其余作备用。
+  final indexRepos = <String>[
     'https://raw.githubusercontent.com/guoapp-modules/index/main/index.json',
     'https://raw.githubusercontent.com/1021419217/xg-modules/main/index.json',
     'https://raw.githubusercontent.com/zhao-zg/index/main/index.json',
   ];
+  final rawCustom = store.preferences.getString('moduleCustomIndexRepos');
+  if (rawCustom != null && rawCustom.isNotEmpty) {
+    try {
+      for (final e in jsonDecode(rawCustom) as List<dynamic>) {
+        final u = (e['url'] ?? '').toString();
+        if (u.startsWith('http') && !indexRepos.contains(u)) {
+          indexRepos.add(u);
+        }
+      }
+    } catch (_) {}
+  }
   final savedIndexUrl = store.preferences.getString('moduleIndexUrl');
   final indexUrl =
       savedIndexUrl != null &&

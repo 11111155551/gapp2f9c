@@ -102,7 +102,7 @@ final class AvTexture: NSObject, FlutterTexture {
 
 // MARK: - 播放实例
 
-final class AvInstance: AVPictureInPictureControllerDelegate {
+final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
     let id: Int
     let player: AVPlayer
     let texture: AvTexture
@@ -238,12 +238,10 @@ final class AvInstance: AVPictureInPictureControllerDelegate {
         } catch {
             NSLog("[AvPlayer] setCategory failed: \(error)")
         }
-        if !session.isActive {
-            do {
-                try session.setActive(true)
-            } catch {
-                NSLog("[AvPlayer] setActive failed: \(error)")
-            }
+        do {
+            try session.setActive(true)
+        } catch {
+            NSLog("[AvPlayer] setActive failed: \(error)")
         }
     }
 
@@ -253,7 +251,7 @@ final class AvInstance: AVPictureInPictureControllerDelegate {
         guard pipController == nil else { return }
         let layer = AVPlayerLayer(player: player)
         pipLayer = layer
-        let controller = AVPictureInPictureController(playerLayer: layer)
+        guard let controller = AVPictureInPictureController(playerLayer: layer) else { return }
         controller.delegate = self
         // 退后台不自动弹画中画：自动进入一律关闭，只能由用户手动点小窗。
         controller.canStartPictureInPictureAutomaticallyFromInline = false
@@ -482,7 +480,7 @@ final class AvInstance: AVPictureInPictureControllerDelegate {
         statusTokens.append(item.observe(\.status, options: [.new]) { [weak self] observed, _ in
             guard let self, !self.disposed, observed.status == .failed else { return }
             let err = observed.error as? NSError
-            self?.emit(errorMessage: err?.localizedDescription ?? "播放失败")
+            self.emit(errorMessage: err?.localizedDescription ?? "播放失败")
         })
 
         timeObserver = player.addPeriodicTimeObserver(

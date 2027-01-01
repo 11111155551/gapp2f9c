@@ -111,8 +111,7 @@ class _ModulesPageState extends State<ModulesPage>
   final _installedPicked = <String>{};
 
   /// 在线仓库（index.json）：预置官方、个人与 zhao-zg 公共仓库，
-  /// 可切换，当前地址持久化并在页签顶部明示；不再提供添加
-  /// 第三方仓库入口，旧版存的自定义/第三方地址回落官方仓库。
+  /// 另支持用户在弹窗里自行添加自定义 index.json 地址，持久化、可切换、可删除。
   static const _indexRepos = <String, String>{
     '官方仓库':
         'https://raw.githubusercontent.com/guoapp-modules/index/main/index.json',
@@ -121,14 +120,46 @@ class _ModulesPageState extends State<ModulesPage>
     'zhao-zg 公共仓库':
         'https://raw.githubusercontent.com/zhao-zg/index/main/index.json',
   };
+
+  /// 自定义在线仓库偏好键：JSON 数组 [{"name","url"}, ...]。
+  static const _customReposKey = 'moduleCustomIndexRepos';
+
+  /// 已保存的自定义仓库列表（url 为空的脏项已过滤）。
+  List<({String name, String url})> get _customRepos {
+    final raw = _store.preferences.getString(_customReposKey);
+    if (raw == null || raw.isEmpty) return <({String name, String url})>[];
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      final out = <({String name, String url})>[];
+      for (final e in list) {
+        final name = (e['name'] ?? '').toString();
+        final url = (e['url'] ?? '').toString();
+        if (url.isNotEmpty) out.add((name: name, url: url));
+      }
+      return out;
+    } catch (_) {
+      return <({String name, String url})>[];
+    }
+  }
+
+  Future<void> _saveCustomRepos(List<({String name, String url})> repos) async {
+    await _store.preferences.setString(
+      _customReposKey,
+      jsonEncode([
+        for (final r in repos) {'name': r.name, 'url': r.url},
+      ]),
+    );
+  }
+
   String get _indexUrl {
     final saved = _store.preferences.getString('moduleIndexUrl');
-    // 只认预置仓库及其镜像派生地址（链接诊断一键切换写入），
-    // 旧版第三方/自定义地址回落官方仓库。
-    if (saved != null &&
-        _indexRepos.values.any(
-          (repo) => saved == repo || saved.endsWith(repo),
-        )) {
+    final known = [
+      ..._indexRepos.values,
+      for (final r in _customRepos) r.url,
+    ];
+    // 预置仓库、自定义仓库及其镜像派生地址（链接诊断一键切换写入）都认；
+    // 无法识别的旧地址回落官方仓库。
+    if (saved != null && known.any((repo) => saved == repo || saved.endsWith(repo))) {
       return saved;
     }
     return _indexRepos.values.first;
@@ -1710,27 +1741,155 @@ class _ModulesPageState extends State<ModulesPage>
     });
   }
 
-  /// 在官方/个人/zhao-zg 三个预置仓库间切换，不提供添加第三方仓库入口。
+  /// 在预置仓库与自定义仓库间切换；自定义项可删除，另可添加新的 index.json 地址。
   Future<void> _switchIndexRepo() async {
     final picked = await showDialog<String>(
       context: context,
-      builder: (dialog) => SimpleDialog(
-        title: Text(tr('选择在线仓库')),
-        children: [
-          for (final entry in _indexRepos.entries)
+      builder: (dialog) => StatefulBuilder(
+        builder: (dialog, setDialog) {
+          final custom = _customRepos;
+          final options = <Widget>[
+            for (final entry in _indexRepos.entries)
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(dialog, entry.value),
+                child: Text(
+                  entry.value == _indexUrl
+                      ? '${entry.key} · ${tr('当前')}'
+                      : entry.key,
+                ),
+              ),
+            for (final repo in custom)
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(dialog, repo.url),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        repo.url == _indexUrl
+                            ? '${repo.name.isEmpty ? repo.url : repo.name} · ${tr('当前')}'
+                            : repo.name.isEmpty ? repo.url : repo.name,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: tr('删除该仓库'),
+                      icon: const Icon(Icons.delete_outline_rounded, size: 20),
+                      onPressed: () async {
+                        final remaining =
+                            custom.where((r) => r.url != repo.url).toList();
+                        await _saveCustomRepos(remaining);
+                        if (repo.url == _indexUrl) {
+                          await _store.preferences.setString(
+                            'moduleIndexUrl',
+                            _indexRepos.values.first,
+                          );
+                        }
+                        setDialog(() {});
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            const Divider(height: 1),
             SimpleDialogOption(
-              onPressed: () => Navigator.pop(dialog, entry.value),
-              child: Text(
-                entry.value == _indexUrl
-                    ? '${entry.key} · ${tr('当前')}'
-                    : entry.key,
+              onPressed: () => Navigator.pop(dialog, '__add__'),
+              child: Row(
+                children: [
+                  const Icon(Icons.add_rounded, size: 20),
+                  const SizedBox(width: 8),
+                  Text(tr('添加在线仓库')),
+                ],
               ),
             ),
-        ],
+          ];
+          return SimpleDialog(title: Text(tr('选择在线仓库')), children: options);
+        },
       ),
     );
     if (picked == null || !mounted) return;
+    if (picked == '__add__') {
+      await _addCustomRepo();
+      return;
+    }
     await _store.preferences.setString('moduleIndexUrl', picked);
+    if (mounted) setState(() {});
+    await _loadIndex();
+  }
+
+  /// 弹窗里新增一个自定义在线仓库（index.json 地址）；名称可留空，默认取地址兜底。
+  Future<void> _addCustomRepo() async {
+    final nameCtrl = TextEditingController();
+    final urlCtrl = TextEditingController();
+    final formKey = GlobalKey<FormState>();
+    final submitted = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text(tr('添加在线仓库')),
+        content: Form(
+          key: formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              FormTextField(
+                controller: nameCtrl,
+                decoration: InputDecoration(
+                  labelText: tr('名称（可选）'),
+                  hintText: tr('例如：我的仓库'),
+                ),
+                autofocus: true,
+              ),
+              const SizedBox(height: 12),
+              FormTextField(
+                controller: urlCtrl,
+                url: true,
+                decoration: InputDecoration(
+                  labelText: tr('index.json 地址'),
+                  hintText: 'https://…/index.json',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: Text(tr('取消')),
+          ),
+          TextButton(
+            onPressed: () {
+              if (formKey.currentState?.validate() ?? false) {
+                Navigator.pop(dialog, true);
+              }
+            },
+            child: Text(tr('添加')),
+          ),
+        ],
+      ),
+    );
+    if (submitted != true || !mounted) return;
+
+    final url = urlCtrl.text.trim();
+    final uri = Uri.tryParse(url);
+    final valid = uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.host.isNotEmpty;
+    if (!valid) {
+      _show(tr('地址无效，请填写 http(s) 开头的完整链接'));
+      return;
+    }
+    final known = [
+      ..._indexRepos.values,
+      for (final r in _customRepos) r.url,
+    ];
+    if (known.contains(url)) {
+      _show(tr('该仓库已存在'));
+      return;
+    }
+    var name = nameCtrl.text.trim();
+    if (name.isEmpty) name = uri.host + (uri.path.isEmpty ? '' : uri.path);
+    final repos = [..._customRepos, (name: name, url: url)];
+    await _saveCustomRepos(repos);
+    await _store.preferences.setString('moduleIndexUrl', url);
     if (mounted) setState(() {});
     await _loadIndex();
   }

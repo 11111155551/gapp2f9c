@@ -259,7 +259,7 @@ final class MediaControls {
     if targets.isEmpty {
       let session = AVAudioSession.sharedInstance()
       try? session.setCategory(.playback, mode: .moviePlayback, policy: .longFormVideo, options: [.allowAirPlay])
-      if !session.isActive { try? session.setActive(true) }
+      try? session.setActive(true)
       bind(commands.playCommand) { [weak self] _ in self?.send("play") }
       bind(commands.pauseCommand) { [weak self] _ in self?.send("pause") }
       bind(commands.togglePlayPauseCommand) { [weak self] _ in self?.send("toggle") }

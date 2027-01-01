@@ -1294,6 +1294,7 @@ class LocalStore extends ChangeNotifier {
         'windowOnTop',
         'miniWindowOnTop',
         'moduleIndexUrl',
+        'moduleCustomIndexRepos',
         'showLoginModules',
         'bossKey',
         'bossKeyEnabled',

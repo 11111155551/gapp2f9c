@@ -58,7 +58,7 @@ final class AirPlayRouteButtonView: NSObject, FlutterPlatformView {
     // 不做 deactivate（反复 deactivate 会丢掉已建立的 AirPlay 路由）；policy longFormVideo。
     let session = AVAudioSession.sharedInstance()
     try? session.setCategory(.playback, mode: .moviePlayback, policy: .longFormVideo, options: [.allowAirPlay])
-    if !session.isActive { try? session.setActive(true) }
+    try? session.setActive(true)
   }
 
   func view() -> UIView { container }
