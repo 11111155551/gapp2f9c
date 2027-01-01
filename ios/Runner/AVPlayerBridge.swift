@@ -122,6 +122,13 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
     private var sessionObservers: [NSObjectProtocol] = []
     private var statusTokens: [NSKeyValueObservation] = []
     private var resumeAfterInterruption = false
+    /// 用户期望的播放速率（对齐原版 desiredRate）：中断/恢复后按此速率恢复，
+    /// 而不是回到默认 1.0。
+    private var desiredRate: Float = 1.0
+    /// 用户期望播放态（对齐原版 wantsPlay）：中断结束据此判断是否自动续播。
+    private var wantsPlay = false
+    /// 当前条目是否已播完（对齐原版 completed）。
+    private var completed = false
     private var timeObserver: Any?
     private var next: (url: URL, headers: [String: String], tag: String)?
     private var currentTag: String?
@@ -179,14 +186,15 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
             let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             guard let type = AVAudioSession.InterruptionType(rawValue: raw ?? 0) else { return }
             if type == .began {
-                self.resumeAfterInterruption = self.player.rate > 0
+                self.resumeAfterInterruption = self.wantsPlay
                 self.player.pause()
                 return
             }
             let options = AVAudioSession.InterruptionOptions(
                 rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
-            if self.resumeAfterInterruption, options.contains(.shouldResume) {
+            if self.wantsPlay, options.contains(.shouldResume) {
                 self.player.play()
+                self.player.rate = self.desiredRate
             }
             self.resumeAfterInterruption = false
         })
@@ -207,6 +215,8 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
     func open(url: URL, headers: [String: String], startMs: Double, play: Bool, tag: String?) {
         currentTag = tag
         next = nil
+        completed = false
+        wantsPlay = play
         activatePlaybackSession()
 
         let options: [String: Any] = ["AVURLAssetHTTPHeaderFieldsKey": headers]
@@ -308,11 +318,20 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
         emit(errorMessage: error.localizedDescription)
     }
 
-    func play() { player.play() }
+    func play() {
+        wantsPlay = true
+        completed = false
+        player.play()
+        if player.rate == 0 { player.rate = desiredRate }
+    }
 
-    func pause() { player.pause() }
+    func pause() {
+        wantsPlay = false
+        player.pause()
+    }
 
     func stop() {
+        wantsPlay = false
         player.pause()
         player.seek(to: .zero)
     }
@@ -323,7 +342,9 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
     }
 
     func setRate(_ rate: Double) {
-        player.rate = Float(min(max(rate, 0.1), 4.0))
+        let clamped = Float(min(max(rate, 0.1), 4.0))
+        desiredRate = clamped
+        player.rate = clamped
     }
 
     func setVolume(_ volume: Double) {
@@ -346,6 +367,8 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
     func advanceNext(play: Bool) -> Bool {
         guard let n = next else { return false }
         next = nil
+        completed = false
+        wantsPlay = play
         let options: [String: Any] = ["AVURLAssetHTTPHeaderFieldsKey": n.headers]
         let asset = AVURLAsset(url: n.url, options: options)
         let item = AVPlayerItem(asset: asset)
@@ -373,6 +396,9 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
             "engine": "avplayer",
             "playing": player.rate > 0,
             "rate": Double(player.rate),
+            "desiredRate": Double(desiredRate),
+            "wantsPlay": wantsPlay,
+            "completed": completed,
             "volume": Double(player.volume) * 100.0,
             "durationMs": (item?.duration.seconds ?? 0) * 1000.0,
             "positionMs": player.currentTime().seconds * 1000.0,
@@ -463,6 +489,8 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
             object: item,
             queue: .main
         ) { [weak self] _ in
+            self?.completed = true
+            self?.wantsPlay = false
             self?.emitPlaybackState(completed: true)
         })
 
