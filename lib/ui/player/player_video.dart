@@ -9,6 +9,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:video_player/video_player.dart' as vp;
 
 import '../../android_exo_player.dart';
 import '../../ios_av_player.dart';
@@ -318,14 +319,12 @@ class _AvVideoState extends State<_AvVideo> {
   @override
   void initState() {
     super.initState();
-    widget.platform.textureId.addListener(_onChange);
-    widget.platform.surfaceViewId.addListener(_onChange);
+    widget.platform.controllerReady.addListener(_onChange);
   }
 
   @override
   void dispose() {
-    widget.platform.textureId.removeListener(_onChange);
-    widget.platform.surfaceViewId.removeListener(_onChange);
+    widget.platform.controllerReady.removeListener(_onChange);
     super.dispose();
   }
 
@@ -333,22 +332,11 @@ class _AvVideoState extends State<_AvVideo> {
 
   @override
   Widget build(BuildContext context) {
-    final surfaceId = widget.platform.surfaceViewId.value;
-    if (surfaceId != null) {
-      return IgnorePointer(
-        child: UiKitView(
-          viewType: 'duanju/avplayer_view',
-          layoutDirection: TextDirection.ltr,
-          creationParams: {'playerId': surfaceId},
-          creationParamsCodec: const StandardMessageCodec(),
-        ),
-      );
-    }
-    final textureId = widget.platform.textureId.value;
-    if (textureId == null) {
+    final controller = widget.platform.officialController;
+    if (controller == null) {
       return const ColoredBox(color: Colors.black);
     }
-    return Texture(textureId: textureId, filterQuality: FilterQuality.low);
+    return vp.VideoPlayer(controller);
   }
 }
 
