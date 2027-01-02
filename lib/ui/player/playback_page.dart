@@ -1072,8 +1072,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
       );
     }
     final miniPlatform = _session.player.platform;
+    // 按钮显隐只看设备是否支持 PiP；possible 时机晚于首帧时不能把按钮藏掉，
+    // 能不能进由点击时原生判定并写诊断（见 _enterMini 的 [PiP] 日志）。
     final pipAvailable = miniPlatform is IOSAvPlayer
-        ? miniPlatform.pipSupported.value && miniPlatform.pipPossible.value
+        ? miniPlatform.pipSupported.value
         : _pip.available;
     final mini = pipAvailable && (!Platform.isIOS || !_audio)
         ? () => unawaited(_enterMini())
