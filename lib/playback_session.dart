@@ -336,6 +336,7 @@ class PlaybackSession extends ChangeNotifier {
           'airPlay=${info['externalActive']} '
           'allows=${info['allowsExternal']} protected=${info['protectedContent']} '
           'obscured=${info['obscured']} host=${info['hostSize']} route=${info['outputRoute']} '
+          'pip=${info['pipSupported']}/${info['pipPossible']}/${info['pipActive']} '
           'cat=${info['sessionCategory']} mode=${info['sessionMode']} policy=${info['sessionPolicy']} '
           'url=${info['assetUrl']}',
         );

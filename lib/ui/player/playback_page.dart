@@ -919,9 +919,24 @@ class _PlaybackPageState extends State<PlaybackPage> {
       final platform = _session.player.platform;
       if (platform is IOSAvPlayer) {
         // AVPlayer 备选内核：走自带的系统画中画控制器，手动进入。
-        await platform.pipStart();
+        final before = await platform.pipStatus();
+        _recordPiPDiagnostic(
+          'tap avplayer supported=${before?['supported']} '
+          'possible=${before?['possible']} active=${before?['active']}',
+        );
+        final ok = await platform.pipStart();
+        _recordPiPDiagnostic(
+          'avplayer pipStart returned=$ok active=${platform.pipActive.value} '
+          'possible=${platform.pipPossible.value}',
+        );
       } else {
+        _recordPiPDiagnostic(
+          'tap mpv available=${_pip.available} active=${_pip.active} shown=${_pip.shown}',
+        );
         await _pip.enter(_session.aspectRatio, frame: widget.store.miniWindow);
+        _recordPiPDiagnostic(
+          'mpv enter done active=${_pip.active} shown=${_pip.shown}',
+        );
       }
     }
 
@@ -1058,7 +1073,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     }
     final miniPlatform = _session.player.platform;
     final pipAvailable = miniPlatform is IOSAvPlayer
-        ? miniPlatform.pipSupported.value
+        ? miniPlatform.pipSupported.value && miniPlatform.pipPossible.value
         : _pip.available;
     final mini = pipAvailable && (!Platform.isIOS || !_audio)
         ? () => unawaited(_enterMini())

@@ -11,8 +11,9 @@ import 'models.dart';
 /// iOS 系统 AVPlayer 备选内核。
 ///
 /// 范式参照 [AndroidExoPlayer]：Dart 侧实现 [PlatformPlayer]，通过 MethodChannel
-/// `duanju/avplayer` 与原生 Swift 层通信，视频面由原生回传（textureId 或
-/// surfaceViewId）。mpv 仍是默认内核；选中本内核后，原生侧未接通时通道调用
+/// `duanju/avplayer` 与原生 Swift 层通信，视频面走原生裸 playerLayer 平台视图
+/// （surfaceViewId），对齐红果单播放器单图层，不抽帧到 Flutter 纹理。mpv 仍是
+/// 默认内核；选中本内核后，原生侧未接通时通道调用
 /// 抛错并由会话层报错，不会静默黑屏。
 ///
 /// 能力边界（与 mpv 链路相比）：
@@ -49,6 +50,7 @@ class IOSAvPlayer extends PlatformPlayer implements SeamlessQueuePlayer {
   final ValueNotifier<bool> externalActive = ValueNotifier<bool>(false);
   final ValueNotifier<bool> pipActive = ValueNotifier<bool>(false);
   final ValueNotifier<bool> pipSupported = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> pipPossible = ValueNotifier<bool>(false);
   final ValueNotifier<Rect> videoCrop = ValueNotifier<Rect>(
     const Rect.fromLTRB(0, 0, 1, 1),
   );
@@ -210,6 +212,7 @@ class IOSAvPlayer extends PlatformPlayer implements SeamlessQueuePlayer {
         widthController.add(width);
         heightController.add(height);
         videoParamsController.add(params);
+        unawaited(_refreshPipSupported());
       case 'tracks':
         final hasVideo = event['hasVideo'] == true;
         final hasAudio = event['hasAudio'] == true;
@@ -265,6 +268,9 @@ class IOSAvPlayer extends PlatformPlayer implements SeamlessQueuePlayer {
         externalActive.value = event['active'] == true;
       case 'pip':
         pipActive.value = event['active'] == true;
+        if (event['possible'] is bool) {
+          pipPossible.value = event['possible'] == true;
+        }
       case 'error':
         final message = event['message'] as String? ?? tr('播放出错');
         errorController.add(message);
@@ -297,6 +303,7 @@ class IOSAvPlayer extends PlatformPlayer implements SeamlessQueuePlayer {
       'tag': tag,
       'cacheKey': media.extras?['cacheKey']?.toString(),
     });
+    unawaited(_refreshPipSupported());
   }
 
   @override
@@ -375,6 +382,7 @@ class IOSAvPlayer extends PlatformPlayer implements SeamlessQueuePlayer {
   Future<void> _refreshPipSupported() async {
     final status = await pipStatus();
     pipSupported.value = status?['supported'] == true;
+    pipPossible.value = status?['possible'] == true;
   }
 
   @override
@@ -474,6 +482,7 @@ class IOSAvPlayer extends PlatformPlayer implements SeamlessQueuePlayer {
     externalActive.value = false;
     pipActive.value = false;
     pipSupported.value = false;
+    pipPossible.value = false;
     await _transitionController.close();
     await super.dispose();
   }

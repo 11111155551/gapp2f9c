@@ -8,7 +8,7 @@
 // 视频面：裸 AVPlayerLayer 直接挂到宿主 HostView.layer（对齐红果 AvPlayerEngine），
 // 本地画面由该图层呈现；AirPlay 外部视频识别与 PiP 控制器都绑在这同一个图层上。
 // 不再使用 AVPlayerViewController 容器，也不另建悬空 PiP 图层。
-// VideoOutput 抽帧仍挂在实例上作兼容备用，Dart 表面路线不渲染该纹理。
+// 对齐红果：单播放器、单主图层，不挂抽帧 VideoOutput / Flutter 纹理面。
 // mpv 仍是默认内核，本内核仅在设置里选中 PlayerEngine.avplayer 时启用。
 //
 // 能力边界：
@@ -27,97 +27,19 @@ import AVFoundation
 import AVKit
 import UIKit
 import CoreMedia
-import CoreVideo
-
-// MARK: - Flutter 纹理供帧
-
-/// 把 AVPlayerItemVideoOutput 取出的 CVPixelBuffer 交给 Flutter 渲染。
-/// 协议要求返回 `Unmanaged<CVPixelBuffer>?`，并用 passRetained 交付所有权。
-final class AvTexture: NSObject, FlutterTexture {
-    private let lock = NSLock()
-    private var latest: CVPixelBuffer?
-
-    /// Flutter 侧取帧次数（copyPixelBuffer 被调用），与 framesPumped 对照判断
-    /// 纹理是否真正绑定到 Flutter 渲染。
-    var copiedCount: Int = 0
-    var lastBufferW: Int = 0
-    var lastBufferH: Int = 0
-    var lastBufferFormat: String = ""
-    /// 中心区域平均亮度(0-255)与亮像素占比，用于判断 buffer 内容是否真的有画面。
-    var avgLuma: Int = 0
-    var brightRatio: Double = 0
-
-    func setBuffer(_ buffer: CVPixelBuffer) {
-        let (luma, bright) = AvTexture.sampleLuma(buffer)
-        lock.lock()
-        defer { lock.unlock() }
-        latest = buffer
-        lastBufferW = CVPixelBufferGetWidth(buffer)
-        lastBufferH = CVPixelBufferGetHeight(buffer)
-        lastBufferFormat = AvTexture.fourCC(CVPixelBufferGetPixelFormatType(buffer))
-        avgLuma = luma
-        brightRatio = bright
-    }
-
-    func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let buffer = latest else { return nil }
-        copiedCount += 1
-        return Unmanaged.passRetained(buffer)
-    }
-
-    private static func sampleLuma(_ buffer: CVPixelBuffer) -> (Int, Double) {
-        CVPixelBufferLockBaseAddress(buffer, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-        let w = CVPixelBufferGetWidth(buffer)
-        let h = CVPixelBufferGetHeight(buffer)
-        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return (0, 0) }
-        let stride = CVPixelBufferGetBytesPerRow(buffer)
-        let cw = min(48, w), ch = min(48, h)
-        let x0 = (w - cw) / 2, y0 = (h - ch) / 2
-        var sum = 0, bright = 0, n = 0
-        for y in 0..<ch {
-            let row = base.advanced(by: (y0 + y) * stride)
-            for x in 0..<cw {
-                let p = row.advanced(by: x0 * 4 + x * 4)
-                let b = p.load(as: UInt8.self)
-                let g = p.advanced(by: 1).load(as: UInt8.self)
-                let r = p.advanced(by: 2).load(as: UInt8.self)
-                let l = (Int(r) + Int(g) + Int(b)) / 3
-                sum += l
-                if l > 32 { bright += 1 }
-                n += 1
-            }
-        }
-        guard n > 0 else { return (0, 0) }
-        return (sum / n, Double(bright) / Double(n))
-    }
-
-    private static func fourCC(_ v: OSType) -> String {
-        let bytes = [UInt8((v >> 24) & 0xff), UInt8((v >> 16) & 0xff),
-                     UInt8((v >> 8) & 0xff), UInt8(v & 0xff)]
-        return String(bytes: bytes, encoding: .ascii) ?? ""
-    }
-}
 
 // MARK: - 播放实例
 
 final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
     let id: Int
     let player: AVPlayer
-    let texture: AvTexture
-    let textureId: Int64
     weak var bridge: AVPlayerBridge?
 
     /// 主显示图层：裸 AVPlayerLayer 直接挂到宿主 HostView.layer。AirPlay 外部
-    /// 视频识别与 PiP 控制器都绑这同一个图层，避免容器内嵌 Flutter 时父子控制器
-    /// 链不完整、以及双可视化面干扰系统识别。
+    /// 视频识别与 PiP 控制器都绑这同一个图层，对齐红果 AvPlayerEngine：单播放器、
+    /// 单主图层，不另挂抽帧 VideoOutput / Flutter 纹理面，避免多输出面干扰系统识别。
     let playerLayer: AVPlayerLayer
 
-    private weak var registry: FlutterTextureRegistry?
-    private var output: AVPlayerItemVideoOutput?
-    private var displayLink: CADisplayLink?
     private var observers: [NSObjectProtocol] = []
     private var sessionObservers: [NSObjectProtocol] = []
     private var statusTokens: [NSKeyValueObservation] = []
@@ -134,28 +56,24 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
     private var currentTag: String?
     private var disposed = false
     private var lastSize: CGSize = .zero
-    private var framesPumped: Int = 0
     /// 外部视频播放（AirPlay）激活状态观察：外部会话起来后保持播放器在播，
     /// 避免外部会话期间被任一路径暂停、导致投影只建链不出流。
     private var externalPlaybackObserver: NSKeyValueObservation?
 
     /// 画中画：控制器绑主 playerLayer（图层在视图树内），仅手动进入。
     private var pipController: AVPictureInPictureController?
+    private var pipPossibleObserver: NSKeyValueObservation?
     private var pipStarting = false
+    /// 对齐红果 autoPiP：自动进入画中画开关，恒 false（只能由用户手动点小窗）。
+    private let autoPiP = false
 
     init(
         id: Int,
         player: AVPlayer,
-        texture: AvTexture,
-        textureId: Int64,
-        registry: FlutterTextureRegistry,
         bridge: AVPlayerBridge
     ) {
         self.id = id
         self.player = player
-        self.texture = texture
-        self.textureId = textureId
-        self.registry = registry
         self.bridge = bridge
         let layer = AVPlayerLayer(player: player)
         layer.videoGravity = .resizeAspect
@@ -224,6 +142,9 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
         let item = AVPlayerItem(asset: asset)
         attach(item: item)
         player.replaceCurrentItem(with: item)
+        // 对齐红果 ensurePiP：open 阶段即建 PiP 控制器并挂 possible 观察，
+        // 不等用户点小窗才建；possible 由系统在图层挂树/出帧后翻 true。
+        ensurePipController()
 
         if startMs > 0 {
             player.seek(to: CMTime(seconds: startMs / 1000.0, preferredTimescale: 600))
@@ -257,9 +178,19 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
         // 绑主显示图层：图层在宿主视图树内，系统才判定 possible=true。
         guard let controller = AVPictureInPictureController(playerLayer: playerLayer) else { return }
         controller.delegate = self
-        // 退后台不自动弹画中画：自动进入一律关闭，只能由用户手动点小窗。
-        controller.canStartPictureInPictureAutomaticallyFromInline = false
+        // 退后台不自动弹画中画：自动进入一律关闭，只能由用户手动点小窗（对齐红果 autoPiP）。
+        controller.canStartPictureInPictureAutomaticallyFromInline = autoPiP
         pipController = controller
+        // possible 变化回传 Dart：图层进树/尺寸就绪/首帧渲染后系统翻 true，
+        // Dart 据此刷新按钮可用态；possible=false 时按钮置灰，避免点了静默失败。
+        pipPossibleObserver = controller.observe(\.isPictureInPicturePossible, options: [.new]) { [weak self] controller, _ in
+            guard let self, !self.disposed else { return }
+            self.emit(progress: [
+                "type": "pip",
+                "active": controller.isPictureInPictureActive,
+                "possible": controller.isPictureInPicturePossible,
+            ])
+        }
     }
 
     func pipStart() -> Bool {
@@ -374,6 +305,7 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
         let item = AVPlayerItem(asset: asset)
         attach(item: item)
         player.replaceCurrentItem(with: item)
+        ensurePipController()
         currentTag = n.tag
         lastSize = .zero
         emit(transitionTag: n.tag, auto: true)
@@ -385,6 +317,8 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
 
     func diagnostics() -> [String: Any] {
         let item = player.currentItem
+        ensurePipController()
+        let pip = pipController
         let videoTracks = item?.tracks.filter { $0.assetTrack?.mediaType == .video }.count ?? 0
         let audioTracks = item?.tracks.filter { $0.assetTrack?.mediaType == .audio }.count ?? 0
         let videoSize = item?.tracks
@@ -414,6 +348,9 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
             "bufferEmpty": item?.isPlaybackBufferEmpty ?? false,
             "externalActive": player.isExternalPlaybackActive,
             "allowsExternal": player.allowsExternalPlayback,
+            "pipSupported": AVPictureInPictureController.isPictureInPictureSupported(),
+            "pipPossible": pip?.isPictureInPicturePossible ?? false,
+            "pipActive": pip?.isPictureInPictureActive ?? false,
             "protectedContent": item?.asset.hasProtectedContent ?? false,
             "hostAttached": playerLayer.superlayer != nil,
             "layerInTree": (playerLayer.superlayer?.delegate as? UIView)?.window != nil,
@@ -424,13 +361,13 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
             "sessionPolicy": AVAudioSession.sharedInstance().routeSharingPolicy.rawValue,
             "outputRoute": AVAudioSession.sharedInstance().currentRoute.outputs
                 .map { $0.portType.rawValue }.joined(separator: ","),
-            "framesPumped": framesPumped,
-            "copiedCount": texture.copiedCount,
-            "lastBufferW": texture.lastBufferW,
-            "lastBufferH": texture.lastBufferH,
-            "bufferFormat": texture.lastBufferFormat,
-            "avgLuma": texture.avgLuma,
-            "brightRatio": texture.brightRatio,
+            "framesPumped": 0,
+            "copiedCount": 0,
+            "lastBufferW": 0,
+            "lastBufferH": 0,
+            "bufferFormat": "",
+            "avgLuma": 0,
+            "brightRatio": 0.0,
         ]
     }
 
@@ -449,8 +386,6 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
         disposed = true
         externalPlaybackObserver?.invalidate()
         externalPlaybackObserver = nil
-        displayLink?.invalidate()
-        displayLink = nil
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
@@ -459,6 +394,8 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
         sessionObservers.removeAll()
         statusTokens.forEach { $0.invalidate() }
         statusTokens.removeAll()
+        pipPossibleObserver?.invalidate()
+        pipPossibleObserver = nil
         if pipController?.isPictureInPictureActive == true {
             pipController?.stopPictureInPicture()
         }
@@ -466,7 +403,6 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
         player.pause()
         player.replaceCurrentItem(with: nil)
         playerLayer.player = nil
-        if let registry { registry.unregisterTexture(textureId) }
     }
 
     // MARK: - 内部装配
@@ -478,11 +414,6 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
         // 前向预缓冲拉满（对齐 Exo 大缓冲档位）；AVPlayer 内部有自己的上限，
         // 超出部分由系统收敛。保持 VideoToolbox 硬解，不在选项里禁用。
         item.preferredForwardBufferDuration = 35
-
-        let attrs: [String: Any] = [String(kCVPixelBufferPixelFormatTypeKey): kCVPixelFormatType_32BGRA]
-        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: attrs)
-        item.add(output)
-        self.output = output
 
         observers.append(NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
@@ -516,11 +447,6 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
         ) { [weak self] _ in
             self?.emitProgress()
         }
-
-        if displayLink == nil {
-            displayLink = CADisplayLink(target: self, selector: #selector(pumpFrame))
-            displayLink?.add(to: .main, forMode: .common)
-        }
     }
 
     /// 移除上一条 item 挂载的全部观察者、时间监听与状态 KVO。
@@ -535,21 +461,6 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
         timeObserver = nil
         statusTokens.forEach { $0.invalidate() }
         statusTokens.removeAll()
-        output = nil
-    }
-
-    @objc private func pumpFrame() {
-        guard !disposed,
-              let output,
-              let item = player.currentItem,
-              item.status == .readyToPlay else { return }
-        let itemTime = item.currentTime()
-        guard itemTime.isValid,
-              output.hasNewPixelBuffer(forItemTime: itemTime) else { return }
-        guard let buffer = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) else { return }
-        framesPumped += 1
-        texture.setBuffer(buffer)
-        registry?.textureFrameAvailable(textureId)
     }
 
     private func emitProgress() {
@@ -677,13 +588,11 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
 
 final class AVPlayerBridge {
     private let channel: FlutterMethodChannel
-    private let registry: FlutterTextureRegistry
     private var instances: [Int: AvInstance] = [:]
     private var nextId = 1
 
     init(messenger: FlutterBinaryMessenger, registry: FlutterTextureRegistry) {
         channel = FlutterMethodChannel(name: "duanju/avplayer", binaryMessenger: messenger)
-        self.registry = registry
         channel.setMethodCallHandler { [weak self] call, result in
             self?.handle(call, result: result)
         }
@@ -703,20 +612,15 @@ final class AVPlayerBridge {
             let player = AVPlayer()
             player.automaticallyWaitsToMinimizeStalling = true
             player.preventsDisplaySleepDuringVideoPlayback = true
-            let texture = AvTexture()
-            let textureId = registry.register(texture)
             let instance = AvInstance(
                 id: id,
                 player: player,
-                texture: texture,
-                textureId: textureId,
-                registry: registry,
                 bridge: self
             )
             instances[id] = instance
             // 本地画面由裸 playerLayer 呈现，走平台视图（surface 路线），
-            // 不再把视频帧抽到 Flutter 纹理。
-            result(["id": id, "useSurfaceView": true, "textureId": textureId])
+            // 对齐红果：单播放器单主图层，不另抽帧到 Flutter 纹理。
+            result(["id": id, "useSurfaceView": true, "textureId": 0])
 
         case "open":
             guard let id = args["id"] as? Int,
