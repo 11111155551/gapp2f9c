@@ -335,7 +335,10 @@ class PlaybackSession extends ChangeNotifier {
           'luma=${info['avgLuma']} bright=${info['brightRatio']} '
           'airPlay=${info['externalActive']} '
           'allows=${info['allowsExternal']} protected=${info['protectedContent']} '
-          'obscured=${info['obscured']} host=${info['hostSize']} route=${info['outputRoute']} '
+          'obscured=${info['obscured']} host=${info['hostSize']} '
+          'hostAttached=${info['hostAttached']} layerInTree=${info['layerInTree']} '
+          'layerFrame=${info['layerFrame']} sessionActive=${info['sessionActive']} '
+          'sessionError=${info['sessionError']} route=${info['outputRoute']} '
           'pip=${info['pipSupported']}/${info['pipPossible']}/${info['pipActive']} '
           'cat=${info['sessionCategory']} mode=${info['sessionMode']} policy=${info['sessionPolicy']} '
           'url=${info['assetUrl']}',

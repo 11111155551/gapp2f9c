@@ -66,6 +66,8 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
     private var pipStarting = false
     /// 对齐红果 autoPiP：自动进入画中画开关，恒 false（只能由用户手动点小窗）。
     private let autoPiP = false
+    /// 最近一次音频会话配置的错误（domain/code），带回 Dart 诊断，避免只写 NSLog。
+    private var lastSessionError: String = ""
 
     init(
         id: Int,
@@ -92,6 +94,7 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
             }
         }
         installSessionObservers()
+        activatePlaybackSession()
     }
 
     /// 会话级中断 / 路由变化通知：跨条目常驻，dispose 时统一移除。
@@ -161,12 +164,17 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.playback, mode: .moviePlayback, policy: .longFormVideo, options: [.allowAirPlay])
+            lastSessionError = ""
         } catch {
+            let ns = error as NSError
+            lastSessionError = "category: \(ns.domain) \(ns.code) \(error.localizedDescription)"
             NSLog("[AvPlayer] setCategory failed: \(error)")
         }
         do {
             try session.setActive(true)
         } catch {
+            let ns = error as NSError
+            lastSessionError = "\(lastSessionError) | active: \(ns.domain) \(ns.code) \(error.localizedDescription)"
             NSLog("[AvPlayer] setActive failed: \(error)")
         }
     }
@@ -355,6 +363,9 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
             "hostAttached": playerLayer.superlayer != nil,
             "layerInTree": (playerLayer.superlayer?.delegate as? UIView)?.window != nil,
             "hostSize": hostViewSize(),
+            "layerFrame": "\(Int(playerLayer.frame.width))x\(Int(playerLayer.frame.height))",
+            "sessionActive": AVAudioSession.sharedInstance().category == .playback,
+            "sessionError": lastSessionError,
             "obscured": player.isOutputObscuredDueToInsufficientExternalProtection,
             "sessionCategory": AVAudioSession.sharedInstance().category.rawValue,
             "sessionMode": AVAudioSession.sharedInstance().mode.rawValue,
