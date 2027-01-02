@@ -1,0 +1,578 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+
+import '../../app_language.dart';
+import '../../local_profiles.dart';
+import '../../local_store.dart';
+import '../../models.dart';
+import '../../restricted_mode.dart';
+import '../app_scope.dart';
+import '../settings/settings_rows.dart';
+import '../widgets/focus_ring.dart';
+import '../widgets/form_text_field.dart';
+import '../widgets/group_card.dart';
+import 'avatar_crop_page.dart';
+
+class UserEditor extends StatefulWidget {
+  const UserEditor({super.key, required this.store, this.profile});
+  final LocalStore store;
+  final LocalProfile? profile;
+
+  @override
+  State<UserEditor> createState() => _UserEditorState();
+}
+
+class _UserEditorState extends State<UserEditor> {
+  late final _name = TextEditingController(text: widget.profile?.name ?? '');
+  final _pin = TextEditingController();
+  final _confirm = TextEditingController();
+  late final _sources = {
+    ...?widget.profile?.sources,
+    if (widget.profile == null)
+      for (final site in SourceSite.values) site.id,
+  };
+  late var _download = widget.profile?.download ?? true;
+  late var _browse = widget.profile?.browse ?? true;
+  var _clearPin = false;
+  String? _avatar; // null=不改，''=移除，其余=新头像路径
+  late var _allSources = SourceSite.values.every(
+    (site) => _sources.contains(site.id),
+  );
+  var _busy = false;
+  String? _error;
+
+  LocalProfile? get _profile => widget.profile;
+  bool get _admin => _profile?.admin ?? false;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _pin.dispose();
+    _confirm.dispose();
+    super.dispose();
+  }
+
+  Future<void> _run(Future<void> Function() task) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await task();
+      if (mounted) await Navigator.maybePop(context);
+    } catch (failure) {
+      if (mounted) {
+        setState(
+          () => _error = failure is StateError ? failure.message : '$failure',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _save() => _run(() async {
+    if (!_clearPin && _pin.text != _confirm.text) {
+      throw StateError(tr('两次输入的密码不一致'));
+    }
+    await widget.store.saveProfile(
+      id: _profile?.id,
+      name: _name.text,
+      sources: _allSources
+          ? [for (final site in SourceSite.values) site.id]
+          : _sources.toList(),
+      download: _download,
+      browse: _browse,
+      pin: _clearPin
+          ? ''
+          : _pin.text.isEmpty
+          ? null
+          : _pin.text,
+      avatar: _avatar,
+    );
+  });
+
+  Future<void> _pickAvatar() async {
+    final file = await FilePicker.pickFile(type: FileType.image);
+    final source = file?.path;
+    if (source == null || !mounted) return;
+    await _cropAvatar(source);
+  }
+
+  /// 选图后（或对已有头像）进裁剪页拖动缩放调大小位置，确认才换头像。
+  Future<void> _cropAvatar(String source) async {
+    final dest = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => AvatarCropPage(sourcePath: source),
+      ),
+    );
+    if (dest != null && mounted) setState(() => _avatar = dest);
+  }
+
+  Future<void> _delete() async {
+    final profile = _profile!;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(tr('删除 {0}？', [profile.name])),
+        content: Text(tr('会同时删除该用户的追剧和观看记录，下载文件保留。')),
+        actions: [
+          FocusRing(
+            radius: 20,
+            child: TextButton(
+              autofocus: true,
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(tr('取消')),
+            ),
+          ),
+          FocusRing(
+            radius: 20,
+            child: FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(context).colorScheme.error,
+                foregroundColor: Theme.of(context).colorScheme.onError,
+              ),
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(tr('删除')),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await _run(() => widget.store.deleteProfile(profile.id));
+    }
+  }
+
+  (String, String) get _pinText {
+    final profile = _profile;
+    if (profile == null) return (tr('设置密码（可选）'), tr('不设密码时切换到该用户无需验证'));
+    if (profile.protected) return (tr('新密码'), tr('留空保留原密码'));
+    return (tr('设置密码（可选）'), tr('不设密码时切换到该用户无需验证'));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final (pinLabel, pinHint) = _pinText;
+    final canClear = _profile?.protected == true;
+    final pinFields = [
+      _Field(
+        label: pinLabel,
+        controller: _pin,
+        hint: tr('至少 6 位'),
+        obscure: true,
+        enabled: !_clearPin,
+      ),
+      _Field(
+        label: tr('再次输入密码'),
+        controller: _confirm,
+        obscure: true,
+        enabled: !_clearPin,
+      ),
+    ];
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+      children: [
+        GroupCard(
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 20,
+                children: [
+                  Row(
+                    spacing: 16,
+                    children: [
+                      Container(
+                        width: 64,
+                        height: 64,
+                        alignment: Alignment.center,
+                        clipBehavior: Clip.antiAlias,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: colors.surfaceContainerHighest,
+                        ),
+                        child: (_avatar ?? _profile?.avatar ?? '').isNotEmpty
+                            ? Image.file(
+                                File(_avatar ?? _profile!.avatar),
+                                width: 68,
+                                height: 68,
+                                fit: BoxFit.cover,
+                                cacheWidth: 192,
+                                errorBuilder: (_, _, _) => const Icon(
+                                  Icons.person_outline_rounded,
+                                  size: 30,
+                                ),
+                              )
+                            : const Icon(
+                                Icons.person_outline_rounded,
+                                size: 30,
+                              ),
+                      ),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          spacing: 8,
+                          children: [
+                            Text(
+                              tr('自定义头像'),
+                              style: theme.textTheme.titleSmall?.copyWith(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            Wrap(
+                              spacing: 8,
+                              children: [
+                                FilledButton.tonal(
+                                  onPressed: _busy ? null : _pickAvatar,
+                                  child: Text(tr('选择图片')),
+                                ),
+                                if ((_avatar ?? _profile?.avatar ?? '')
+                                    .isNotEmpty)
+                                  OutlinedButton(
+                                    onPressed: _busy
+                                        ? null
+                                        : () => _cropAvatar(
+                                            _avatar ?? _profile!.avatar,
+                                          ),
+                                    child: Text(tr('调节大小')),
+                                  ),
+                                if ((_avatar ?? _profile?.avatar ?? '')
+                                    .isNotEmpty)
+                                  OutlinedButton(
+                                    onPressed: _busy
+                                        ? null
+                                        : () => setState(() => _avatar = ''),
+                                    child: Text(tr('移除头像')),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  _Field(
+                    label: tr('用户名'),
+                    controller: _name,
+                    hint: tr('1 至 40 个字符'),
+                    maxLength: 40,
+                  ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: 8,
+                    children: [
+                      LayoutBuilder(
+                        builder: (context, constraints) =>
+                            constraints.maxWidth >= 456
+                            ? Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                spacing: 16,
+                                children: [
+                                  for (final field in pinFields)
+                                    Expanded(child: field),
+                                ],
+                              )
+                            : Column(spacing: 20, children: pinFields),
+                      ),
+                      Text(
+                        pinHint,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          fontSize: 13,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        if (canClear) ...[
+          const SizedBox(height: 12),
+          GroupCard(
+            children: [
+              SwitchTile(
+                title: tr('取消此用户密码'),
+                subtitle: tr('保存后切换到该用户不再需要验证'),
+                value: _clearPin,
+                onChanged: (value) => setState(() => _clearPin = value),
+              ),
+            ],
+          ),
+        ],
+        if (!_admin) ...[
+          const SizedBox(height: 12),
+          GroupCard(
+            children: [
+              SwitchTile(
+                title: tr('全部站源'),
+                subtitle: tr('打开后不管什么站源都能看'),
+                value: _allSources,
+                onChanged: (value) => setState(() {
+                  _allSources = value;
+                  if (value) {
+                    _sources.addAll([
+                      for (final site in SourceSite.values) site.id,
+                    ]);
+                  }
+                }),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        tr('允许访问的站源'),
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      tr('已选 {0} 个', [
+                        _allSources
+                            ? SourceSite.values.length
+                            : SourceSite.values
+                                  .where((site) => _sources.contains(site.id))
+                                  .length,
+                      ]),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        fontSize: 13,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 4, 8, 12),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final columns = (constraints.maxWidth / 200).floor().clamp(
+                      1,
+                      4,
+                    );
+                    final sites = SourceSite.values;
+                    return Column(
+                      children: [
+                        for (var row = 0; row < sites.length; row += columns)
+                          Row(
+                            children: [
+                              for (var i = row; i < row + columns; i++)
+                                Expanded(
+                                  child: i < sites.length
+                                      ? _SourceCheck(
+                                          name: sites[i].name,
+                                          value:
+                                              _allSources ||
+                                              _sources.contains(sites[i].id),
+                                          onChanged: _allSources
+                                              ? (_) {}
+                                              : (value) => setState(
+                                                  () => value
+                                                      ? _sources.add(
+                                                          sites[i].id,
+                                                        )
+                                                      : _sources.remove(
+                                                          sites[i].id,
+                                                        ),
+                                                ),
+                                        )
+                                      : const SizedBox.shrink(),
+                                ),
+                            ],
+                          ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          GroupCard(
+            children: [
+              SwitchTile(
+                title: tr('允许浏览发现与搜索'),
+                subtitle: tr('关闭后隐藏发现页与搜索，仅可观看追剧和观看记录中的剧集'),
+                value: _browse,
+                onChanged: (value) => setState(() => _browse = value),
+              ),
+              SwitchTile(
+                title: tr('允许下载'),
+                subtitle: tr('可下载和管理本机视频；关闭后仅在线观看，下载入口置灰'),
+                value: _download,
+                onChanged: (value) => setState(() => _download = value),
+              ),
+            ],
+          ),
+        ],
+        if (_admin) ...[
+          const SizedBox(height: 12),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Text(
+              tr('管理员可以访问全部站源和功能；如需限制其他用户切回管理员，可为管理员设置密码。'),
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: colors.onSurfaceVariant,
+                height: 1.6,
+              ),
+            ),
+          ),
+        ],
+        if (_error case final error?) ...[
+          const SizedBox(height: 12),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Text(
+              error,
+              style: theme.textTheme.bodyMedium?.copyWith(color: colors.error),
+            ),
+          ),
+        ],
+        const SizedBox(height: 24),
+        Row(
+          spacing: 12,
+          children: [
+            if (_profile != null && !_admin)
+              FocusRing(
+                radius: 20,
+                child: TextButton(
+                  style: TextButton.styleFrom(foregroundColor: colors.error),
+                  onPressed: _busy ? null : _delete,
+                  child: Text(tr('删除用户')),
+                ),
+              ),
+            const Spacer(),
+            FocusRing(
+              radius: 20,
+              child: FilledButton(
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 28),
+                ),
+                onPressed: _busy ? null : _save,
+                child: Text(_busy ? tr('正在保存…') : tr('保存')),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _Field extends StatelessWidget {
+  const _Field({
+    required this.label,
+    required this.controller,
+    this.hint,
+    this.obscure = false,
+    this.enabled = true,
+    this.maxLength,
+  });
+  final String label;
+  final TextEditingController controller;
+  final String? hint;
+  final bool obscure;
+  final bool enabled;
+  final int? maxLength;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 6,
+      children: [
+        Text(
+          label,
+          style: theme.textTheme.labelLarge?.copyWith(
+            fontSize: 13,
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        FormTextField(
+          controller: controller,
+          enabled: enabled,
+          obscure: obscure,
+          maxLength: maxLength,
+          decoration: InputDecoration(
+            hintText: hint,
+            isDense: true,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: 14,
+            ),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _SourceCheck extends StatelessWidget {
+  const _SourceCheck({
+    required this.name,
+    required this.value,
+    required this.onChanged,
+  });
+  final String name;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) => MergeSemantics(
+    child: FocusRing(
+      radius: 24,
+      scale: 1,
+      child: Material(
+        type: MaterialType.transparency,
+        shape: const StadiumBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          focusColor: AppScope.of(context).television
+              ? Colors.transparent
+              : null,
+          onTap: () => onChanged(!value),
+          child: SizedBox(
+            height: 48,
+            child: Row(
+              spacing: 4,
+              children: [
+                ExcludeFocus(
+                  child: Checkbox(
+                    value: value,
+                    onChanged: (value) => onChanged(value!),
+                  ),
+                ),
+                Expanded(
+                  child: Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(
+                      context,
+                    ).textTheme.bodyLarge?.copyWith(fontSize: 15),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}

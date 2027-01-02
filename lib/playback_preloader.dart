@@ -1,0 +1,203 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import 'app_language.dart';
+import 'core_bridge.dart';
+import 'models.dart';
+
+/// 预加载下一集的缓冲门槛：当前集缓冲领先量足够才允许预加载
+/// 抢带宽。短剧一集短、用户常看几秒就上下滑切集，门槛太高
+/// （旧版中段要领先 8 秒）导致切集时下一集根本没准备好，
+/// 每集黑屏转圈 1-2 秒。现中段领先 3 秒、片尾领先 2 秒即
+/// 准备；预取量有上限且当前集已缓冲 3 秒，不会拖垮当前集。
+/// 非播放（暂停/停播）一律不预加载：用户要求没播放视频时
+/// 不消耗订阅流量（封面提前加载除外），暂停在片尾也不例外。
+bool preloadBufferReady({
+  required int aheadMs,
+  required int remainingMs,
+  required bool buffering,
+  required bool playing,
+}) {
+  if (!playing || buffering) return false;
+  if (remainingMs <= 45000) return aheadMs >= 2000;
+  return aheadMs >= 3000;
+}
+
+class PlaybackPreloader extends ChangeNotifier {
+  PlaybackPreloader(
+    this.repository, {
+    DateTime Function()? now,
+    this.isIncognito,
+  }) : _now = now ?? DateTime.now;
+
+  final AppRepository repository;
+  final DateTime Function() _now;
+  final bool Function(String source)? isIncognito;
+  PlaybackPlan? _ready;
+  String? _identity;
+  Timer? _delay;
+  DateTime _expires = DateTime(2000), _retryAt = DateTime(2000);
+  int _generation = 0;
+  bool _closed = false, loading = false;
+  String error = '';
+  void _record(String source, String message) {
+    if (isIncognito?.call(source) == true) return;
+    unawaited(
+      repository
+          .recordVideoDiagnostic(message, source: source)
+          .catchError((Object _) {}),
+    );
+  }
+
+  void _release(PlaybackPlan plan) =>
+      unawaited(repository.release(plan.session).catchError((Object _) {}));
+
+  bool get ready => _ready != null && _now().isBefore(_expires);
+
+  String get status {
+    if (_ready != null && _now().isBefore(_expires)) {
+      final bytes = _ready!.prefetchedBytes;
+      return _ready!.local
+          ? tr('下一集已下载')
+          : bytes > 0
+          ? tr('下一集已准备 · 预取 {0} KB', [(bytes / 1024).ceil()])
+          : tr('下一集播放地址已准备');
+    }
+    if (loading || _delay != null) return tr('正在准备下一集');
+    return error.isNotEmpty ? tr('下一集预加载暂不可用，切集时会重新获取') : tr('播放后段提前准备下一集');
+  }
+
+  String _key(Drama drama, Episode episode, int quality, bool online) =>
+      '${drama.id}\u0000${episode.number}\u0000$quality\u0000$online';
+
+  void prepare(
+    Drama drama,
+    Episode episode, {
+    int quality = 0,
+    bool online = false,
+  }) {
+    if (_closed) return;
+    final identity = _key(drama, episode, quality, online);
+    if (_identity != identity) {
+      clear();
+      _identity = identity;
+    }
+    if (_ready != null && !_now().isBefore(_expires)) {
+      final expired = _ready!;
+      _ready = null;
+      _release(expired);
+    }
+    if (_ready != null ||
+        loading ||
+        _delay != null ||
+        _now().isBefore(_retryAt)) {
+      return;
+    }
+    final ticket = _generation;
+    _delay = Timer(Duration.zero, () async {
+      _delay = null;
+      loading = true;
+      _record(drama.source, 'preload start episode=${episode.number}');
+      notifyListeners();
+      try {
+        final plan = await repository.preload(
+          drama,
+          episode,
+          quality: quality,
+          online: online,
+        );
+        if (_closed || ticket != _generation) {
+          if (plan != null) await repository.release(plan.session);
+          return;
+        }
+        if (plan == null || plan.url.isEmpty) throw AppFailure(tr('未取得预加载结果'));
+        // 提前预加载后凭证多留一会儿（仍受服务端过期时间上限约束）。
+        var expires = _now().add(const Duration(minutes: 4));
+        if (plan.expiresAt > 0) {
+          final authorizationExpiry = DateTime.fromMillisecondsSinceEpoch(
+            plan.expiresAt,
+          ).subtract(const Duration(seconds: 5));
+          if (authorizationExpiry.isBefore(expires)) {
+            expires = authorizationExpiry;
+          }
+        }
+        if (!expires.isAfter(_now())) {
+          _release(plan);
+          throw AppFailure(tr('下一集播放凭证即将过期'));
+        }
+        _ready = plan;
+        _expires = expires;
+        error = '';
+        _record(
+          drama.source,
+          'preload ready episode=${episode.number} prefetched_bytes=${plan.prefetchedBytes} local=${plan.local}',
+        );
+      } catch (failure) {
+        if (_closed || ticket != _generation) return;
+        error = failure.toString();
+        _record(
+          drama.source,
+          'preload failed episode=${episode.number} error=$error',
+        );
+        final retryAt = failure is AppFailure ? failure.retryAt : null;
+        final now = _now();
+        _retryAt = retryAt != null && retryAt.isAfter(now)
+            ? retryAt
+            : now.add(const Duration(seconds: 8));
+      } finally {
+        if (!_closed && ticket == _generation) {
+          loading = false;
+          notifyListeners();
+        }
+      }
+    });
+    notifyListeners();
+  }
+
+  PlaybackPlan? take(
+    Drama drama,
+    Episode episode, {
+    int quality = 0,
+    bool online = false,
+  }) {
+    final result =
+        _identity == _key(drama, episode, quality, online) &&
+            _now().isBefore(_expires)
+        ? _ready
+        : null;
+    if (result != null) _ready = null;
+    clear();
+    return result;
+  }
+
+  void pause() {
+    final changed = loading || _delay != null;
+    _generation++;
+    _delay?.cancel();
+    _delay = null;
+    if (loading) {
+      unawaited(repository.cancelPreload().catchError((Object _) {}));
+    }
+    loading = false;
+    if (changed && !_closed) notifyListeners();
+  }
+
+  void clear() {
+    pause();
+    final old = _ready;
+    _ready = null;
+    _identity = null;
+    _retryAt = DateTime(2000);
+    error = '';
+    if (old != null) _release(old);
+    if (!_closed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _closed = true;
+    clear();
+    super.dispose();
+  }
+}

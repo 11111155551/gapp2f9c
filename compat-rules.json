@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-22",
+  "rules": [
+    {
+      "host": "zzzznnn.lkkwip.cn",
+      "source": "huangguo-old",
+      "type": "xor",
+      "keyHex": "32303139797361707037353237",
+      "limit": 100,
+      "note": "黄果旧版封面 XOR 解密（前100字节）"
+    }
+  ]
+}
