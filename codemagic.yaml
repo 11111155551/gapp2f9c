@@ -37,6 +37,9 @@ workflows:
         script: |
           set -euo pipefail
           export PATH="$HOME/go-toolchain/go/bin:$PATH"
+          # 原仓库的 pubspec.lock 是旧的（test_api/listen 等已对不上），
+          # 先用普通 pub get 重新锁定，再让 build_ios.py 走 --enforce-lockfile
+          flutter pub get
           python3 scripts/build_ios.py
           ls -l dist/ios
     artifacts:
