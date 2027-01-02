@@ -109,7 +109,7 @@ final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
 
     if previous == nil {
       let session = AVAudioSession.sharedInstance()
-      try? session.setCategory(.playback, mode: .moviePlayback)
+      try? session.setCategory(.playback)
       try? session.setActive(true)
     }
     attachLayer()
@@ -395,8 +395,10 @@ final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
   }
 
   func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
-    // 退到后台不悬浮：只有 App 在前台、由用户手动点小窗（start() 已置 starting）才允许进入。
-    if !starting && UIApplication.shared.applicationState != .active {
+    // 只允许本次手动点小窗进入；系统任何自动唤起（退后台、前后台切换）一律
+    // 拦下，不再看 applicationState——退后台瞬间状态可能仍是 active，旧判断
+    // 会把自动唤起放行。
+    if !starting {
       stopping = true
       DispatchQueue.main.async { controller.stopPictureInPicture() }
       return

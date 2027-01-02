@@ -234,8 +234,10 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
     }
 
     func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
-        // 退到后台不悬浮：只有 App 在前台、由用户手动点小窗（pipStart 已置 pipStarting）才允许进入。
-        if !pipStarting && UIApplication.shared.applicationState != .active {
+        // 只允许本次手动点小窗进入；系统任何自动唤起（退后台、前后台切换、
+        // 状态恢复）一律拦下，不再看 applicationState——退后台瞬间状态可能
+        // 仍是 active，旧判断会把自动唤起放行。
+        if !pipStarting {
             controller.stopPictureInPicture()
             return
         }
