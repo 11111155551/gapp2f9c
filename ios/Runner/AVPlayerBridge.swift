@@ -620,9 +620,9 @@ final class AVPlayerBridge {
         instances[id]
     }
 
-    /// 诊断用：当前在册实例 id 列表与最近一个实例（平台视图兜底挂载用）。
+    /// 诊断用：当前在册实例 id 列表与在册实例（平台视图兜底挂载用）。
     var instanceIds: [Int] { Array(instances.keys) }
-    var lastInstance: AvInstance? { instances.values.last }
+    var lastInstance: AvInstance? { instances.values.first }
 
     private func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         let args = call.arguments as? [String: Any] ?? [:]
