@@ -35,11 +35,23 @@ workflows:
           python3 --version
       - name: Build unsigned iOS package
         script: |
-          set -euo pipefail
+          set -uo pipefail
           export PATH="$HOME/go-toolchain/go/bin:$PATH"
           # 原仓库的 pubspec.lock 是旧的（test_api/listen 等已对不上），
           # 先用普通 pub get 重新锁定，再让 build_ios.py 走 --enforce-lockfile
           flutter pub get
+          echo "== 源码版本: $(git log -1 --oneline)"
+          echo "== 未签名配置数: $(grep -c 'CODE_SIGNING_ALLOWED = NO' ios/Runner.xcodeproj/project.pbxproj)"
+          # 先用 verbose 跑一遍，把 xcodebuild 的真实错误抓出来（flutter 只会给一句通用提示）
+          flutter build ios --release --no-codesign --no-pub -v > /tmp/fb.log 2>&1
+          rc=$?
+          echo "flutter build rc=$rc 日志 $(wc -l < /tmp/fb.log) 行"
+          grep -nE "error:|requires a development|Provisioning|CodeSign|no identity|Undefined symbol|ld: |The following build commands failed|Command CodeSign failed" /tmp/fb.log | tail -50 || true
+          if [ "$rc" -ne 0 ]; then
+            echo "== 构建失败，verbose 日志尾部"
+            tail -100 /tmp/fb.log
+            exit 1
+          fi
           python3 scripts/build_ios.py
           ls -l dist/ios
     artifacts:
