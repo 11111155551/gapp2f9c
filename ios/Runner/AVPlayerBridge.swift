@@ -56,6 +56,8 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
     private var currentTag: String?
     private var disposed = false
     private var lastSize: CGSize = .zero
+    /// 平台视图工厂按该 id 来取实例（诊断用：区分 id 错位 / 实例未注册 / bridge 为空）。
+    var requestedPlayerId: Int = -1
     /// 外部视频播放（AirPlay）激活状态观察：外部会话起来后保持播放器在播，
     /// 避免外部会话期间被任一路径暂停、导致投影只建链不出流。
     private var externalPlaybackObserver: NSKeyValueObservation?
@@ -156,14 +158,15 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
     }
 
     /// 把音频会话落到 playback 类别：绕过 Ring/Silent 静音拨杆，并允许 AirPlay
-    /// 输出。类别只在首次配齐一次，全程不 `setActive(false)`——反复 deactivate
-    /// 会丢掉已建立的 AirPlay 路由。长视频策略由 Info.plist
-    /// `AVInitialRouteSharingPolicy=LongFormVideo` 承担；运行时只设
-    /// category+mode，不再传 policy/options（该组合在部分机型抛 OSStatus -50）。
+    /// 输出。类别只配齐一次，全程不 `setActive(false)`——反复 deactivate 会丢掉
+    /// 已建立的 AirPlay 路由。对齐官方 video_player_avfoundation 2.12：
+    /// 运行时只设 `category=.playback` + 空 options，**不设 mode、不设 policy**；
+    /// 长视频 / AirPlay2 策略由 Info.plist `AVInitialRouteSharingPolicy=LongFormVideo`
+    /// 承担。带 mode 的重载在部分真机抛 OSStatus -50 (paramErr)，故去掉。
     private func activatePlaybackSession() {
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.playback, mode: .moviePlayback)
+            try session.setCategory(.playback)
             lastSessionError = ""
         } catch {
             let ns = error as NSError
@@ -364,6 +367,10 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
             "layerInTree": (playerLayer.superlayer?.delegate as? UIView)?.window != nil,
             "hostSize": hostViewSize(),
             "layerFrame": "\(Int(playerLayer.frame.width))x\(Int(playerLayer.frame.height))",
+            "instanceId": id,
+            "requestedPlayerId": requestedPlayerId,
+            "registryCount": bridge?.instanceIds.count ?? -1,
+            "registryIds": bridge?.instanceIds.description ?? "n/a",
             "sessionActive": AVAudioSession.sharedInstance().category == .playback,
             "sessionError": lastSessionError,
             "obscured": player.isOutputObscuredDueToInsufficientExternalProtection,
@@ -612,6 +619,10 @@ final class AVPlayerBridge {
     func instance(byId id: Int) -> AvInstance? {
         instances[id]
     }
+
+    /// 诊断用：当前在册实例 id 列表与最近一个实例（平台视图兜底挂载用）。
+    var instanceIds: [Int] { Array(instances.keys) }
+    var lastInstance: AvInstance? { instances.values.last }
 
     private func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         let args = call.arguments as? [String: Any] ?? [:]

@@ -338,6 +338,8 @@ class PlaybackSession extends ChangeNotifier {
           'obscured=${info['obscured']} host=${info['hostSize']} '
           'hostAttached=${info['hostAttached']} layerInTree=${info['layerInTree']} '
           'layerFrame=${info['layerFrame']} sessionActive=${info['sessionActive']} '
+          'instance=${info['instanceId']} req=${info['requestedPlayerId']} '
+          'registry=${info['registryCount']} ids=${info['registryIds']} '
           'sessionError=${info['sessionError']} route=${info['outputRoute']} '
           'pip=${info['pipSupported']}/${info['pipPossible']}/${info['pipActive']} '
           'cat=${info['sessionCategory']} mode=${info['sessionMode']} policy=${info['sessionPolicy']} '

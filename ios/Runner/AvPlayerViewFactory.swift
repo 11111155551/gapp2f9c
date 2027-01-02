@@ -98,12 +98,14 @@ final class AvPlayerPlatformView: NSObject, FlutterPlatformView {
     func view() -> UIView { container }
 
     /// 重入补绑：每次都按 playerId 重新取实例图层，幂等挂载。首建时实例尚未
-    /// 注册、或 bridge 暂不可用导致的空绑，会在后续窗口挂载 / 布局时补上。
+    /// 注册、或 id 错位时，回落最近在册实例兜底；仍取不到则等后续窗口挂载/布局重试。
     private func rebind() {
         guard let bridge = bridge else { return }
-        guard let layer = bridge.instance(byId: playerId)?.playerLayer else { return }
-        playerLayer = layer
-        container.playerLayer = layer
+        let instance = bridge.instance(byId: playerId) ?? bridge.lastInstance
+        guard let hit = instance else { return }
+        hit.requestedPlayerId = playerId
+        playerLayer = hit.playerLayer
+        container.playerLayer = hit.playerLayer
         container.attach()
     }
 
