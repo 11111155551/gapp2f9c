@@ -3,9 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../../native_text_input.dart';
 import '../app_scope.dart';
-import '../theme/app_skin.dart';
-import '../v3/v3_tokens.dart';
-import 'group_card.dart';
+import '../theme/app_theme.dart';
 import 'letter_keyboard.dart';
 
 class SearchField extends StatelessWidget {
@@ -17,7 +15,7 @@ class SearchField extends StatelessWidget {
     this.focusNode,
     this.onChanged,
     this.autofocus = false,
-    this.height = 40,
+    this.height = 44,
     this.letterKeyboard = false,
     this.matches,
   });
@@ -31,47 +29,29 @@ class SearchField extends StatelessWidget {
   final bool letterKeyboard;
   final TitleMatches? matches;
 
-  InputDecoration _decoration(BuildContext context) {
-    final skin = appSkinOf(context);
-    final dark = glassDarkOf(context);
-    final radius = BorderRadius.circular(height / 2);
+  InputDecoration _decoration(ColorScheme colors) {
     return InputDecoration(
       hintText: hint,
-      hintStyle: TextStyle(
-        color: dark ? V3.textTertiary : skin.tertiaryText,
-        fontSize: 14,
-      ),
       isDense: true,
       filled: true,
-      // 参考图搜索框为深色胶囊（黑 40%），比玻璃卡更沉。
-      fillColor: dark ? V3.circleButton : skin.chipFill,
+      fillColor: colors.surfaceContainer.withValues(alpha: .55),
       contentPadding: EdgeInsets.zero,
       prefixIcon: Icon(
         Icons.search_rounded,
-        size: 19,
-        color: dark ? V3.textSecondary : skin.secondaryText,
+        size: 20,
+        color: colors.onSurfaceVariant,
       ),
-      border: OutlineInputBorder(
-        borderRadius: radius,
-        borderSide: BorderSide(color: dark ? V3.glassCardBorder : skin.border),
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: radius,
-        borderSide: BorderSide(color: dark ? V3.glassCardBorder : skin.border),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: radius,
-        borderSide: BorderSide(
-          color: dark ? V3.pillWhite : skin.primaryText,
-          width: 1.5,
-        ),
+      border: const SmoothInputBorder(borderSide: BorderSide.none, radius: 24),
+      focusedBorder: SmoothInputBorder(
+        borderSide: BorderSide(color: colors.primary, width: 1.5),
+        radius: 24,
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final decoration = _decoration(context);
+    final decoration = _decoration(Theme.of(context).colorScheme);
     final television = AppScope.of(context).television;
     return SizedBox(
       height: height,
@@ -183,7 +163,7 @@ class _TelevisionSearchFieldState extends State<_TelevisionSearchField> {
       focusNode: _focus,
       autofocus: widget.autofocus,
       focusColor: Colors.transparent,
-      customBorder: const StadiumBorder(),
+      customBorder: smoothShape(AppRadius.control),
       onTap: _open,
       child: InputDecorator(
         decoration: widget.decoration,
@@ -201,7 +181,7 @@ class _TelevisionSearchFieldState extends State<_TelevisionSearchField> {
                     width: 2,
                     height: 16,
                     margin: const EdgeInsets.only(left: 1),
-                    color: Theme.of(context).colorScheme.onSurface,
+                    color: Theme.of(context).colorScheme.primary,
                   ),
                 ),
             ],

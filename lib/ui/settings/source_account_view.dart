@@ -12,8 +12,6 @@ import '../../source_account.dart';
 import '../app_scope.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
-import '../v3/v3_tokens.dart';
-import '../widgets/group_card.dart';
 
 String _resolveSourceName(String source, String? sourceName) {
   final given = sourceName?.trim() ?? '';
@@ -109,8 +107,9 @@ class _SourceAccountButtonState extends State<SourceAccountButton> {
       }
     } catch (failure) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$failure')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('$failure')));
       }
     } finally {
       if (mounted && widget.source == source) setState(() => _busy = false);
@@ -132,7 +131,11 @@ class _SourceAccountButtonState extends State<SourceAccountButton> {
         style: widget.style,
         onPressed: widget.admin && _account != null && !_busy ? _toggle : null,
         icon: Icon(loggedIn ? Icons.logout_rounded : Icons.login_rounded),
-        label: Text(loggedIn ? tr('退出登录') : tr('登录')),
+        label: Text(
+          loggedIn ? tr('退出登录') : tr('登录'),
+          maxLines: 1,
+          softWrap: false,
+        ),
       ),
     );
   }
@@ -364,8 +367,9 @@ class _SourceLoginDialogState extends State<_SourceLoginDialog> {
     if (opened) return;
     await Clipboard.setData(ClipboardData(text: url));
     if (mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(tr('无法打开浏览器，链接已复制'))));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(tr('无法打开浏览器，链接已复制'))));
     }
   }
 
@@ -395,32 +399,50 @@ class _SourceLoginDialogState extends State<_SourceLoginDialog> {
         if (config.hint.isNotEmpty)
           Text(
             config.hint,
-            style: Theme.of(context).textTheme.bodySmall
-                ?.copyWith(color: colors.onSurfaceVariant),
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant),
           ),
         for (var i = 0; i < _fields.length; i++)
-          FormTextField(
-            controller: _controllers[i],
-            focusNode: _focusNodes[i],
-            autofocus: i == 0,
-            enabled: !_busy,
-            obscure: _fields[i].obscure,
-            url: _fields[i].url,
-            multiline: _fields[i].multiline,
-            maxLength: _fields[i].effectiveMaxLength,
-            onSubmitted: _fields[i].multiline
-                ? null
-                : (_) {
-                    if (i + 1 < _focusNodes.length) {
-                      _focusNodes[i + 1].requestFocus();
-                    } else {
-                      _next();
-                    }
-                  },
-            decoration: InputDecoration(
-              labelText: _fields[i].label,
-              hintText: _fields[i].hint.isEmpty ? null : _fields[i].hint,
-            ),
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 6,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(left: 2),
+                child: Text(
+                  _fields[i].label,
+                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              FormTextField(
+                controller: _controllers[i],
+                focusNode: _focusNodes[i],
+                autofocus: i == 0,
+                enabled: !_busy,
+                obscure: _fields[i].obscure,
+                url: _fields[i].url,
+                multiline: _fields[i].multiline,
+                maxLength: _fields[i].effectiveMaxLength,
+                onSubmitted: _fields[i].multiline
+                    ? null
+                    : (_) {
+                        if (i + 1 < _focusNodes.length) {
+                          _focusNodes[i + 1].requestFocus();
+                        } else {
+                          _next();
+                        }
+                      },
+                decoration: InputDecoration(
+                  hintText: _fields[i].hint.isEmpty
+                      ? _fields[i].label
+                      : _fields[i].hint,
+                ),
+              ),
+            ],
           ),
         if (_error case final error?)
           Text(error, style: TextStyle(color: colors.error)),
@@ -497,10 +519,19 @@ class _SourceLoginDialogState extends State<_SourceLoginDialog> {
               : _form(config),
         ),
       ),
+      actionsPadding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
       actions: [
         FocusRing(
           radius: 20,
           child: TextButton(
+            style: TextButton.styleFrom(
+              minimumSize: const Size(96, 52),
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+              textStyle: const TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
             onPressed: _busy
                 ? null
                 : _verifying
@@ -519,12 +550,37 @@ class _SourceLoginDialogState extends State<_SourceLoginDialog> {
         if (config == null && _loadError != null)
           FocusRing(
             radius: 20,
-            child: FilledButton(onPressed: _loadConfig, child: Text(tr('重试'))),
+            child: FilledButton(
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(112, 52),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 28,
+                  vertical: 14,
+                ),
+                textStyle: const TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              onPressed: _loadConfig,
+              child: Text(tr('重试')),
+            ),
           )
         else if (_verifying)
           FocusRing(
             radius: 20,
             child: TextButton(
+              style: TextButton.styleFrom(
+                minimumSize: const Size(96, 52),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 24,
+                  vertical: 14,
+                ),
+                textStyle: const TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
               onPressed: _busy || _reloading
                   ? null
                   : () => _reloadCaptcha(clearError: true),
@@ -535,6 +591,17 @@ class _SourceLoginDialogState extends State<_SourceLoginDialog> {
           FocusRing(
             radius: 20,
             child: FilledButton(
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(112, 52),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 28,
+                  vertical: 14,
+                ),
+                textStyle: const TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
               onPressed: _busy ? null : _next,
               child: Text(config.usesSliderCaptcha ? tr('下一步') : tr('登录')),
             ),
@@ -725,7 +792,7 @@ class _SliderCaptchaState extends State<_SliderCaptcha> {
             spacing: 12,
             children: [
               ClipRRect(
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(8),
                 child: SizedBox.fromSize(
                   size: background,
                   child: Stack(
@@ -767,9 +834,7 @@ class _SliderCaptchaState extends State<_SliderCaptcha> {
                     Positioned.fill(
                       child: DecoratedBox(
                         decoration: BoxDecoration(
-                          color: glassDarkOf(context)
-                              ? V3.glassCard
-                              : colors.surfaceContainerHighest,
+                          color: colors.surfaceContainerHighest,
                           borderRadius: BorderRadius.circular(22),
                         ),
                       ),
@@ -781,9 +846,7 @@ class _SliderCaptchaState extends State<_SliderCaptcha> {
                       width: _offset + template.width,
                       child: DecoratedBox(
                         decoration: BoxDecoration(
-                          color: glassDarkOf(context)
-                              ? Colors.white.withValues(alpha: 0.35)
-                              : colors.primaryContainer,
+                          color: colors.primaryContainer,
                           borderRadius: BorderRadius.circular(22),
                         ),
                       ),
@@ -803,13 +866,13 @@ class _SliderCaptchaState extends State<_SliderCaptcha> {
                         child: DecoratedBox(
                           decoration: BoxDecoration(
                             color: widget.enabled
-                                ? V3.pillWhite
+                                ? colors.primary
                                 : colors.onSurface.withValues(alpha: 0.38),
                             borderRadius: BorderRadius.circular(22),
                           ),
-                          child: const Icon(
+                          child: Icon(
                             Icons.arrow_forward_rounded,
-                            color: V3.onPillWhite,
+                            color: colors.onPrimary,
                           ),
                         ),
                       ),

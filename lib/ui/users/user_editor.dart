@@ -1,14 +1,19 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../../app_language.dart';
 import '../../local_profiles.dart';
 import '../../local_store.dart';
 import '../../models.dart';
+import '../../restricted_mode.dart';
 import '../app_scope.dart';
 import '../settings/settings_rows.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
 import '../widgets/group_card.dart';
+import 'avatar_crop_page.dart';
 
 class UserEditor extends StatefulWidget {
   const UserEditor({super.key, required this.store, this.profile});
@@ -31,6 +36,10 @@ class _UserEditorState extends State<UserEditor> {
   late var _download = widget.profile?.download ?? true;
   late var _browse = widget.profile?.browse ?? true;
   var _clearPin = false;
+  String? _avatar; // null=不改，''=移除，其余=新头像路径
+  late var _allSources = SourceSite.values.every(
+    (site) => _sources.contains(site.id),
+  );
   var _busy = false;
   String? _error;
 
@@ -71,7 +80,9 @@ class _UserEditorState extends State<UserEditor> {
     await widget.store.saveProfile(
       id: _profile?.id,
       name: _name.text,
-      sources: _sources.toList(),
+      sources: _allSources
+          ? [for (final site in SourceSite.values) site.id]
+          : _sources.toList(),
       download: _download,
       browse: _browse,
       pin: _clearPin
@@ -79,8 +90,28 @@ class _UserEditorState extends State<UserEditor> {
           : _pin.text.isEmpty
           ? null
           : _pin.text,
+      avatar: _avatar,
     );
   });
+
+  Future<void> _pickAvatar() async {
+    final file = await FilePicker.pickFile(type: FileType.image);
+    final source = file?.path;
+    if (source == null || !mounted) return;
+    await _cropAvatar(source);
+  }
+
+  /// 选图后（或对已有头像）进裁剪页拖动缩放调大小位置，确认才换头像。
+  Future<void> _cropAvatar(String source) async {
+    final dest = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => AvatarCropPage(sourcePath: source),
+      ),
+    );
+    if (dest != null && mounted) setState(() => _avatar = dest);
+  }
 
   Future<void> _delete() async {
     final profile = _profile!;
@@ -156,6 +187,79 @@ class _UserEditorState extends State<UserEditor> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: 20,
                 children: [
+                  Row(
+                    spacing: 16,
+                    children: [
+                      Container(
+                        width: 64,
+                        height: 64,
+                        alignment: Alignment.center,
+                        clipBehavior: Clip.antiAlias,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: colors.surfaceContainerHighest,
+                        ),
+                        child: (_avatar ?? _profile?.avatar ?? '').isNotEmpty
+                            ? Image.file(
+                                File(_avatar ?? _profile!.avatar),
+                                width: 68,
+                                height: 68,
+                                fit: BoxFit.cover,
+                                cacheWidth: 192,
+                                errorBuilder: (_, _, _) => const Icon(
+                                  Icons.person_outline_rounded,
+                                  size: 30,
+                                ),
+                              )
+                            : const Icon(
+                                Icons.person_outline_rounded,
+                                size: 30,
+                              ),
+                      ),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          spacing: 8,
+                          children: [
+                            Text(
+                              tr('自定义头像'),
+                              style: theme.textTheme.titleSmall?.copyWith(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            Wrap(
+                              spacing: 8,
+                              children: [
+                                FilledButton.tonal(
+                                  onPressed: _busy ? null : _pickAvatar,
+                                  child: Text(tr('选择图片')),
+                                ),
+                                if ((_avatar ?? _profile?.avatar ?? '')
+                                    .isNotEmpty)
+                                  OutlinedButton(
+                                    onPressed: _busy
+                                        ? null
+                                        : () => _cropAvatar(
+                                            _avatar ?? _profile!.avatar,
+                                          ),
+                                    child: Text(tr('调节大小')),
+                                  ),
+                                if ((_avatar ?? _profile?.avatar ?? '')
+                                    .isNotEmpty)
+                                  OutlinedButton(
+                                    onPressed: _busy
+                                        ? null
+                                        : () => setState(() => _avatar = ''),
+                                    child: Text(tr('移除头像')),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                   _Field(
                     label: tr('用户名'),
                     controller: _name,
@@ -210,6 +314,19 @@ class _UserEditorState extends State<UserEditor> {
           const SizedBox(height: 12),
           GroupCard(
             children: [
+              SwitchTile(
+                title: tr('全部站源'),
+                subtitle: tr('打开后不管什么站源都能看'),
+                value: _allSources,
+                onChanged: (value) => setState(() {
+                  _allSources = value;
+                  if (value) {
+                    _sources.addAll([
+                      for (final site in SourceSite.values) site.id,
+                    ]);
+                  }
+                }),
+              ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
                 child: Row(
@@ -225,9 +342,11 @@ class _UserEditorState extends State<UserEditor> {
                     ),
                     Text(
                       tr('已选 {0} 个', [
-                        SourceSite.values
-                            .where((site) => _sources.contains(site.id))
-                            .length,
+                        _allSources
+                            ? SourceSite.values.length
+                            : SourceSite.values
+                                  .where((site) => _sources.contains(site.id))
+                                  .length,
                       ]),
                       style: theme.textTheme.bodySmall?.copyWith(
                         fontSize: 13,
@@ -256,12 +375,20 @@ class _UserEditorState extends State<UserEditor> {
                                   child: i < sites.length
                                       ? _SourceCheck(
                                           name: sites[i].name,
-                                          value: _sources.contains(sites[i].id),
-                                          onChanged: (value) => setState(
-                                            () => value
-                                                ? _sources.add(sites[i].id)
-                                                : _sources.remove(sites[i].id),
-                                          ),
+                                          value:
+                                              _allSources ||
+                                              _sources.contains(sites[i].id),
+                                          onChanged: _allSources
+                                              ? (_) {}
+                                              : (value) => setState(
+                                                  () => value
+                                                      ? _sources.add(
+                                                          sites[i].id,
+                                                        )
+                                                      : _sources.remove(
+                                                          sites[i].id,
+                                                        ),
+                                                ),
                                         )
                                       : const SizedBox.shrink(),
                                 ),

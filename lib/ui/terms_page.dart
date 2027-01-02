@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../app_build.dart';
@@ -22,7 +24,7 @@ List<String> get _clauses => [
   tr(
     '站源内容（包括其中的广告、链接、二维码、联系方式等）均由第三方提供，**请自行鉴别真伪，切勿轻信其中的充值、投资、博彩、兼职等信息**；**由此造成的任何财产损失，作者不承担任何责任**。',
   ),
-  tr('观看记录、追剧和下载等数据只保存在本设备。开启「匿名使用统计」时，启动时发送随机编号、版本号和平台用于统计使用人数，可在设置 › 关于中关闭。'),
+  tr('观看记录、追剧和下载等数据只保存在本设备。'),
   tr('你应遵守所在地法律法规及各站点的服务条款，**不得将本应用用于违法或商业用途**；**因使用本应用产生的一切后果由你自行承担**。'),
   tr('本应用按「现状」提供，不对可用性、稳定性或适用性作任何保证，**作者不承担由此造成的任何直接或间接损失**。'),
   tr('如不同意本条款，**请立即停止使用并卸载本应用**。'),
@@ -37,7 +39,31 @@ class TermsPage extends StatefulWidget {
 }
 
 class _TermsPageState extends State<TermsPage> {
+  final _checked = List.filled(_clauses.length, false);
+  late final Timer _timer;
+  var _remaining = 15;
   var _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      setState(() => _remaining--);
+      if (_remaining == 0) timer.cancel();
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
+
+  bool get _reading => _remaining > 0;
+
+  bool get _allChecked => _checked.every((checked) => checked);
+
+  void _toggle(int index) => setState(() => _checked[index] = !_checked[index]);
 
   Future<void> _accept() async {
     setState(() => _busy = true);
@@ -72,11 +98,16 @@ class _TermsPageState extends State<TermsPage> {
                   )
                 : const EdgeInsets.symmetric(horizontal: 16, vertical: 48),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 560),
+              constraints: const BoxConstraints(maxWidth: 680),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: 8,
                 children: [
+                  Icon(
+                    Icons.fact_check_outlined,
+                    size: 38,
+                    color: theme.colorScheme.primary,
+                  ),
                   Semantics(
                     header: true,
                     child: Text(
@@ -89,28 +120,73 @@ class _TermsPageState extends State<TermsPage> {
                     ),
                   ),
                   Text(
-                    tr('请阅读以下条款，点击同意并继续。'),
+                    tr('请逐条阅读并勾选，全部勾选后才能继续。'),
                     textAlign: TextAlign.center,
                     style: body?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
                   ),
+                  const SizedBox(height: 8),
+                  LinearProgressIndicator(
+                    value: _checked.where((v) => v).length / _checked.length,
+                    borderRadius: BorderRadius.circular(8),
+                    backgroundColor: theme.colorScheme.surfaceContainerHighest,
+                  ),
+                  const SizedBox(height: 4),
                   for (final (index, clause) in _clauses.indexed)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(0, 12, 8, 12),
-                      child: Text.rich(
-                        TextSpan(
-                          text: '${index + 1}. ',
-                          children: [
-                            for (final (part, text)
-                                in clause.split('**').indexed)
-                              TextSpan(
-                                text: text,
-                                style: part.isOdd ? emphasis : null,
-                              ),
-                          ],
+                    MergeSemantics(
+                      child: FocusRing(
+                        radius: 18,
+                        scale: 1,
+                        child: Material(
+                          color: theme.colorScheme.surfaceContainer,
+                          borderRadius: BorderRadius.circular(18),
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
+                            autofocus: television && index == 0,
+                            focusColor: television ? Colors.transparent : null,
+                            onTap: _busy ? null : () => _toggle(index),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                ExcludeFocus(
+                                  child: Checkbox(
+                                    value: _checked[index],
+                                    onChanged: _busy
+                                        ? null
+                                        : (_) => _toggle(index),
+                                  ),
+                                ),
+                                Expanded(
+                                  child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      0,
+                                      12,
+                                      16,
+                                      12,
+                                    ),
+                                    child: Text.rich(
+                                      TextSpan(
+                                        text: '${index + 1}. ',
+                                        children: [
+                                          for (final (part, text)
+                                              in clause.split('**').indexed)
+                                            TextSpan(
+                                              text: text,
+                                              style: part.isOdd
+                                                  ? emphasis
+                                                  : null,
+                                            ),
+                                        ],
+                                      ),
+                                      style: body,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
-                        style: body,
                       ),
                     ),
                   const SizedBox(height: 8),
@@ -119,11 +195,17 @@ class _TermsPageState extends State<TermsPage> {
                     child: FilledButton(
                       style: const ButtonStyle(
                         minimumSize: WidgetStatePropertyAll(
-                          Size.fromHeight(46),
+                          Size.fromHeight(48),
                         ),
                       ),
-                      onPressed: !_busy ? _accept : null,
-                      child: Text(tr('同意并继续')),
+                      onPressed: !_reading && _allChecked && !_busy
+                          ? _accept
+                          : null,
+                      child: Text(
+                        _reading
+                            ? tr('同意并继续（{0} 秒）', [_remaining])
+                            : tr('同意并继续'),
+                      ),
                     ),
                   ),
                 ],

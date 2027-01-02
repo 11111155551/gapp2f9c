@@ -7,7 +7,6 @@ import '../../local_store.dart';
 import '../../models.dart';
 import '../theme/motion.dart';
 import '../widgets/choice_panel.dart';
-import '../v3/v3_tokens.dart';
 import '../widgets/focus_ring.dart';
 
 class SeasonStrip extends StatefulWidget {
@@ -118,14 +117,10 @@ class _SeasonStripState extends State<SeasonStrip> {
     );
   }
 
-  bool get _v3 => widget.store.v3Ui;
-
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final background = _v3
-        ? V3.glassCard
-        : colors.surfaceContainerHighest.withValues(alpha: .55);
+    final background = colors.surfaceContainerHighest.withValues(alpha: .55);
     final currentLabel = widget.seasons
         .where((season) => season.drama.id == widget.current)
         .firstOrNull
@@ -138,35 +133,27 @@ class _SeasonStripState extends State<SeasonStrip> {
           padding: const EdgeInsets.symmetric(horizontal: 12),
           child: Row(
             children: [
-              Icon(
-                Icons.layers_rounded,
-                size: 16,
-                color: _v3 ? V3.textPrimary : colors.primary,
-              ),
+              Icon(Icons.layers_rounded, size: 16, color: colors.primary),
               const SizedBox(width: 6),
               Text(
                 tr('系列多季'),
                 style: TextStyle(
                   fontSize: widget.sectionSize,
                   fontWeight: FontWeight.w700,
-                  color: _v3 ? V3.textPrimary : null,
                 ),
               ),
               const SizedBox(width: 8),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                 decoration: BoxDecoration(
-                  color: _v3
-                      ? V3.pillWhite
-                      : colors.primary.withValues(alpha: .16),
+                  color: colors.primary.withValues(alpha: .16),
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Text(
                   tr('共 {0} 季', [widget.seasons.length]),
                   style: TextStyle(
                     fontSize: widget.tagSize,
-                    fontWeight: _v3 ? FontWeight.w700 : null,
-                    color: _v3 ? V3.onPillWhite : colors.primary,
+                    color: colors.primary,
                   ),
                 ),
               ),
@@ -214,7 +201,7 @@ class _SeasonStripState extends State<SeasonStrip> {
     if (widget.collapsed) {
       return Material(
         color: background,
-        borderRadius: BorderRadius.circular(_v3 ? V3.radiusCard : 16),
+        borderRadius: BorderRadius.circular(16),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: _openMenu,
@@ -229,8 +216,7 @@ class _SeasonStripState extends State<SeasonStrip> {
       padding: const EdgeInsets.fromLTRB(4, 10, 4, 12),
       decoration: BoxDecoration(
         color: background,
-        border: _v3 ? Border.all(color: V3.glassCardBorder) : null,
-        borderRadius: BorderRadius.circular(_v3 ? V3.radiusCard : 16),
+        borderRadius: BorderRadius.circular(16),
       ),
       child: content,
     );
@@ -243,18 +229,8 @@ class _SeasonStripState extends State<SeasonStrip> {
   ) {
     final colors = Theme.of(context).colorScheme;
     final selected = season.drama.id == widget.current;
-    final foreground = _v3
-        ? selected
-              ? V3.onPillWhite
-              : V3.textPrimary
-        : selected
-        ? colors.onPrimaryContainer
-        : colors.onSurface;
-    final muted = _v3
-        ? selected
-              ? V3.onPillWhite.withValues(alpha: .65)
-              : V3.textTertiary
-        : selected
+    final foreground = selected ? colors.onPrimaryContainer : colors.onSurface;
+    final muted = selected
         ? colors.onPrimaryContainer.withValues(alpha: .8)
         : colors.onSurfaceVariant;
     final status = _status(season, selected);
@@ -262,20 +238,8 @@ class _SeasonStripState extends State<SeasonStrip> {
     return FocusRing(
       radius: 12,
       child: Material(
-        color: _v3
-            ? selected
-                  ? V3.pillWhite
-                  : V3.glassCard
-            : selected
-            ? colors.primaryContainer
-            : colors.surfaceContainer,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(_v3 ? V3.radiusPoster : 12),
-          side: _v3 && !selected
-              ? const BorderSide(color: V3.glassCardBorder)
-              : BorderSide.none,
-        ),
-        clipBehavior: Clip.antiAlias,
+        color: selected ? colors.primaryContainer : colors.surfaceContainer,
+        borderRadius: BorderRadius.circular(12),
         child: InkWell(
           borderRadius: BorderRadius.circular(12),
           onTap: selected ? null : () => onSelected(season),
@@ -309,18 +273,16 @@ class _SeasonStripState extends State<SeasonStrip> {
                           vertical: 1,
                         ),
                         decoration: BoxDecoration(
-                          color:
-                              (_v3 ? V3.onPillWhite : colors.onPrimaryContainer)
-                                  .withValues(alpha: .14),
+                          color: colors.onPrimaryContainer.withValues(
+                            alpha: .14,
+                          ),
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(
                           tr('当前'),
                           style: TextStyle(
                             fontSize: widget.tagSize * .85,
-                            color: _v3
-                                ? V3.onPillWhite
-                                : colors.onPrimaryContainer,
+                            color: colors.onPrimaryContainer,
                           ),
                         ),
                       ),

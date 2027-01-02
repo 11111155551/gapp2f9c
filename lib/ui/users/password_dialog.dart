@@ -86,17 +86,33 @@ class _PasswordDialogState extends State<_PasswordDialog>
           ),
           child: child,
         ),
-        child: FormTextField(
-          controller: _pin,
-          autofocus: true,
-          obscure: true,
-          enabled: !_busy,
-          onSubmitted: (_) => _submit(),
-          decoration: InputDecoration(
-            labelText: tr('密码'),
-            helperText: widget.helper,
-            errorText: _error,
-          ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 6,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(left: 2),
+              child: Text(
+                tr('密码'),
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+            FormTextField(
+              controller: _pin,
+              autofocus: true,
+              obscure: true,
+              enabled: !_busy,
+              onSubmitted: (_) => _submit(),
+              decoration: InputDecoration(
+                hintText: tr('密码'),
+                helperText: widget.helper,
+                errorText: _error,
+              ),
+            ),
+          ],
         ),
       ),
     ),

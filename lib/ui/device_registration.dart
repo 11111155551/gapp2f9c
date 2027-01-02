@@ -6,7 +6,6 @@ import '../local_store.dart';
 import '../models.dart';
 import 'app_scope.dart';
 import 'settings/settings_page.dart';
-import 'update_prompt.dart';
 import 'widgets/focus_ring.dart';
 
 var _devicesReady = false;
@@ -43,8 +42,6 @@ class _DeviceRegistrationGateState extends State<DeviceRegistrationGate> {
     ];
     var ready = pending.isEmpty;
     if (!ready && mounted) {
-      await runStartupChecks(context, widget.store, checkModules: false);
-      if (!mounted) return;
       ready =
           await showDialog<bool>(
             context: context,
@@ -111,7 +108,7 @@ class _RegistrationDialogState extends State<_RegistrationDialog> {
   }
 
   Future<void> _openProxy() async {
-    await openProxySettings(context, widget.store);
+    await openNetworkSettings(context, widget.store);
     if (mounted) await _register();
   }
 

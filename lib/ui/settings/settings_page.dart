@@ -9,15 +9,22 @@ import '../../local_store.dart';
 import '../../resource_settings_editor.dart';
 import '../app_scope.dart';
 import '../shell/app_shell.dart';
-import '../theme/motion.dart';
+import '../shell/page_transition.dart';
+import '../../page_animation.dart';
 import '../users/users_view.dart';
 import '../widgets/bar_button.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/group_card.dart';
-import '../widgets/page_header.dart';
 import 'appearance_settings.dart';
 import 'settings_rows.dart';
 import 'settings_sections.dart';
+import '../widgets/page_header.dart';
+
+Future<void> openSettings(BuildContext context, LocalStore store) =>
+    Navigator.of(
+      context,
+      rootNavigator: true,
+    ).push<void>(MaterialPageRoute(builder: (_) => SettingsPage(store: store)));
 
 typedef _Subpage = ({String title, WidgetBuilder body});
 
@@ -26,9 +33,13 @@ void openUsers(BuildContext context, LocalStore store) => openPage<void>(
   (context) => settingsSplit(context)
       ? SettingsPage(store: store, initialGroup: SettingsGroup.users)
       : Scaffold(
-          appBar: GlassAppBar(title: SettingsGroup.users.label),
+          appBar: GlassAppBar(
+            frosted: false,
+            title: Text(SettingsGroup.users.label),
+          ),
           body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
+            dragStartBehavior: AppScope.dragStartOf(context),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
             children: [
               UsersView(
                 store: store,
@@ -39,18 +50,18 @@ void openUsers(BuildContext context, LocalStore store) => openPage<void>(
         ),
 );
 
-Future<void> openProxySettings(BuildContext context, LocalStore store) =>
-    openPage<void>(context, (_) => _ProxySettingsPage(store: store));
+Future<void> openNetworkSettings(BuildContext context, LocalStore store) =>
+    openPage<void>(context, (_) => _NetworkSettingsPage(store: store));
 
-class _ProxySettingsPage extends StatefulWidget {
-  const _ProxySettingsPage({required this.store});
+class _NetworkSettingsPage extends StatefulWidget {
+  const _NetworkSettingsPage({required this.store});
   final LocalStore store;
 
   @override
-  State<_ProxySettingsPage> createState() => _ProxySettingsPageState();
+  State<_NetworkSettingsPage> createState() => _NetworkSettingsPageState();
 }
 
-class _ProxySettingsPageState extends State<_ProxySettingsPage> {
+class _NetworkSettingsPageState extends State<_NetworkSettingsPage> {
   ResourceSettingsEditor? _editor;
 
   @override
@@ -69,21 +80,22 @@ class _ProxySettingsPageState extends State<_ProxySettingsPage> {
   }
 
   @override
-  Widget build(BuildContext context) => Theme(
-    data: glassOverlayTheme(context),
-    child: Scaffold(
-      appBar: GlassAppBar(title: SettingsGroup.proxy.label),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
-        children: [
-          SettingsSection(
-            group: SettingsGroup.proxy,
-            store: widget.store,
-            editor: _editor!,
-            open: (title, body) => _openFullPage(context, title, body),
-          ),
-        ],
-      ),
+  Widget build(BuildContext context) => Scaffold(
+    appBar: GlassAppBar(
+      frosted: false,
+      title: Text(SettingsGroup.network.label),
+    ),
+    body: ListView(
+      dragStartBehavior: AppScope.dragStartOf(context),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+      children: [
+        SettingsSection(
+          group: SettingsGroup.network,
+          store: widget.store,
+          editor: _editor!,
+          open: (title, body) => _openFullPage(context, title, body),
+        ),
+      ],
     ),
   );
 }
@@ -91,21 +103,20 @@ class _ProxySettingsPageState extends State<_ProxySettingsPage> {
 void _openFullPage(BuildContext context, String title, WidgetBuilder body) =>
     openPage<void>(
       context,
-      (context) => Theme(
-        data: glassOverlayTheme(context),
-        child: Scaffold(
-          appBar: GlassAppBar(title: title),
-          body: body(context),
-        ),
+      (context) => Scaffold(
+        appBar: GlassAppBar(frosted: false, title: Text(title)),
+        body: body(context),
       ),
     );
 
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key, required this.store, this.initialGroup});
+  const SettingsPage({
+    super.key,
+    required this.store,
+    this.initialGroup = SettingsGroup.appearance,
+  });
   final LocalStore store;
-
-  /// 深链直达的分组；为空时手机先显示分组列表、宽屏默认外观分组。
-  final SettingsGroup? initialGroup;
+  final SettingsGroup initialGroup;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -122,15 +133,10 @@ class _SettingsPageState extends State<SettingsPage> {
     traversalEdgeBehavior: TraversalEdgeBehavior.parentScope,
   );
   final _groupFocus = [for (final _ in SettingsGroup.values) FocusNode()];
-  late var _group = widget.initialGroup ?? SettingsGroup.playback;
-
-  /// 手机深链直达的分组；返回先回分组列表，再返回才离开设置。
-  late SettingsGroup? _phoneGroup = widget.initialGroup;
+  late var _group = widget.initialGroup;
   _Subpage? _subpage;
   FocusNode? _opener;
   var _detailFocused = false;
-  final _search = TextEditingController();
-  String _query = '';
 
   @override
   void didChangeDependencies() {
@@ -144,7 +150,6 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void dispose() {
     _editor?.dispose();
-    _search.dispose();
     _groupsScope.dispose();
     _detailScope.dispose();
     for (final node in _groupFocus) {
@@ -164,102 +169,28 @@ class _SettingsPageState extends State<SettingsPage> {
             : store.themeColor.label,
         displayModes[platformDisplayMode(store.displayMode)],
       ].join(' · '),
-      SettingsGroup.playback => tr('倍速、清晰度、解码与手势'),
-      SettingsGroup.danmaku => tr('字号、颜色、显示区域与屏蔽词'),
-      SettingsGroup.bindings =>
+      SettingsGroup.playback => tr('倍速、清晰度、比例与解码'),
+      SettingsGroup.danmaku => tr('字号、颜色、区域与屏蔽词'),
+      SettingsGroup.bindings => tr('播放器键位与鼠标控制'),
+      SettingsGroup.privacy =>
         Platform.isWindows
-            ? tr('老板键、小窗贴边与播放器键位')
-            : Platform.isMacOS
-            ? tr('老板键与播放器键位')
-            : tr('播放器键位与鼠标控制'),
+            ? tr('无痕浏览、封面模糊与贴边隐藏')
+            : scope.television
+            ? tr('无痕浏览')
+            : tr('无痕浏览、封面模糊'),
       SettingsGroup.download =>
-        Platform.isAndroid ? tr('默认画质、同时下载数量、自动导出') : tr('默认画质、VIP 集、同时下载数量'),
-      SettingsGroup.storage => tr('下载目录、清理缓存、删除全部数据'),
-      SettingsGroup.backup => tr('导出与恢复备份'),
-      SettingsGroup.proxy => tr('连接方式、代理地址'),
-      SettingsGroup.login => tr('模块登录与浏览器验证'),
+        Platform.isAndroid ? tr('画质、目录、并发与自动导出') : tr('画质、目录、VIP 集与并发'),
+      SettingsGroup.network => tr('代理、并发与站源规则'),
+      SettingsGroup.data =>
+        scope.webDavSync?.configured == true
+            ? tr('WebDAV 已配置 · 备份与清理')
+            : tr('WebDAV、备份与缓存清理'),
       SettingsGroup.users => tr('当前：{0}', [store.profile.name]),
-      SettingsGroup.advanced => tr('重置播放设置、重置全部设置'),
       SettingsGroup.about =>
         scope.version.isEmpty
             ? tr('版本未知')
             : tr('版本 {0}', [formatDisplayVersion(scope.version)]),
     };
-  }
-
-  List<SettingsSearchEntry> get _searchResults {
-    // 多词查询按词 AND 匹配（「倍速 重置」不应无结果）；
-    // 当前形态不可见的分组（如手机上的控制）不出现在结果里，
-    // 否则点进去是与分组列表不一致的隐藏页。
-    final terms = _query
-        .trim()
-        .toLowerCase()
-        .split(RegExp(r'\s+'))
-        .where((term) => term.isNotEmpty)
-        .toList();
-    if (terms.isEmpty) return const [];
-    final television = AppScope.of(context).television;
-    return [
-      for (final entry in settingsSearchIndex)
-        if (entry.group.visibleFor(television: television) &&
-            terms.every(
-              (term) =>
-                  entry.title.toLowerCase().contains(term) ||
-                  entry.keywords.toLowerCase().contains(term) ||
-                  entry.group.label.toLowerCase().contains(term),
-            ))
-          entry,
-    ];
-  }
-
-  Widget _searchField() => Padding(
-    padding: const EdgeInsets.only(bottom: 12),
-    child: TextField(
-      controller: _search,
-      onChanged: (value) => setState(() => _query = value),
-      decoration: InputDecoration(
-        hintText: tr('搜索设置，如：倍速、详情页、重置'),
-        prefixIcon: const Icon(Icons.search_rounded),
-        suffixIcon: _query.isEmpty
-            ? null
-            : IconButton(
-                icon: const Icon(Icons.clear_rounded),
-                tooltip: tr('清除'),
-                onPressed: () => setState(() {
-                  _search.clear();
-                  _query = '';
-                }),
-              ),
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
-      ),
-    ),
-  );
-
-  Widget _searchResultsCard({required void Function(SettingsGroup) onPick}) {
-    final results = _searchResults;
-    if (_query.trim().isEmpty) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: SettingsCard(
-        children: results.isEmpty
-            ? [
-                SettingsTile(
-                  title: tr('没有找到相关设置'),
-                  subtitle: tr('换个词试试，或到「高级」里重置'),
-                ),
-              ]
-            : [
-                for (final entry in results)
-                  SettingsTile(
-                    icon: entry.group.icon,
-                    iconColor: entry.group.color,
-                    title: entry.title,
-                    subtitle: entry.group.label,
-                    onTap: () => onPick(entry.group),
-                  ),
-              ],
-      ),
-    );
   }
 
   Widget _section(SettingsGroup group) => SettingsSection(
@@ -290,7 +221,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   void _select(SettingsGroup group) {
-    if (group == _group) return;
+    if (group == _group && _subpage == null) return;
     setState(() {
       _group = group;
       _subpage = null;
@@ -343,60 +274,41 @@ class _SettingsPageState extends State<SettingsPage> {
       settingsSplit(context) ? _split(context) : _phone(context);
 
   Widget _phone(BuildContext context) {
-    if (_phoneGroup case final group?) {
-      return PopScope(
-        canPop: false,
-        onPopInvokedWithResult: (didPop, _) {
-          if (!didPop) setState(() => _phoneGroup = null);
-        },
-        child: _groupPage(
-          group,
-          onBack: () => setState(() => _phoneGroup = null),
-        ),
-      );
-    }
     final scope = AppScope.of(context);
     final television = scope.television;
-    return Theme(
-      data: glassOverlayTheme(context),
-      child: Scaffold(
-        appBar: GlassAppBar(title: tr('设置')),
-        body: ListenableBuilder(
-          listenable: widget.store,
-          builder: (context, _) => ListView(
-            padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
-            children: [
-              _searchField(),
-              _searchResultsCard(onPick: _openGroup),
-              SettingsCard(
-                children: [
-                  for (final group in SettingsGroup.values)
-                    if (group.visibleFor(television: television))
-                      SettingsTile(
-                        icon: group.icon,
-                        iconColor: group.color,
-                        title: group.label,
-                        subtitle: _summary(group),
-                        onTap: () => _openGroup(group),
-                      ),
-                ],
-              ),
-            ],
-          ),
+    return Scaffold(
+      appBar: GlassAppBar(frosted: false, title: Text(tr('设置'))),
+      body: ListenableBuilder(
+        listenable: Listenable.merge([widget.store, ?scope.webDavSync]),
+        builder: (context, _) => ListView(
+          dragStartBehavior: AppScope.dragStartOf(context),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+          children: [
+            GroupCard(
+              children: [
+                for (final group in SettingsGroup.values)
+                  if (group.visibleFor(television: television))
+                    SettingsTile(
+                      icon: group.icon,
+                      title: group.label,
+                      subtitle: _summary(group),
+                      onTap: () => _openGroup(group),
+                    ),
+              ],
+            ),
+          ],
         ),
       ),
     );
   }
 
-  void _openGroup(SettingsGroup group) =>
-      openPage<void>(context, (_) => _groupPage(group));
-
-  Widget _groupPage(SettingsGroup group, {VoidCallback? onBack}) => Theme(
-    data: glassOverlayTheme(context),
-    child: Scaffold(
-      appBar: GlassAppBar(title: group.label, onBack: onBack),
+  void _openGroup(SettingsGroup group) => openPage<void>(
+    context,
+    (context) => Scaffold(
+      appBar: GlassAppBar(frosted: false, title: Text(group.label)),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
+        dragStartBehavior: AppScope.dragStartOf(context),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: [_section(group)],
       ),
     ),
@@ -414,106 +326,161 @@ class _SettingsPageState extends State<SettingsPage> {
           revealFocus(_groupFocus[_group.index]);
         }
       },
-      child: Theme(
-        data: glassOverlayTheme(context),
-        child: Scaffold(
-          body: SafeArea(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                SizedBox(
-                  width: 280,
-                  child: Focus(
-                    canRequestFocus: false,
-                    skipTraversal: true,
-                    onKeyEvent: (_, event) => _onGroupsKey(event),
-                    child: FocusScope(
-                      node: _groupsScope,
-                      child: _groupList(television),
+      child: Scaffold(
+        body: SafeArea(
+          child: !television
+              ? _desktop()
+              : Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SizedBox(
+                      width: 280,
+                      child: Focus(
+                        canRequestFocus: false,
+                        skipTraversal: true,
+                        onKeyEvent: (_, event) => _onGroupsKey(event),
+                        child: FocusScope(
+                          node: _groupsScope,
+                          child: _televisionGroups(),
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-                Expanded(
-                  child: Focus(
-                    canRequestFocus: false,
-                    skipTraversal: true,
-                    onFocusChange: (focused) =>
-                        setState(() => _detailFocused = focused),
-                    onKeyEvent: (_, event) => _onDetailKey(event),
-                    child: FocusScope(
-                      node: _detailScope,
-                      child: _detail(television),
+                    Expanded(
+                      child: Focus(
+                        canRequestFocus: false,
+                        skipTraversal: true,
+                        onFocusChange: (focused) =>
+                            setState(() => _detailFocused = focused),
+                        onKeyEvent: (_, event) => _onDetailKey(event),
+                        child: FocusScope(
+                          node: _detailScope,
+                          child: _detail(television),
+                        ),
+                      ),
                     ),
-                  ),
+                  ],
                 ),
-              ],
-            ),
-          ),
         ),
       ),
     );
   }
 
-  Widget _groupList(bool television) {
-    final left = television ? televisionInset : 16.0;
+  Widget _desktop() {
+    final groups = SettingsGroup.values
+        .where((g) => g.visibleFor(television: false))
+        .toList();
+    final colors = Theme.of(context).colorScheme;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
+          child: Row(
+            spacing: 12,
+            children: [
+              BarButton(
+                icon: Icons.arrow_back_rounded,
+                tooltip: tr('返回'),
+                onPressed: () => Navigator.maybePop(context),
+              ),
+              Text(tr('设置'), style: Theme.of(context).textTheme.titleLarge),
+              Expanded(
+                child: DefaultTabController(
+                  length: groups.length,
+                  initialIndex: groups.indexOf(_group),
+                  child: LayoutBuilder(
+                    builder: (context, box) {
+                      final scale =
+                          MediaQuery.textScalerOf(context).scale(14) / 14;
+                      final labelWidth = (englishActive ? 94 : 32) * scale;
+                      final compact =
+                          box.maxWidth < groups.length * (labelWidth + 52);
+                      final radius = BorderRadius.circular(14);
+                      const inset = 4.0;
+                      const weight = 2.0;
+                      final scrollable =
+                          box.maxWidth < groups.length * (labelWidth + 16);
+                      return TabBar(
+                        splashBorderRadius: radius,
+                        overlayColor: WidgetStateProperty.resolveWith(
+                          (states) => states.contains(WidgetState.focused)
+                              ? colors.primary.withValues(alpha: .10)
+                              : Colors.transparent,
+                        ),
+                        isScrollable: scrollable,
+                        dividerHeight: 0,
+                        labelPadding: const EdgeInsets.symmetric(
+                          horizontal: inset,
+                        ),
+                        indicatorSize: TabBarIndicatorSize.tab,
+                        indicatorWeight: weight,
+                        indicatorPadding: const EdgeInsets.fromLTRB(
+                          inset,
+                          0,
+                          inset,
+                          weight,
+                        ),
+                        indicator: BoxDecoration(
+                          color: colors.primaryContainer,
+                          borderRadius: radius,
+                        ),
+                        labelColor: colors.onPrimaryContainer,
+                        unselectedLabelColor: colors.onSurfaceVariant,
+                        onTap: (index) => _select(groups[index]),
+                        tabs: [
+                          for (final group in groups)
+                            Tab(
+                              key: ValueKey('settings-${group.name}'),
+                              height: compact ? 44 + 18 * scale : 46,
+                              child: _SettingsTabLabel(
+                                group: group,
+                                selected: _group == group,
+                                compact: compact,
+                                scrollable: scrollable,
+                                radius: radius,
+                              ),
+                            ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Expanded(child: _detail(false)),
+      ],
+    );
+  }
+
+  Widget _televisionGroups() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: EdgeInsets.fromLTRB(left, television ? 27 : 20, 12, 0),
+          padding: const EdgeInsets.fromLTRB(televisionInset + 8, 27, 12, 0),
           child: SizedBox(
             height: 48,
-            child: Row(
-              spacing: 4,
-              children: [
-                if (!television)
-                  BarButton(
-                    icon: Icons.arrow_back_rounded,
-                    tooltip: tr('返回'),
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                Padding(
-                  padding: EdgeInsets.only(left: television ? 8 : 0),
-                  child: Text(
-                    tr('设置'),
-                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                tr('设置'),
+                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w600,
                 ),
-              ],
+              ),
             ),
           ),
         ),
-        Padding(
-          padding: EdgeInsets.fromLTRB(left, 8, 12, 0),
-          child: _searchField(),
-        ),
-        if (_query.trim().isNotEmpty)
-          Padding(
-            padding: EdgeInsets.fromLTRB(left, 0, 12, 0),
-            child: _searchResultsCard(
-              onPick: (group) {
-                _select(group);
-                if (television) {
-                  WidgetsBinding.instance.addPostFrameCallback(
-                    (_) => _focusDetail(),
-                  );
-                }
-              },
-            ),
-          ),
         Expanded(
           child: ScrollConfiguration(
             behavior: ScrollConfiguration.of(
               context,
             ).copyWith(scrollbars: false),
             child: ListView(
-              padding: television
-                  ? const EdgeInsets.fromLTRB(televisionInset, 4, 16, 27)
-                  : const EdgeInsets.fromLTRB(16, 4, 12, 24),
-              children: _groupItems(television),
+              padding: const EdgeInsets.fromLTRB(televisionInset, 4, 16, 27),
+              children: _groupItems(),
             ),
           ),
         ),
@@ -521,21 +488,20 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  List<Widget> _groupItems(bool television) => [
+  List<Widget> _groupItems() => [
     for (final group in SettingsGroup.values)
-      if (group.visibleFor(television: television))
+      if (group.visibleFor(television: true))
         Padding(
           padding: const EdgeInsets.only(top: 4),
           child: SettingsGroupItem(
             key: ValueKey('settings-${group.name}'),
-            label: group.label,
             icon: group.icon,
-            iconColor: group.color,
+            label: group.label,
             selected: group == _group,
             focusNode: _groupFocus[group.index],
-            autofocus: television && group == _group,
+            autofocus: group == _group,
             onTap: () => _select(group),
-            onFocus: television ? () => _select(group) : null,
+            onFocus: () => _select(group),
           ),
         ),
   ];
@@ -544,15 +510,9 @@ class _SettingsPageState extends State<SettingsPage> {
     final subpage = _subpage;
     final top = television ? 27.0 : 20.0;
     final right = television ? televisionInset : 24.0;
-    final content = SingleChildScrollView(
+    Widget content(SettingsGroup group) => SingleChildScrollView(
       padding: EdgeInsets.fromLTRB(24, 8, right, television ? 27 : 32),
-      child: Align(
-        alignment: Alignment.topLeft,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 760),
-          child: _section(_group),
-        ),
-      ),
+      child: _section(group),
     );
     return Stack(
       fit: StackFit.expand,
@@ -561,17 +521,31 @@ class _SettingsPageState extends State<SettingsPage> {
           offstage: subpage != null,
           child: ExcludeFocus(
             excluding: subpage != null,
-            child: _PaneSwitcher(
-              duration: television ? Duration.zero : Motion.medium,
-              offset: const Offset(0, 0.02),
-              child: Column(
-                key: ValueKey(_group),
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _DetailHeader(title: _group.label, top: top, right: right),
-                  Expanded(child: content),
-                ],
-              ),
+            child: AnimatedPageStack(
+              animation: television
+                  ? PageAnimation.none
+                  : PageAnimationScope.of(context),
+              keepAlive: false,
+              fullWidthSlide:
+                  AppScope.formFactorOf(context) == FormFactor.window,
+              index: _group.index,
+              children: [
+                for (final group in SettingsGroup.values)
+                  Builder(
+                    builder: (_) => Column(
+                      key: ValueKey(group),
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _DetailHeader(
+                          title: group.label,
+                          top: top,
+                          right: right,
+                        ),
+                        Expanded(child: content(group)),
+                      ],
+                    ),
+                  ),
+              ],
             ),
           ),
         ),
@@ -589,13 +563,7 @@ class _SettingsPageState extends State<SettingsPage> {
               Expanded(
                 child: Padding(
                   padding: EdgeInsets.only(left: 8, right: right - 16),
-                  child: Align(
-                    alignment: Alignment.topLeft,
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 776),
-                      child: subpage.body(context),
-                    ),
-                  ),
+                  child: subpage.body(context),
                 ),
               ),
             ],
@@ -605,49 +573,57 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 }
 
-class _PaneSwitcher extends StatelessWidget {
-  const _PaneSwitcher({
-    required this.duration,
-    required this.offset,
-    required this.child,
+class _SettingsTabLabel extends StatefulWidget {
+  const _SettingsTabLabel({
+    required this.group,
+    required this.selected,
+    required this.compact,
+    required this.scrollable,
+    required this.radius,
   });
 
-  final Duration duration;
-  final Offset offset;
-  final Widget child;
+  final SettingsGroup group;
+  final bool selected;
+  final bool compact;
+  final bool scrollable;
+  final BorderRadius radius;
 
   @override
-  Widget build(BuildContext context) => AnimatedSwitcher(
-    duration: Motion.of(context, duration),
-    reverseDuration: Motion.of(context, Motion.short),
-    switchInCurve: Motion.enter,
-    switchOutCurve: Motion.exit,
-    layoutBuilder: (current, previous) => Stack(
-      fit: StackFit.expand,
-      children: [
-        for (final child in previous) _inert(child, true),
-        if (current != null) _inert(current, false),
-      ],
-    ),
-    transitionBuilder: (child, animation) => FadeTransition(
-      opacity: animation,
-      child: SlideTransition(
-        position: Tween(begin: offset, end: Offset.zero).animate(animation),
-        child: child,
-      ),
-    ),
-    child: child,
-  );
+  State<_SettingsTabLabel> createState() => _SettingsTabLabelState();
+}
 
-  // 新旧内容保持同一层级和同一 key，切换时不会重建内部状态
-  static Widget _inert(Widget child, bool inert) => ExcludeFocus(
-    key: child.key,
-    excluding: inert,
-    child: IgnorePointer(
-      ignoring: inert,
-      child: ExcludeSemantics(excluding: inert, child: child),
-    ),
-  );
+class _SettingsTabLabelState extends State<_SettingsTabLabel> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: Container(
+        width: widget.scrollable ? null : double.infinity,
+        height: double.infinity,
+        padding: EdgeInsets.symmetric(horizontal: widget.scrollable ? 10 : 0),
+        decoration: BoxDecoration(
+          color: _hovered && !widget.selected
+              ? colors.onSurface.withValues(alpha: .08)
+              : null,
+          borderRadius: widget.radius,
+        ),
+        child: Flex(
+          direction: widget.compact ? Axis.vertical : Axis.horizontal,
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          spacing: widget.compact ? 3 : 7,
+          children: [
+            Icon(widget.group.icon, size: 19),
+            Text(widget.group.label, maxLines: 1),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _DetailHeader extends StatelessWidget {
@@ -684,7 +660,7 @@ class _DetailHeader extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                  fontSize: 20,
+                  fontSize: 22,
                   fontWeight: FontWeight.w700,
                 ),
               ),

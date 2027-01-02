@@ -1,8 +1,10 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/widgets.dart';
 
 import '../background_playback.dart';
 import '../core_bridge.dart';
+import '../webdav_sync.dart';
 
 enum FormFactor { phone, pad, window, television }
 
@@ -15,14 +17,7 @@ bool get desktopPlatform => switch (defaultTargetPlatform) {
   _ => false,
 };
 
-enum _Breakpoint {
-  formFactor,
-  roomy,
-  wideSearch,
-  playerRoomy,
-  sidebarRoomy,
-  ultraWide,
-}
+enum _Breakpoint { formFactor, roomy, wideSearch, playerRoomy }
 
 FormFactor _autoFormFactor(Size size) {
   if (desktopPlatform) {
@@ -43,9 +38,6 @@ class WindowBreakpoints extends StatelessWidget {
       roomy: size.width >= 840,
       wideSearch: size.width >= 900,
       playerRoomy: size.width - 32 >= 840,
-      // 侧栏展开另需高度够（横屏矮屏收窄）；V3 窗口超宽才展开带字侧栏。
-      sidebarRoomy: size.width >= 840 && size.height >= 540,
-      ultraWide: size.width >= 1560,
       child: child,
     );
   }
@@ -57,8 +49,6 @@ class _WindowBreakpointsModel extends InheritedModel<_Breakpoint> {
     required this.roomy,
     required this.wideSearch,
     required this.playerRoomy,
-    required this.sidebarRoomy,
-    required this.ultraWide,
     required super.child,
   });
 
@@ -66,8 +56,6 @@ class _WindowBreakpointsModel extends InheritedModel<_Breakpoint> {
   final bool roomy;
   final bool wideSearch;
   final bool playerRoomy;
-  final bool sidebarRoomy;
-  final bool ultraWide;
 
   static _WindowBreakpointsModel? maybeOf(
     BuildContext context,
@@ -82,9 +70,7 @@ class _WindowBreakpointsModel extends InheritedModel<_Breakpoint> {
       formFactor != oldWidget.formFactor ||
       roomy != oldWidget.roomy ||
       wideSearch != oldWidget.wideSearch ||
-      playerRoomy != oldWidget.playerRoomy ||
-      sidebarRoomy != oldWidget.sidebarRoomy ||
-      ultraWide != oldWidget.ultraWide;
+      playerRoomy != oldWidget.playerRoomy;
 
   @override
   bool updateShouldNotifyDependent(
@@ -97,8 +83,6 @@ class _WindowBreakpointsModel extends InheritedModel<_Breakpoint> {
         _Breakpoint.roomy => roomy != oldWidget.roomy,
         _Breakpoint.wideSearch => wideSearch != oldWidget.wideSearch,
         _Breakpoint.playerRoomy => playerRoomy != oldWidget.playerRoomy,
-        _Breakpoint.sidebarRoomy => sidebarRoomy != oldWidget.sidebarRoomy,
-        _Breakpoint.ultraWide => ultraWide != oldWidget.ultraWide,
       };
       if (changed) return true;
     }
@@ -110,6 +94,7 @@ class AppScope extends InheritedWidget {
   const AppScope({
     super.key,
     required this.repository,
+    this.webDavSync,
     this.backgroundPlayback,
     this.formFactor,
     this.systemColorAvailable = false,
@@ -117,6 +102,7 @@ class AppScope extends InheritedWidget {
     required super.child,
   });
   final AppRepository repository;
+  final WebDavSyncController? webDavSync;
   final BackgroundPlaybackController? backgroundPlayback;
   final FormFactor? formFactor;
   final bool systemColorAvailable;
@@ -136,6 +122,11 @@ class AppScope extends InheritedWidget {
     return _autoFormFactor(MediaQuery.sizeOf(context));
   }
 
+  static DragStartBehavior dragStartOf(BuildContext context) =>
+      formFactorOf(context) == FormFactor.phone
+      ? DragStartBehavior.down
+      : DragStartBehavior.start;
+
   static bool roomyOf(BuildContext context) =>
       _WindowBreakpointsModel.maybeOf(context, _Breakpoint.roomy)?.roomy ??
       MediaQuery.sizeOf(context).width >= 840;
@@ -147,21 +138,6 @@ class AppScope extends InheritedWidget {
       )?.wideSearch ??
       MediaQuery.sizeOf(context).width >= 900;
 
-  static bool sidebarRoomyOf(BuildContext context) =>
-      _WindowBreakpointsModel.maybeOf(
-        context,
-        _Breakpoint.sidebarRoomy,
-      )?.sidebarRoomy ??
-      (MediaQuery.sizeOf(context).width >= 840 &&
-          MediaQuery.sizeOf(context).height >= 540);
-
-  static bool ultraWideOf(BuildContext context) =>
-      _WindowBreakpointsModel.maybeOf(
-        context,
-        _Breakpoint.ultraWide,
-      )?.ultraWide ??
-      MediaQuery.sizeOf(context).width >= 1560;
-
   static bool playerRoomyOf(BuildContext context) =>
       _WindowBreakpointsModel.maybeOf(
         context,
@@ -172,6 +148,7 @@ class AppScope extends InheritedWidget {
   @override
   bool updateShouldNotify(AppScope oldWidget) =>
       repository != oldWidget.repository ||
+      webDavSync != oldWidget.webDavSync ||
       backgroundPlayback != oldWidget.backgroundPlayback ||
       formFactor != oldWidget.formFactor ||
       systemColorAvailable != oldWidget.systemColorAvailable ||

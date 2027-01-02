@@ -4,7 +4,6 @@ import 'package:flutter/services.dart';
 
 import '../../native_text_input.dart';
 import '../app_scope.dart';
-import 'group_card.dart';
 
 class FormTextField extends StatelessWidget {
   const FormTextField({
@@ -19,7 +18,6 @@ class FormTextField extends StatelessWidget {
     this.autofocus = false,
     this.maxLength,
     this.onSubmitted,
-    this.onChanged,
   });
   final TextEditingController controller;
   final InputDecoration decoration;
@@ -31,30 +29,6 @@ class FormTextField extends StatelessWidget {
   final bool autofocus;
   final int? maxLength;
   final ValueChanged<String>? onSubmitted;
-  final ValueChanged<String>? onChanged;
-
-  /// 调用方只给 label/hint 时补玻璃输入框样式（填充/描边/圆角 16）；
-  /// 调用方已写 border/filled 的保持原样。
-  InputDecoration _styled(BuildContext context) {
-    if (decoration.border != null || decoration.filled != null) {
-      return decoration;
-    }
-    final theme = glassOverlayTheme(context).inputDecorationTheme;
-    return decoration.copyWith(
-      filled: theme.filled,
-      fillColor: theme.fillColor,
-      hintStyle: decoration.hintStyle ?? theme.hintStyle,
-      labelStyle: decoration.labelStyle ?? theme.labelStyle,
-      floatingLabelStyle:
-          decoration.floatingLabelStyle ?? theme.floatingLabelStyle,
-      helperStyle: decoration.helperStyle ?? theme.helperStyle,
-      contentPadding: decoration.contentPadding ?? theme.contentPadding,
-      border: theme.border,
-      enabledBorder: theme.enabledBorder,
-      focusedBorder: theme.focusedBorder,
-      disabledBorder: theme.disabledBorder,
-    );
-  }
 
   @override
   Widget build(BuildContext context) =>
@@ -80,8 +54,7 @@ class FormTextField extends StatelessWidget {
             if (maxLength != null) LengthLimitingTextInputFormatter(maxLength),
           ],
           onSubmitted: onSubmitted,
-          onChanged: onChanged,
-          decoration: _styled(context),
+          decoration: decoration,
         );
 }
 
@@ -124,7 +97,6 @@ class _TelevisionTextFieldState extends State<_TelevisionTextField> {
       maxLength: _field.maxLength,
       onChanged: (text) {
         if (mounted) _field.controller.text = text;
-        _field.onChanged?.call(text);
       },
       onDone: (text, submit) {
         if (!mounted) return;
@@ -145,10 +117,10 @@ class _TelevisionTextFieldState extends State<_TelevisionTextField> {
         autofocus: _field.autofocus,
         canRequestFocus: _field.enabled,
         focusColor: Colors.transparent,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(12),
         onTap: _field.enabled ? _edit : null,
         child: InputDecorator(
-          decoration: _field._styled(context).copyWith(enabled: _field.enabled),
+          decoration: _field.decoration.copyWith(enabled: _field.enabled),
           isFocused: _focusNode.hasFocus,
           isEmpty: text.isEmpty,
           child: Text.rich(
@@ -162,7 +134,7 @@ class _TelevisionTextFieldState extends State<_TelevisionTextField> {
                       width: 2,
                       height: 18,
                       margin: const EdgeInsets.only(left: 1),
-                      color: Theme.of(context).colorScheme.onSurface,
+                      color: Theme.of(context).colorScheme.primary,
                     ),
                   ),
               ],

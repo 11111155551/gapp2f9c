@@ -1,9 +1,12 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../../app_language.dart';
 import '../../local_profiles.dart';
 import '../../local_store.dart';
 import '../../models.dart';
+import '../../restricted_mode.dart';
 import '../settings/settings_rows.dart';
 import '../settings/settings_sections.dart';
 import '../theme/motion.dart';
@@ -104,27 +107,33 @@ class UsersView extends StatelessWidget {
           ),
           SettingsCard(
             children: [
-              ValueTile<String>(
-                title: tr('无痕浏览'),
-                subtitle: tr('不保存观看记录、搜索记录与本地缓存，退出或关闭后回到原站源'),
-                options: incognitoBrowseModes,
-                value: store.incognitoBrowse,
-                onChanged: (value) =>
-                    saveSetting(context, () => store.setIncognitoBrowse(value)),
-              ),
               SwitchTile(
                 title: tr('启动时需要登录'),
-                subtitle: admin ? tr('每次打开应用先选择用户，有密码的用户需验证') : adminOnly,
+                subtitle: admin ? tr('打开应用时先选择并验证用户') : adminOnly,
                 value: store.forceLogin,
                 onChanged: admin
                     ? (value) =>
                           saveSetting(context, () => store.setForceLogin(value))
                     : null,
               ),
+              // 限制级开关从编辑用户页挪到用户页（存储键与生效
+              // 逻辑不变，已打开的状态不丢）；仅管理员可切换，
+              // 与原来在编辑页的权限一致。
+              ValueListenableBuilder<bool>(
+                valueListenable: restrictedEnabled,
+                builder: (context, restricted, _) => SwitchTile(
+                  title: tr('限制级'),
+                  subtitle: admin
+                      ? tr('打开后才能看限制级模块、动漫和漫画；关闭时只有红果')
+                      : adminOnly,
+                  value: restricted,
+                  onChanged: admin ? saveRestrictedEnabled : null,
+                ),
+              ),
               if (store.profile.protected)
                 SettingsTile(
                   title: tr('锁定当前用户'),
-                  subtitle: tr('回到登录页，再次使用需要输入密码'),
+                  subtitle: tr('返回登录页，再次进入需输密码'),
                   trailing: const Icon(Icons.lock_outline_rounded),
                   onTap: store.lock,
                 ),
@@ -134,9 +143,9 @@ class UsersView extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Text(
               [
-                tr('各用户的追剧和观看记录独立保存，下载文件由本机共享。轻点用户即可切换，有密码的用户需要先验证。'),
+                tr('各用户追剧与历史独立保存，下载文件本机共享。'),
                 if (admin && profiles.length > 1 && !adminProtected)
-                  tr('管理员当前未设置密码，其他用户可直接切回管理员。'),
+                  tr('管理员未设密码，其他用户可直接切回。'),
               ].join('\n'),
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -194,17 +203,31 @@ class ProfileTile extends StatelessWidget {
                 : colors.surfaceContainerHighest,
             shape: BoxShape.circle,
           ),
-          child: TweenAnimationBuilder<Color?>(
-            tween: ColorTween(
-              end: current
-                  ? colors.onPrimaryContainer
-                  : colors.onSurfaceVariant,
-            ),
-            duration: Motion.of(context, Motion.short),
-            curve: Motion.standard,
-            builder: (context, color, _) =>
-                Icon(Icons.person_outline_rounded, size: 22, color: color),
-          ),
+          clipBehavior: Clip.antiAlias,
+          child: profile.avatar.isNotEmpty
+              ? Image.file(
+                  File(profile.avatar),
+                  width: 40,
+                  height: 40,
+                  fit: BoxFit.cover,
+                  cacheWidth: 120,
+                  errorBuilder: (_, _, _) =>
+                      const Icon(Icons.person_outline_rounded, size: 22),
+                )
+              : TweenAnimationBuilder<Color?>(
+                  tween: ColorTween(
+                    end: current
+                        ? colors.onPrimaryContainer
+                        : colors.onSurfaceVariant,
+                  ),
+                  duration: Motion.of(context, Motion.short),
+                  curve: Motion.standard,
+                  builder: (context, color, _) => Icon(
+                    Icons.person_outline_rounded,
+                    size: 22,
+                    color: color,
+                  ),
+                ),
         ),
         title: Row(
           children: [

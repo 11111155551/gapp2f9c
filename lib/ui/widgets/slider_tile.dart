@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
 
-import '../v3/v3_tokens.dart';
 import 'contained_slider.dart';
-import 'group_card.dart';
 
 class SliderTile extends StatefulWidget {
   const SliderTile({
@@ -12,6 +10,7 @@ class SliderTile extends StatefulWidget {
     required this.min,
     required this.max,
     required this.onChanged,
+    this.onPreview,
     this.subtitle,
     this.divisions,
     this.label,
@@ -26,6 +25,7 @@ class SliderTile extends StatefulWidget {
   final int? divisions;
   final String Function(double value)? label;
   final ValueChanged<double> onChanged;
+  final ValueChanged<double?>? onPreview;
   final EdgeInsetsGeometry padding;
 
   @override
@@ -50,7 +50,7 @@ class _SliderTileState extends State<SliderTile> {
     final label = Text(
       widget.label?.call(value) ?? '${(value * 100).round()}%',
       style: theme.textTheme.bodyMedium?.copyWith(
-        color: glassDarkOf(context) ? V3.textTertiary : colors.onSurfaceVariant,
+        color: colors.onSurfaceVariant,
         fontFeatures: const [FontFeature.tabularFigures()],
       ),
     );
@@ -72,9 +72,7 @@ class _SliderTileState extends State<SliderTile> {
                       Text(
                         subtitle,
                         style: theme.textTheme.bodySmall?.copyWith(
-                          color: glassDarkOf(context)
-                              ? V3.textTertiary
-                              : colors.onSurfaceVariant,
+                          color: colors.onSurfaceVariant,
                         ),
                       ),
                   ],
@@ -86,14 +84,15 @@ class _SliderTileState extends State<SliderTile> {
           SizedBox(
             height: 40,
             child: SliderTheme(
-              data: glassOverlayTheme(context).sliderTheme.copyWith(
+              data: SliderTheme.of(context).copyWith(
                 trackHeight: 4,
                 thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
                 overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
               ),
               child: MediaQuery(
-                data: MediaQuery.of(context)
-                    .copyWith(navigationMode: NavigationMode.directional),
+                data: MediaQuery.of(
+                  context,
+                ).copyWith(navigationMode: NavigationMode.directional),
                 child: ContainedSlider(
                   slider: Slider(
                     value: value.clamp(widget.min, widget.max),
@@ -103,9 +102,13 @@ class _SliderTileState extends State<SliderTile> {
                     label: widget.label?.call(value),
                     semanticFormatterCallback: widget.label,
                     onChangeStart: (_) => _dragging = true,
-                    onChanged: (next) => setState(() => _draft = next),
+                    onChanged: (next) {
+                      setState(() => _draft = next);
+                      widget.onPreview?.call(next);
+                    },
                     onChangeEnd: (next) {
                       _dragging = false;
+                      widget.onPreview?.call(null);
                       if (next == widget.value) {
                         setState(() => _draft = null);
                       } else {

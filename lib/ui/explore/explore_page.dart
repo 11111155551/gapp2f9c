@@ -5,20 +5,22 @@ import 'package:flutter/material.dart';
 
 import '../../app_language.dart';
 import '../../content_translation.dart';
-import '../../diary_service.dart';
+import '../../drama_details.dart';
 import '../../drama_feed.dart';
 import '../../explore_feed.dart';
 import '../../local_store.dart';
 import '../../models.dart';
+import '../../vpn/subscription_manager.dart';
 import '../app_scope.dart';
 import '../cover_blur.dart';
-import '../shell/app_shell.dart';
 import '../ranking/ranking_page.dart';
+import '../shell/app_shell.dart';
 import '../swipe/swipe_feed_page.dart';
 import '../theme/motion.dart';
+import '../shell/page_transition.dart';
+import '../../page_animation.dart';
 import '../detail/detail_page.dart';
-import '../settings/login_verify_view.dart';
-import '../mine/vod_config_page.dart';
+import '../sections/section_switcher.dart';
 import '../widgets/bar_button.dart';
 import '../widgets/category_tabs.dart';
 import '../widgets/choice_panel.dart';
@@ -27,22 +29,15 @@ import '../widgets/follow_button.dart';
 import '../widgets/motion/motion_widgets.dart';
 import '../widgets/page_header.dart';
 import '../widgets/pull_refresh.dart';
-import '../v3/v3_header.dart';
-import '../v3/v3_tokens.dart';
-import '../widgets/focus_ring.dart';
-import '../widgets/group_card.dart';
-import '../widgets/pill_button.dart';
 import '../widgets/source_bar.dart';
 import '../widgets/status_view.dart';
 import 'explore_hero.dart';
 import 'source_actions.dart';
+import 'source_welcome.dart';
 
 class ExplorePage extends StatefulWidget {
-  const ExplorePage({super.key, required this.store, this.initialTabId});
+  const ExplorePage({super.key, required this.store});
   final LocalStore store;
-
-  /// 打开时先选中的分类 tab（首页分类入口直达）；为空按默认推荐/全部。
-  final String? initialTabId;
 
   @override
   State<ExplorePage> createState() => ExplorePageState();
@@ -65,21 +60,19 @@ class ExplorePageState extends State<ExplorePage> {
   bool _paged = false;
   bool _dragging = false;
   String _shown = '';
-  bool _initialTabApplied = false;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_explore == null) {
-      _explore = ExploreFeed(AppScope.of(context).repository, widget.store);
-      final initial = widget.initialTabId;
-      if (initial != null) _explore!.select(initial);
-    }
+    _explore ??= ExploreFeed.shared(
+      AppScope.of(context).repository,
+      widget.store,
+    );
   }
 
   @override
   void dispose() {
-    _explore?.dispose();
+    // 共享实例不随页面销毁，启动预加载的数据保留。
     _pager?.dispose();
     _scroll.dispose();
     _search.dispose();
@@ -89,9 +82,6 @@ class ExplorePageState extends State<ExplorePage> {
   ScrollController? get _activeScroll =>
       _paged ? _pages[_explore?.tab.id]?.scroll : _scroll;
 
-  GlobalKey<PullRefreshState>? get _activeRefresh =>
-      _paged ? _pages[_explore?.tab.id]?.refresh : _refreshKey;
-
   Future<void> refresh() async {
     final scroll = _activeScroll;
     if (scroll != null && scroll.hasClients) scroll.jumpTo(0);
@@ -99,12 +89,10 @@ class ExplorePageState extends State<ExplorePage> {
   }
 
   void reselect() {
+    // 导航重复点击首页不再刷新；已在顶部什么都不做，未在顶部只回顶部。
     final scroll = _activeScroll;
     if (scroll == null || !scroll.hasClients) return;
-    if (scroll.offset <= 0) {
-      unawaited(_activeRefresh?.currentState?.show());
-      return;
-    }
+    if (scroll.offset <= 0) return;
     unawaited(
       scroll.animateTo(
         0,
@@ -130,10 +118,8 @@ class ExplorePageState extends State<ExplorePage> {
     );
   }
 
-  void _open(Drama drama, {bool autoplay = false}) => openPage<void>(
-    context,
-    (_) => DetailPage(store: widget.store, drama: drama, autoplay: autoplay),
-  );
+  void _open(Drama drama, {bool autoplay = false}) =>
+      openDramaDetail(context, widget.store, drama, autoplay: autoplay);
 
   String _tabName(CatalogCategory tab) =>
       tab.id == CatalogCategory.all.id || tab.id == recommendTab.id
@@ -192,67 +178,40 @@ class ExplorePageState extends State<ExplorePage> {
     builder: (context, _) {
       final explore = _explore!;
       final source = explore.source;
-      // 分类 tab 异步加载，首页直达的分类出现后再补选一次。
-      final initialTab = widget.initialTabId;
-      if (!_initialTabApplied && initialTab != null) {
-        if (explore.tab.id == initialTab) {
-          _initialTabApplied = true;
-        } else if (explore.tabs.any((tab) => tab.id == initialTab)) {
-          _initialTabApplied = true;
-          WidgetsBinding.instance.addPostFrameCallback(
-            (_) => explore.select(initialTab),
-          );
-        }
-      }
       final form = AppScope.formFactorOf(context);
       final television = form == FormFactor.television;
       final desktop = form == FormFactor.window;
-      _paged = _swipes(form);
+      _paged = !television;
       if (!_paged) _resetScroll(explore, deferred: false);
       if (source == null) {
         return Scaffold(
           body: SafeArea(
+            top: false,
             bottom: false,
             child: Column(
               children: [
-                if (!television) PageHeader(title: tr('发现')),
+                if (!television)
+                  PageHeader(
+                    frosted: true,
+                    title: tr('发现'),
+                    titleTrailing: const SectionArrow(),
+                    actions: const [CoverLayoutToggleButton()],
+                  ),
                 Expanded(
-                  child: SourceSite.values.isEmpty
+                  child: !television
+                      ? SourceWelcome(store: widget.store)
+                      : SourceSite.values.isEmpty
                       ? StatusView(
                           title: tr('还没有安装站源'),
                           message: widget.store.profile.admin
-                              ? tr('站源以模块的形式提供，请在 模块 › 影视配置 载入接口，或在模块页安装。')
+                              ? tr('站源以模块的形式提供，请在 我的 › 模块 安装。')
                               : tr('请联系管理员安装站源模块。'),
                           icon: Icons.extension_off_rounded,
-                          // 与 V3 首页空态一致：管理员可直接去管理站源，
-                          // 不用自己摸去我的页。
-                          action: widget.store.profile.admin
-                              ? tr('管理站源')
-                              : null,
-                          autofocus: true,
-                          onAction: widget.store.profile.admin
-                              ? () => openPage(
-                                  context,
-                                  (_) => VodConfigPage(store: widget.store),
-                                )
-                              : null,
                         )
                       : StatusView(
                           title: tr('暂无可用站源'),
-                          message: tr(
-                            '请在 模块 › 影视配置 或 模块 › 已安装 中开启站点，或联系管理员开放权限。',
-                          ),
+                          message: tr('请在 我的 › 模块 中开启站源，或联系管理员开放权限。'),
                           icon: Icons.public_off_rounded,
-                          action: widget.store.profile.admin
-                              ? tr('管理站源')
-                              : null,
-                          autofocus: true,
-                          onAction: widget.store.profile.admin
-                              ? () => openPage(
-                                  context,
-                                  (_) => VodConfigPage(store: widget.store),
-                                )
-                              : null,
                         ),
                 ),
               ],
@@ -260,172 +219,128 @@ class ExplorePageState extends State<ExplorePage> {
           ),
         );
       }
-      // 宽屏内容限宽约 1680 居中，超宽屏不把网格/筛选拉散。
-      final inset =
-          switch (form) {
-            FormFactor.phone => 16.0,
-            FormFactor.pad || FormFactor.window => 32.0,
-            FormFactor.television => televisionInset,
-          } +
-          (form == FormFactor.window || form == FormFactor.pad
-              ? math.max(0.0, (MediaQuery.sizeOf(context).width - 1680) / 2)
-              : 0.0);
+      final inset = switch (form) {
+        FormFactor.phone => 16.0,
+        FormFactor.pad || FormFactor.window => 32.0,
+        FormFactor.television => televisionInset,
+      };
       final tabs = ListenableBuilder(
         listenable: _translationListenable,
         builder: (context, _) => Padding(
           padding: EdgeInsets.only(
-            left: widget.store.v3Ui && form == FormFactor.phone
-                ? inset - 4
-                : form == FormFactor.phone
-                ? 0
-                : inset,
-            right: form == FormFactor.phone ? 0 : inset,
+            left: television ? inset : 0,
+            right: form == FormFactor.phone || desktop ? 0 : inset,
           ),
           child: CategoryTabs<String>(
             key: _tabsKey,
+            startInset: television || desktop ? 0 : inset,
             options: [
               for (final tab in explore.tabs)
                 ChoiceOption(tab.id, _tabLabel(tab)),
             ],
             selected: explore.tab.id,
-            v3: widget.store.v3Ui,
-            pager: _paged ? _pagerFor(explore) : null,
+            pager: _swipes(form) ? _pagerFor(explore) : null,
             onSelected: _selectTab,
             onShowAll: _pickCategory,
           ),
         ),
       );
+      final sourceBar = ListenableBuilder(
+        listenable: widget.store,
+        builder: (context, _) => SourceBar(
+          source: source.id == hongguoSourceId ? tr('红果短剧') : source.name,
+          sourceId: source.id,
+          categories: desktop ? tabs : null,
+          searchController: _search,
+          recentSearches: widget.store.recentSearches,
+          onForgetSearch: (query) =>
+              widget.store.forgetSearch(query).catchError((Object _) {}),
+          onSwitchSource: (anchor) => pickSource(anchor, widget.store),
+          onOpenSearch: () => openSearch(context, widget.store, source),
+          onSearchSubmitted: (query) => _searchSubmitted(source, query),
+          leading: [
+            if (widget.store.blurCoversButton)
+              if (CoverBlurScope.of(context) case final blur?)
+                BarButton(
+                  appearance: BarAppearance.plain,
+                  icon: blur.mode != CoverBlur.off
+                      ? Icons.visibility_off_outlined
+                      : Icons.visibility_outlined,
+                  tooltip: blur.mode != CoverBlur.off ? tr('显示封面') : tr('模糊封面'),
+                  onPressed: blur.onToggle,
+                ),
+          ],
+          actions: [
+            BarButton(
+              appearance: BarAppearance.plain,
+              icon: Icons.leaderboard_rounded,
+              tooltip: tr('排行榜'),
+              onPressed: () => openPage(
+                context,
+                (_) => RankingsPage(store: widget.store),
+              ),
+            ),
+            const SizedBox(width: 5),
+            BarButton(
+              appearance: BarAppearance.plain,
+              icon: Icons.shuffle_rounded,
+              tooltip: tr('刷一刷'),
+              onPressed: () => openPage(
+                context,
+                (_) => SwipeFeedPage(
+                  store: widget.store,
+                  seed: [...explore.featureds, ...explore.items],
+                ),
+              ),
+            ),
+            if (desktop)
+              BarButton(
+                appearance: BarAppearance.plain,
+                icon: Icons.refresh_rounded,
+                tooltip: tr('刷新'),
+                onPressed: explore.refresh,
+              ),
+          ],
+        ),
+      );
+      if (form == FormFactor.phone) {
+        // 头顶标题+分类一整块磨砂，上滑跟导航一起隐藏、下滑回来；
+        // 状态栏磨砂条固定，标题不压时间电量，隐藏后内容补上来
+        // 不留空白。整块磨砂透明，自定义背景透得出来。
+        return Scaffold(
+          body: SafeArea(
+            top: false,
+            bottom: false,
+            child: Column(
+              children: [
+                RepaintBoundary(
+                  child: HideTopOnScroll(
+                    maskAlpha: .18,
+                    child: TopGlass(
+                      extendToStatusBar: false,
+                      maskAlpha: .18,
+                      maskColor: Theme.of(context).colorScheme.surface,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [sourceBar, tabs],
+                      ),
+                    ),
+                  ),
+                ),
+                Expanded(child: _pagerView(explore, inset, tabs)),
+              ],
+            ),
+          ),
+        );
+      }
       return Scaffold(
         body: SafeArea(
+          top: false,
           bottom: false,
           child: Column(
             children: [
-              if (!television)
-                HideOnScroll(
-                  alignment: Alignment.bottomCenter,
-                  child: ListenableBuilder(
-                    listenable: widget.store,
-                    builder: (context, _) => widget.store.v3Ui
-                        ? Padding(
-                            padding: const EdgeInsets.only(bottom: 8),
-                            child: V3SourceHeader(
-                              inset: inset,
-                              wideSearch:
-                                  form == FormFactor.window ||
-                                  form == FormFactor.pad,
-                              sourceName: source.name,
-                              onSwitchSource: (anchor) =>
-                                  pickSource(anchor, widget.store),
-                              onSearch: () =>
-                                  openSearch(context, widget.store, source),
-                              actions: [
-                                if (widget.store.blurCoversButton)
-                                  if (CoverBlurScope.of(context)
-                                      case final blur?)
-                                    BarButton(
-                                      icon: blur.mode != CoverBlur.off
-                                          ? Icons.visibility_off_rounded
-                                          : Icons.visibility_rounded,
-                                      tooltip: blur.mode != CoverBlur.off
-                                          ? tr('显示封面')
-                                          : tr('模糊封面'),
-                                      onPressed: blur.onToggle,
-                                    ),
-                                const SizedBox(width: 5),
-                                BarButton(
-                                  icon: Icons.leaderboard_rounded,
-                                  tooltip: tr('排行榜'),
-                                  onPressed: () => openPage(
-                                    context,
-                                    (_) => RankingsPage(store: widget.store),
-                                  ),
-                                ),
-                                const SizedBox(width: 5),
-                                BarButton(
-                                  icon: Icons.shuffle_rounded,
-                                  tooltip: tr('刷一刷'),
-                                  onPressed: () => openPage(
-                                    context,
-                                    (_) => SwipeFeedPage(
-                                      store: widget.store,
-                                      seed: [
-                                        ...explore.featureds,
-                                        ...explore.items,
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                                if (desktop)
-                                  BarButton(
-                                    icon: Icons.refresh_rounded,
-                                    tooltip: tr('刷新'),
-                                    onPressed: explore.refresh,
-                                  ),
-                              ],
-                            ),
-                          )
-                        : SourceBar(
-                            source: source.name,
-                            searchController: _search,
-                            recentSearches: widget.store.recentSearches,
-                            onForgetSearch: (query) => widget.store
-                                .forgetSearch(query)
-                                .catchError((Object _) {}),
-                            onSwitchSource: (anchor) =>
-                                pickSource(anchor, widget.store),
-                            onOpenSearch: () =>
-                                openSearch(context, widget.store, source),
-                            onSearchSubmitted: (query) =>
-                                _searchSubmitted(source, query),
-                            leading: [
-                              if (widget.store.blurCoversButton)
-                                if (CoverBlurScope.of(context) case final blur?)
-                                  BarButton(
-                                    icon: blur.mode != CoverBlur.off
-                                        ? Icons.visibility_off_rounded
-                                        : Icons.visibility_rounded,
-                                    tooltip: blur.mode != CoverBlur.off
-                                        ? tr('显示封面')
-                                        : tr('模糊封面'),
-                                    onPressed: blur.onToggle,
-                                  ),
-                            ],
-                            actions: [
-                              BarButton(
-                                icon: Icons.leaderboard_rounded,
-                                tooltip: tr('排行榜'),
-                                onPressed: () => openPage(
-                                  context,
-                                  (_) => RankingsPage(store: widget.store),
-                                ),
-                              ),
-                              BarButton(
-                                icon: Icons.shuffle_rounded,
-                                tooltip: tr('刷一刷'),
-                                onPressed: () => openPage(
-                                  context,
-                                  (_) => SwipeFeedPage(
-                                    store: widget.store,
-                                    seed: [
-                                      ...explore.featureds,
-                                      ...explore.items,
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              if (desktop)
-                                BarButton(
-                                  icon: Icons.refresh_rounded,
-                                  tooltip: tr('刷新'),
-                                  onPressed: explore.refresh,
-                                ),
-                            ],
-                          ),
-                  ),
-                ),
-              if (!television) tabs,
-              if (!television) _filterBar(explore, inset, television),
-              if (television) _filterBar(explore, inset, television),
+              if (!television) sourceBar,
+              if (!television && !desktop) tabs,
               if (television)
                 ListenableBuilder(
                   listenable: explore.feed!,
@@ -434,7 +349,9 @@ class ExplorePageState extends State<ExplorePage> {
                       : const SizedBox.shrink(),
                 ),
               Expanded(
-                child: _paged
+                child: desktop
+                    ? _desktopPages(explore, inset, tabs)
+                    : _paged
                     ? _pagerView(explore, inset, tabs)
                     : ListenableBuilder(
                         listenable: explore.feed!,
@@ -457,113 +374,6 @@ class ExplorePageState extends State<ExplorePage> {
     },
   );
 
-  /// catvod 筛选器：当前分类有 filters 时在分类行下。
-  /// 窄屏横滑 chips；宽屏（PC/平板横屏）玻璃筛选面板：
-  /// 左组名、右胶囊自动换行（参考短剧之家 PC 筛选面板），
-  /// 点选切换该组筛选、再点已选取消，逻辑不变。
-  Widget _filterBar(ExploreFeed explore, double inset, bool television) {
-    final tab = explore.tab;
-    if (tab.filters.isEmpty) return const SizedBox.shrink();
-    final selection = explore.filterSelectionOf(tab);
-    Widget chip(CategoryFilter group, CategoryFilterValue value) => FocusRing(
-      radius: 999,
-      child: GlassChip(
-        label: value.name,
-        selected: (selection[group.key] ?? '') == value.value,
-        television: television,
-        onTap: () => explore.selectFilter(
-          tab,
-          group.key,
-          (selection[group.key] ?? '') == value.value ? '' : value.value,
-        ),
-      ),
-    );
-    Widget label(CategoryFilter group) => Text(
-      group.name,
-      style: Theme.of(context).textTheme.labelLarge?.copyWith(
-        color: glassDarkOf(context) ? V3.textTertiary : null,
-        fontWeight: FontWeight.w600,
-      ),
-    );
-    final wide = !television && MediaQuery.sizeOf(context).width >= 840;
-    if (wide) {
-      return Padding(
-        padding: EdgeInsets.fromLTRB(inset, 8, inset, 8),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: glassDarkOf(context) ? V3.glassCard : null,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(
-              color: glassDarkOf(context)
-                  ? V3.glassCardBorder
-                  : Theme.of(context).colorScheme.outlineVariant,
-            ),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: 10,
-              children: [
-                for (final group in tab.filters)
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      SizedBox(
-                        width: 64,
-                        child: Padding(
-                          padding: const EdgeInsets.only(top: 7),
-                          child: label(group),
-                        ),
-                      ),
-                      Expanded(
-                        child: Wrap(
-                          spacing: 9,
-                          runSpacing: 9,
-                          children: [
-                            for (final value in group.values)
-                              chip(group, value),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
-    return Padding(
-      padding: EdgeInsets.only(left: inset, top: 4, bottom: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          for (final group in tab.filters)
-            SizedBox(
-              height: television ? V3.chipRowHeightTv : V3.chipRowHeight,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: Center(child: label(group)),
-                  ),
-                  for (final value in group.values)
-                    Padding(
-                      padding: EdgeInsets.only(
-                        right: television ? V3.chipGapTv : V3.chipGap,
-                      ),
-                      child: Center(child: chip(group, value)),
-                    ),
-                ],
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
   bool _swipes(FormFactor form) =>
       form == FormFactor.phone || form == FormFactor.pad;
 
@@ -581,6 +391,53 @@ class ExplorePageState extends State<ExplorePage> {
     return _pager = PageController(initialPage: math.max(index, 0));
   }
 
+  Widget _desktopPages(ExploreFeed explore, double inset, Widget tabs) {
+    final pages = explore.tabs;
+    final index = pages.indexWhere((tab) => tab.id == explore.tab.id);
+    if (index < 0) return _categoryPage(explore, explore.tab, inset, tabs);
+    return AnimatedPageStack(
+      key: ValueKey(explore.source?.id),
+      index: index,
+      keepAlive: false,
+      fullWidthSlide: true,
+      animation: Motion.reduced(context)
+          ? PageAnimation.none
+          : PageAnimationScope.of(context),
+      children: [
+        for (final tab in pages) _categoryPage(explore, tab, inset, tabs),
+      ],
+    );
+  }
+
+  Widget _categoryPage(
+    ExploreFeed explore,
+    CatalogCategory tab,
+    double inset,
+    Widget tabs,
+  ) {
+    return _CategoryPage(
+      key: ValueKey(tab.id),
+      id: tab.id,
+      pages: _pages,
+      builder: (context, page) {
+        final feed = explore.feedOf(tab);
+        return ListenableBuilder(
+          listenable: feed,
+          builder: (context, _) => _content(
+            explore,
+            tab,
+            feed,
+            inset,
+            false,
+            tabs,
+            page.scroll,
+            page.refresh,
+          ),
+        );
+      },
+    );
+  }
+
   Widget _pagerView(ExploreFeed explore, double inset, Widget tabs) {
     final pager = _pagerFor(explore);
     final pages = explore.tabs;
@@ -593,31 +450,12 @@ class ExplorePageState extends State<ExplorePage> {
       child: PageView.builder(
         key: ValueKey(explore.source?.id),
         controller: pager,
+        dragStartBehavior: AppScope.dragStartOf(context),
         allowImplicitScrolling: true,
         itemCount: pages.length,
         itemBuilder: (context, index) {
           final tab = pages[index];
-          return _CategoryPage(
-            key: ValueKey(tab.id),
-            id: tab.id,
-            pages: _pages,
-            builder: (context, page) {
-              final feed = explore.feedOf(tab);
-              return ListenableBuilder(
-                listenable: feed,
-                builder: (context, _) => _content(
-                  explore,
-                  tab,
-                  feed,
-                  inset,
-                  false,
-                  tabs,
-                  page.scroll,
-                  page.refresh,
-                ),
-              );
-            },
-          );
+          return _categoryPage(explore, tab, inset, tabs);
         },
       ),
     );
@@ -650,6 +488,11 @@ class ExplorePageState extends State<ExplorePage> {
     final page = pager.page;
     if (page == null || _pagerTarget == index) return;
     if ((page - index).abs() < .01) return;
+    if (Motion.reduced(context) ||
+        PageAnimationScope.of(context) == PageAnimation.none) {
+      pager.jumpToPage(index);
+      return;
+    }
     final from = page.round();
     if ((index - from).abs() > 1) {
       pager.jumpToPage(index > from ? index - 1 : index + 1);
@@ -659,8 +502,8 @@ class ExplorePageState extends State<ExplorePage> {
       pager
           .animateToPage(
             index,
-            duration: Motion.of(context, Motion.long),
-            curve: Motion.standard,
+            duration: PageMotion.nonlinearDuration,
+            curve: PageMotion.nonlinearCurve,
           )
           .whenComplete(() {
             if (_pagerTarget == index) _pagerTarget = null;
@@ -684,10 +527,33 @@ class ExplorePageState extends State<ExplorePage> {
   ) {
     final hero = _hero(explore, tab);
     final items = explore.itemsIn(tab);
-    if (feed.items.isEmpty) {
-      return _ExploreContent(status: _status(feed, inset));
+    // 首屏卡片后台预取详情（并发 2+队列、去重），点进直接出。
+    // 继续观看大卡片排队首（此前不在预取名单，点进去最慢）；
+    // 走订阅代理的模块跳过预取，不耗订阅流量。
+    final vpn = VpnController.instance;
+    final heroDrama = explore.resumeIn(tab)?.drama ?? explore.featuredIn(tab);
+    if (heroDrama != null) {
+      DramaDetails.prefetch(
+        AppScope.of(context).repository,
+        widget.store,
+        heroDrama,
+        viaProxy: vpn.sourceMayUseProxy(heroDrama.source),
+        priority: true,
+      );
+    }
+    for (final drama in items.take(6)) {
+      DramaDetails.prefetch(
+        AppScope.of(context).repository,
+        widget.store,
+        drama,
+        viaProxy: vpn.sourceMayUseProxy(drama.source),
+      );
     }
     final phone = AppScope.formFactorOf(context) == FormFactor.phone;
+    if (feed.items.isEmpty) {
+      final status = _status(feed, inset);
+      return _ExploreContent(status: status);
+    }
     final desktop = AppScope.formFactorOf(context) == FormFactor.window;
     return _ExploreContent(
       grid: _grid(
@@ -712,15 +578,11 @@ class ExplorePageState extends State<ExplorePage> {
       final desktop = AppScope.formFactorOf(context) == FormFactor.window;
       return DramaGridSkeleton(
         key: const ValueKey('loading'),
+        moduleKey: _explore?.source?.id ?? '',
         padding: EdgeInsets.fromLTRB(inset, desktop ? 20 : 16, inset, 0),
       );
     }
     if (feed.error.isNotEmpty) {
-      DiaryService.addThrottled(
-        'explore-error-${feed.error.hashCode}',
-        '[Net] 发现页加载失败：${feed.error}',
-      );
-      final blocked = _needsBrowserVerify(feed.error);
       return StatusView(
         key: const ValueKey('error'),
         title: tr('暂时无法加载'),
@@ -728,13 +590,6 @@ class ExplorePageState extends State<ExplorePage> {
         icon: Icons.cloud_off_rounded,
         action: tr('重试'),
         onAction: () => feed.reload(force: true),
-        secondaryAction: blocked ? tr('去验证') : null,
-        onSecondaryAction: blocked
-            ? () => openPage<void>(
-                context,
-                (_) => const LoginVerifyView(),
-              )
-            : null,
       );
     }
     return StatusView(
@@ -745,15 +600,6 @@ class ExplorePageState extends State<ExplorePage> {
       action: tr('刷新'),
       onAction: () => feed.reload(force: true),
     );
-  }
-
-  /// 撞 Cloudflare 挑战时给一个直达浏览器验证的入口，光有「重试」等于死路。
-  static bool _needsBrowserVerify(String error) {
-    final text = error.toLowerCase();
-    return text.contains('cloudflare') ||
-        text.contains('人机验证') ||
-        text.contains('cf_challenge') ||
-        text.contains('cf_clearance');
   }
 
   Widget _grid(
@@ -774,13 +620,13 @@ class ExplorePageState extends State<ExplorePage> {
         ? const SizedBox(key: ValueKey('none'), width: double.infinity)
         : Padding(
             key: hero.key,
-            padding: phone
-                ? EdgeInsets.zero
-                : EdgeInsets.fromLTRB(inset, 16, inset, 0),
+            padding: EdgeInsets.fromLTRB(inset, phone ? 12 : 16, inset, 0),
             child: hero,
           );
     final scroll = CustomScrollView(
+      scrollCacheExtent: const ScrollCacheExtent.pixels(700),
       controller: controller,
+      dragStartBehavior: AppScope.dragStartOf(context),
       physics: const AlwaysScrollableScrollPhysics(),
       slivers: [
         if (television)
@@ -803,6 +649,7 @@ class ExplorePageState extends State<ExplorePage> {
         SliverPadding(
           padding: EdgeInsets.fromLTRB(inset, desktop ? 20 : 16, inset, 0),
           sliver: DramaSliverGrid(
+            moduleKey: explore.source?.id ?? '',
             items: items,
             rankOf: (drama) => explore.rankIn(tab, drama),
             watchedOf: (drama) => widget.store.watched(drama.id) != null,
@@ -811,7 +658,7 @@ class ExplorePageState extends State<ExplorePage> {
             showScore: tab.id != recommendTab.id,
             exploreBlur: true,
             onOpen: _open,
-            onMore: (drama) => quickFollow(context, widget.store, drama),
+            onMore: (tile, drama) => quickFollow(tile, widget.store, drama),
           ),
         ),
         SliverPadding(
@@ -819,7 +666,7 @@ class ExplorePageState extends State<ExplorePage> {
             inset,
             8,
             inset,
-            television ? 27 : (phone ? 96 : 16),
+            television ? 27 : 16 + MediaQuery.paddingOf(context).bottom,
           ),
           sliver: SliverToBoxAdapter(child: FeedFooter(feed: feed)),
         ),
@@ -833,6 +680,7 @@ class ExplorePageState extends State<ExplorePage> {
               ? scroll
               : PullRefresh(
                   key: refreshKey,
+                  edgeOffset: 0,
                   onRefresh: explore.refresh,
                   child: scroll,
                 ),
@@ -850,13 +698,7 @@ class ExplorePageState extends State<ExplorePage> {
                 curve: Motion.standard,
                 child: TickerMode(
                   enabled: feed.loading,
-                  child: LinearProgressIndicator(
-                    minHeight: 2,
-                    color: glassDarkOf(context)
-                        ? V3.textPrimary
-                        : Theme.of(context).colorScheme.onSurface,
-                    backgroundColor: Colors.transparent,
-                  ),
+                  child: const LinearProgressIndicator(minHeight: 2),
                 ),
               ),
             ),
@@ -886,106 +728,21 @@ class ExplorePageState extends State<ExplorePage> {
         onDetail: () => _open(drama),
       );
     }
-    if (explore.featuredsIn(tab) case final featureds
-        when featureds.isNotEmpty) {
-      void play(Drama drama) => _open(drama, autoplay: true);
-      void detail(Drama drama) => _open(drama);
-      if (AppScope.formFactorOf(context) == FormFactor.phone) {
-        return _HeroCarousel(
-          key: ValueKey(('carousel', tab.id)),
-          dramas: featureds,
-          onPlay: play,
-          onDetail: detail,
-        );
-      }
-      final drama = featureds.first;
+    if (explore.featuredIn(tab) case final drama?) {
       return ExploreHero(
         key: ValueKey(('featured', drama.id)),
         drama: drama,
-        kicker: tr('今日推荐'),
+        kicker: tr('这部不错'),
         meta: [
           if (drama.category.isNotEmpty) drama.category,
           if (drama.episodes > 0) tr('共 {0} 集', [drama.episodes]),
         ].join(' · '),
-        action: tr('立即观看'),
-        onPlay: () => play(drama),
-        onDetail: () => detail(drama),
+        action: tr('开始看'),
+        onPlay: () => _open(drama, autoplay: true),
+        onDetail: () => _open(drama),
       );
     }
     return null;
-  }
-}
-
-/// 手机首页「今日推荐」：多张全幅海报定时轮播，背景与文案分开淡入淡出，
-/// 按钮固定不动；只有一张时等价于原来的静态 hero。
-class _HeroCarousel extends StatefulWidget {
-  const _HeroCarousel({
-    super.key,
-    required this.dramas,
-    required this.onPlay,
-    required this.onDetail,
-  });
-  final List<Drama> dramas;
-  final void Function(Drama drama) onPlay;
-  final void Function(Drama drama) onDetail;
-
-  /// 每张海报停留时长。
-  static const interval = Duration(seconds: 5);
-
-  @override
-  State<_HeroCarousel> createState() => _HeroCarouselState();
-}
-
-class _HeroCarouselState extends State<_HeroCarousel> {
-  int _index = 0;
-  Timer? _timer;
-
-  @override
-  void initState() {
-    super.initState();
-    _restart();
-  }
-
-  @override
-  void didUpdateWidget(covariant _HeroCarousel oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.dramas.length != widget.dramas.length ||
-        oldWidget.dramas.firstOrNull?.id != widget.dramas.firstOrNull?.id) {
-      _index = 0;
-      _restart();
-    }
-  }
-
-  void _restart() {
-    _timer?.cancel();
-    _timer = null;
-    if (widget.dramas.length < 2) return;
-    _timer = Timer.periodic(_HeroCarousel.interval, (_) {
-      if (!mounted) return;
-      setState(() => _index = (_index + 1) % widget.dramas.length);
-    });
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final drama = widget.dramas[math.min(_index, widget.dramas.length - 1)];
-    return ExploreHero(
-      drama: drama,
-      kicker: tr('今日推荐'),
-      meta: [
-        if (drama.category.isNotEmpty) drama.category,
-        if (drama.episodes > 0) tr('共 {0} 集', [drama.episodes]),
-      ].join(' · '),
-      action: tr('立即观看'),
-      onPlay: () => widget.onPlay(drama),
-      onDetail: () => widget.onDetail(drama),
-    );
   }
 }
 
@@ -1052,8 +809,6 @@ class _HeroSlotState extends State<_HeroSlot>
   );
 }
 
-/// 骨架屏与内容网格交叉淡入，避免切换瞬间空白闪烁（上游 da987c0）。
-/// 经典主题首页与 V3 分类页共用此页，版式本身不随主题变化。
 class _ExploreContent extends StatefulWidget {
   const _ExploreContent({this.status, this.grid})
     : assert((status == null) != (grid == null));

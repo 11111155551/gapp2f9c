@@ -20,6 +20,15 @@ class _ExploreSignal extends ChangeNotifier {
 }
 
 class ExploreFeed extends ChangeNotifier {
+  static ExploreFeed? _shared;
+  static ExploreFeed shared(AppRepository repository, LocalStore store) {
+    final existing = _shared;
+    if (existing != null && identical(existing.store, store)) {
+      return existing;
+    }
+    return _shared = ExploreFeed(repository, store);
+  }
+
   ExploreFeed(this.repository, this.store) {
     store.addListener(_storeChanged);
     repository.catalogUpdates.addListener(_metadataChanged);

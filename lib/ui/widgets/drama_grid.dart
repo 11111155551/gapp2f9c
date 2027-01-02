@@ -8,59 +8,82 @@ import '../../app_language.dart';
 import '../../drama_feed.dart';
 import '../../models.dart';
 import '../app_scope.dart';
+import '../sections/section_switcher.dart';
 import '../theme/motion.dart';
 import 'drama_tile.dart';
-import '../v3/v3_tokens.dart';
 import 'focus_ring.dart';
-import 'group_card.dart';
-import 'pill_button.dart';
 import 'motion/motion_widgets.dart';
 
-(int, double, double) _gridLayoutFor(FormFactor form, double width) =>
-    switch (form) {
-      FormFactor.phone => (3, V3.cardGap, 22.0),
-      FormFactor.television => (
-        ((width + V3.cardGapTv) / 120).floor().clamp(3, 8),
-        V3.cardGapTv,
-        24.0,
-      ),
-      FormFactor.window => (
-        math.max(2, ((width + 16) / 164).floor()),
-        16.0,
-        24.0,
-      ),
-      FormFactor.pad => ((width / 180).floor().clamp(4, 9), 18.0, 22.0),
-    };
+(int, double, double) _desktopGrid(double width, {bool progress = false}) {
+  final ratio = math.sqrt(width / 1080).clamp(1.0, 1.65);
+  final gap = 18.0 * ratio;
+  final target = (progress ? 164.0 : 196.0) * ratio;
+  final columns = math.max(2, ((width + gap) / target).floor());
+  return (columns, gap, (progress ? 22.0 : 24.0) * ratio);
+}
 
-(int, double, double) _posterGridLayoutFor(FormFactor form, double width) =>
-    switch (form) {
-      FormFactor.phone => (3, V3.cardGap, 22.0),
-      FormFactor.television => (6, V3.cardGapTv, 24.0),
-      FormFactor.pad || FormFactor.window => (() {
-        final desktop = form == FormFactor.window;
-        final minimum = desktop ? 140.0 : 120.0;
-        final gap = 16.0;
-        final columns = ((width + gap) / (minimum + gap)).floor().clamp(1, 99);
-        return (columns, gap, 22.0);
-      })(),
-    };
+(int, double, double) _gridLayoutFor(
+  FormFactor form,
+  double width, {
+  bool landscape = false,
+}) => switch (form) {
+  FormFactor.phone => landscape ? (2, 12.0, 22.0) : (3, 10.0, 22.0),
+  FormFactor.television => (
+    ((width + 20) / 120).floor().clamp(3, 8),
+    20.0,
+    24.0,
+  ),
+  FormFactor.window => _desktopGrid(width),
+  FormFactor.pad => ((width / 180).floor().clamp(4, 9), 18.0, 22.0),
+};
 
-(int, double, double) _gridLayout(BuildContext context, double width) =>
-    _gridLayoutFor(AppScope.formFactorOf(context), width);
+(int, double, double) _posterGridLayoutFor(
+  FormFactor form,
+  double width, {
+  bool landscape = false,
+}) => switch (form) {
+  FormFactor.phone => landscape ? (2, 12.0, 20.0) : (3, 10.0, 20.0),
+  FormFactor.television => (6, 20.0, 24.0),
+  FormFactor.window => _desktopGrid(width, progress: true),
+  FormFactor.pad => (((width + 16) / 136).floor().clamp(1, 99), 16.0, 20.0),
+};
 
-double dramaTileWidth(BuildContext context, double width) {
-  final (columns, spacing, _) = _gridLayout(context, width);
+(int, double, double) _gridLayout(
+  BuildContext context,
+  double width, {
+  bool landscape = false,
+}) =>
+    _gridLayoutFor(AppScope.formFactorOf(context), width, landscape: landscape);
+
+double dramaTileWidth(
+  BuildContext context,
+  double width, {
+  bool landscape = false,
+}) {
+  final (columns, spacing, _) = _gridLayout(
+    context,
+    width,
+    landscape: landscape,
+  );
   return (width - (columns - 1) * spacing) / columns;
 }
 
-SliverGridDelegate dramaGridDelegate(BuildContext context, double width) {
-  final (columns, spacing, runSpacing) = _gridLayout(context, width);
-  final tile = dramaTileWidth(context, width);
+SliverGridDelegate dramaGridDelegate(
+  BuildContext context,
+  double width, {
+  bool landscape = false,
+}) {
+  final (columns, spacing, runSpacing) = _gridLayout(
+    context,
+    width,
+    landscape: landscape,
+  );
+  final tile = dramaTileWidth(context, width, landscape: landscape);
   return SliverGridDelegateWithFixedCrossAxisCount(
     crossAxisCount: columns,
     crossAxisSpacing: spacing,
     mainAxisSpacing: runSpacing,
-    mainAxisExtent: DramaTile.extentFor(context, tile),
+    mainAxisExtent: DramaTile.extentFor(context, tile, landscape: landscape),
   );
 }
 
@@ -75,17 +98,20 @@ class AdaptivePosterGridDelegate extends SliverGridDelegate {
     required this.television,
     this.dramaTile = false,
     this.columnsRef,
+    this.landscape = false,
   });
 
   factory AdaptivePosterGridDelegate.drama(
     BuildContext context, {
     GridColumnsRef? columnsRef,
+    bool landscape = false,
   }) => AdaptivePosterGridDelegate(
     formFactor: AppScope.formFactorOf(context),
     textScaler: MediaQuery.textScalerOf(context),
     television: AppScope.of(context).television,
     dramaTile: true,
     columnsRef: columnsRef,
+    landscape: landscape,
   );
 
   factory AdaptivePosterGridDelegate.progress(
@@ -97,6 +123,7 @@ class AdaptivePosterGridDelegate extends SliverGridDelegate {
     television: AppScope.of(context).television,
     dramaTile: false,
     columnsRef: columnsRef,
+    landscape: coverLandscape.value,
   );
 
   final FormFactor formFactor;
@@ -104,13 +131,14 @@ class AdaptivePosterGridDelegate extends SliverGridDelegate {
   final bool television;
   final bool dramaTile;
   final GridColumnsRef? columnsRef;
+  final bool landscape;
 
   @override
   SliverGridLayout getLayout(SliverConstraints constraints) {
     final width = constraints.crossAxisExtent;
     final (columns, spacing, runSpacing) = dramaTile
-        ? _gridLayoutFor(formFactor, width)
-        : _posterGridLayoutFor(formFactor, width);
+        ? _gridLayoutFor(formFactor, width, landscape: landscape)
+        : _posterGridLayoutFor(formFactor, width, landscape: landscape);
     columnsRef?.value = columns;
     final usableWidth = math.max(0.0, width - spacing * (columns - 1));
     final tileWidth = usableWidth / columns;
@@ -119,11 +147,13 @@ class AdaptivePosterGridDelegate extends SliverGridDelegate {
             tileWidth,
             textScaler: textScaler,
             television: television,
+            landscape: landscape,
           )
         : ProgressPoster.extentForMetrics(
             tileWidth,
             textScaler: textScaler,
             television: television,
+            landscape: landscape,
           );
     return SliverGridRegularTileLayout(
       crossAxisCount: columns,
@@ -140,7 +170,8 @@ class AdaptivePosterGridDelegate extends SliverGridDelegate {
       oldDelegate.formFactor != formFactor ||
       oldDelegate.textScaler != textScaler ||
       oldDelegate.television != television ||
-      oldDelegate.dramaTile != dramaTile;
+      oldDelegate.dramaTile != dramaTile ||
+      oldDelegate.landscape != landscape;
 }
 
 KeyEventResult wrapGridRow(int index, int columns, int count, KeyEvent event) {
@@ -168,17 +199,24 @@ class DramaSliverGrid extends StatefulWidget {
     this.onMore,
     this.rankOf,
     this.watchedOf,
+    this.subtitleOf,
     this.autofocus = false,
     this.entered,
     this.showScore = false,
     this.exploreBlur = false,
+    this.moduleKey = '',
   });
+  // 横竖版按模块独立：短剧传站源 id，其余默认一份。
+  final String moduleKey;
   final bool exploreBlur;
   final List<Drama> items;
   final ValueChanged<Drama> onOpen;
-  final ValueChanged<Drama>? onMore;
+  final void Function(BuildContext context, Drama drama)? onMore;
   final int? Function(Drama drama)? rankOf;
   final bool Function(Drama drama)? watchedOf;
+
+  /// 卡片副标题覆盖（如全局搜索标注来源站名），null 用默认。
+  final String? Function(Drama drama)? subtitleOf;
   final bool autofocus;
   final Set<Object>? entered;
   final bool showScore;
@@ -191,41 +229,53 @@ class _DramaSliverGridState extends State<DramaSliverGrid> {
   final _columns = GridColumnsRef();
 
   @override
-  Widget build(BuildContext context) => SliverGrid.builder(
-    gridDelegate: AdaptivePosterGridDelegate.drama(
-      context,
-      columnsRef: _columns,
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+    valueListenable: coverLandscapeFor(widget.moduleKey),
+    builder: (context, landscape, _) => SliverGrid.builder(
+      addRepaintBoundaries: false,
+      gridDelegate: AdaptivePosterGridDelegate.drama(
+        context,
+        columnsRef: _columns,
+        landscape: landscape,
+      ),
+      itemCount: widget.items.length,
+      itemBuilder: (context, index) {
+        final drama = widget.items[index];
+        final tile = Focus(
+          key: ValueKey('${drama.source}\u0000${drama.id}'),
+          canRequestFocus: false,
+          skipTraversal: true,
+          onKeyEvent: (_, event) =>
+              wrapGridRow(index, _columns.value, widget.items.length, event),
+          child: DramaTile(
+            landscape: landscape,
+            drama: drama,
+            rank: widget.rankOf?.call(drama),
+            watched: widget.watchedOf?.call(drama) ?? false,
+            subtitle: widget.subtitleOf?.call(drama),
+            autofocus: widget.autofocus && index == 0,
+            showScore: widget.showScore,
+            exploreBlur: widget.exploreBlur,
+            onTap: () => widget.onOpen(drama),
+            onMore: widget.onMore == null
+                ? null
+                : () => widget.onMore!(context, drama),
+          ),
+        );
+        // 每格独立重绘层：滚动/按压缩放/封面淡入只重绘本格，
+        // 不牵连整面海报墙重绘。
+        final bounded = RepaintBoundary(child: tile);
+        final played = widget.entered;
+        if (played == null) return bounded;
+        return EnterOnce(
+          key: ValueKey('${drama.source}\u0000${drama.id}'),
+          id: drama.id,
+          played: played,
+          index: index,
+          child: bounded,
+        );
+      },
     ),
-    itemCount: widget.items.length,
-    itemBuilder: (context, index) {
-      final drama = widget.items[index];
-      final tile = Focus(
-        key: ValueKey(drama.id),
-        canRequestFocus: false,
-        skipTraversal: true,
-        onKeyEvent: (_, event) =>
-            wrapGridRow(index, _columns.value, widget.items.length, event),
-        child: DramaTile(
-          drama: drama,
-          rank: widget.rankOf?.call(drama),
-          watched: widget.watchedOf?.call(drama) ?? false,
-          autofocus: widget.autofocus && index == 0,
-          showScore: widget.showScore,
-          exploreBlur: widget.exploreBlur,
-          onTap: () => widget.onOpen(drama),
-          onMore: widget.onMore == null ? null : () => widget.onMore!(drama),
-        ),
-      );
-      final played = widget.entered;
-      if (played == null) return tile;
-      return EnterOnce(
-        key: ValueKey(drama.id),
-        id: drama.id,
-        played: played,
-        index: index,
-        child: tile,
-      );
-    },
   );
 }
 
@@ -240,6 +290,7 @@ class AutoLoadMore extends StatefulWidget {
 
 class _AutoLoadMoreState extends State<AutoLoadMore> {
   BuildContext? _scrollable;
+  bool _loadQueued = false;
 
   @override
   void initState() {
@@ -278,8 +329,14 @@ class _AutoLoadMoreState extends State<AutoLoadMore> {
     if (depth != 0 || metrics.axis != Axis.vertical) return false;
     _scrollable = context;
     final feed = widget.feed;
-    if (metrics.extentAfter < 600 && feed.canLoadMore) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => feed.loadMore());
+    if (metrics.extentAfter < 900 && feed.canLoadMore && !_loadQueued) {
+      // 滚动中每帧都会走到这里：同帧只排一个回调，
+      // 不堆积 postFrame 任务。
+      _loadQueued = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _loadQueued = false;
+        feed.loadMore();
+      });
     }
     return false;
   }
@@ -329,14 +386,9 @@ class FeedFooter extends StatelessWidget {
           ),
           child: Center(
             child: feed.loadingMore
-                ? SizedBox.square(
+                ? const SizedBox.square(
                     dimension: 24,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 3,
-                      color: glassDarkOf(context)
-                          ? V3.textPrimary
-                          : theme.colorScheme.onSurface,
-                    ),
+                    child: CircularProgressIndicator(strokeWidth: 3),
                   )
                 : feed.error.isNotEmpty
                 ? Row(
@@ -353,13 +405,11 @@ class FeedFooter extends StatelessWidget {
                       const SizedBox(width: 8),
                       FocusRing(
                         radius: 999,
-                        child: PillButton(
-                          label: tr('重试'),
-                          style: PillStyle.secondary,
-                          dense: true,
-                          onPressed: feed.hasMore
-                              ? feed.loadMore
-                              : () => feed.reload(force: true),
+                        child: TextButton(
+                          onPressed: feed.errorIsRefresh || !feed.hasMore
+                              ? () => feed.reload(force: true)
+                              : feed.loadMore,
+                          child: Text(tr('重试')),
                         ),
                       ),
                     ],
@@ -375,8 +425,13 @@ class FeedFooter extends StatelessWidget {
 }
 
 class DramaGridSkeleton extends StatefulWidget {
-  const DramaGridSkeleton({super.key, required this.padding});
+  const DramaGridSkeleton({
+    super.key,
+    required this.padding,
+    this.moduleKey = '',
+  });
   final EdgeInsets padding;
+  final String moduleKey;
 
   @override
   State<DramaGridSkeleton> createState() => _DramaGridSkeletonState();
@@ -412,59 +467,68 @@ class _DramaGridSkeletonState extends State<DramaGridSkeleton>
   }
 
   @override
-  Widget build(BuildContext context) => Semantics(
-    label: tr('正在加载'),
-    child: ExcludeSemantics(
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final padding = widget.padding;
-          final width = constraints.maxWidth - padding.horizontal;
-          final (columns, _, runSpacing) = _gridLayout(context, width);
-          final extent = DramaTile.extentFor(
-            context,
-            dramaTileWidth(context, width),
-          );
-          final rows = constraints.hasBoundedHeight
-              ? ((constraints.maxHeight - padding.vertical) /
-                        (extent + runSpacing))
-                    .ceil()
-                    .clamp(1, 12)
-              : 4;
-          final fill = glassDarkOf(context)
-              ? V3.glassCard
-              : Theme.of(context).colorScheme.surfaceContainerHighest;
-          return FadeTransition(
-            opacity: _opacity,
-            child: GridView.builder(
-              primary: false,
-              physics: const NeverScrollableScrollPhysics(),
-              padding: padding,
-              gridDelegate: dramaGridDelegate(context, width),
-              itemCount: rows * columns,
-              itemBuilder: (context, _) => _SkeletonTile(fill: fill),
-            ),
-          );
-        },
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+    valueListenable: coverLandscapeFor(widget.moduleKey),
+    builder: (context, landscape, _) => Semantics(
+      label: tr('正在加载'),
+      child: ExcludeSemantics(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final padding = widget.padding;
+            final width = constraints.maxWidth - padding.horizontal;
+            final (columns, _, runSpacing) = _gridLayout(
+              context,
+              width,
+              landscape: landscape,
+            );
+            final extent = DramaTile.extentFor(
+              context,
+              dramaTileWidth(context, width, landscape: landscape),
+              landscape: landscape,
+            );
+            final rows = constraints.hasBoundedHeight
+                ? ((constraints.maxHeight - padding.vertical) /
+                          (extent + runSpacing))
+                      .ceil()
+                      .clamp(1, 12)
+                : 4;
+            final fill = Theme.of(context).colorScheme.surfaceContainerHighest;
+            return FadeTransition(
+              opacity: _opacity,
+              child: GridView.builder(
+                primary: false,
+                physics: const NeverScrollableScrollPhysics(),
+                padding: padding,
+                gridDelegate: dramaGridDelegate(
+                  context,
+                  width,
+                  landscape: landscape,
+                ),
+                itemCount: rows * columns,
+                itemBuilder: (context, _) =>
+                    _SkeletonTile(fill: fill, landscape: landscape),
+              ),
+            );
+          },
+        ),
       ),
     ),
   );
 }
 
 class _SkeletonTile extends StatelessWidget {
-  const _SkeletonTile({required this.fill});
+  const _SkeletonTile({required this.fill, required this.landscape});
   final Color fill;
+  final bool landscape;
 
   @override
   Widget build(BuildContext context) {
     final scaler = MediaQuery.textScalerOf(context);
-    final title =
-        scaler.scale(DramaTile.titleStyle(context).fontSize!) *
-        V3.cardTitleLineHeight;
+    final title = scaler.scale(DramaTile.titleStyle(context).fontSize!) * 1.3;
     final subtitle =
-        scaler.scale(DramaTile.subtitleStyle(context).fontSize!) *
-        V3.cardSubLineHeight;
+        scaler.scale(DramaTile.subtitleStyle(context).fontSize!) * 1.3;
     Widget bar(double height, double width) => Padding(
-      padding: EdgeInsets.zero,
+      padding: const EdgeInsets.symmetric(horizontal: 2),
       child: SizedBox(
         height: height,
         child: FractionallySizedBox(
@@ -484,18 +548,18 @@ class _SkeletonTile extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         AspectRatio(
-          aspectRatio: 2 / 3,
+          aspectRatio: landscape ? 16 / 10 : 2 / 3,
           child: DecoratedBox(
             decoration: BoxDecoration(
               color: fill,
-              borderRadius: BorderRadius.circular(V3.radiusPoster),
+              borderRadius: BorderRadius.circular(8),
             ),
           ),
         ),
-        const SizedBox(height: V3.coverCaptionGap),
+        const SizedBox(height: 9),
         bar(title, .9),
         bar(title, .6),
-        const SizedBox(height: V3.cardTitleSubGap),
+        const SizedBox(height: 4),
         bar(subtitle, .4),
       ],
     );

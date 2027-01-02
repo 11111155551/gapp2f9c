@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../app_scope.dart';
+import '../theme/app_theme.dart';
 import '../widgets/focus_ring.dart';
-import '../theme/app_skin.dart';
-import '../v3/v3_tokens.dart';
+import '../widgets/app_switch.dart';
 import '../widgets/group_card.dart';
 
 bool settingsSplit(BuildContext context) =>
@@ -31,33 +31,24 @@ Future<T?> showOptionDialog<T>(
   required T? selected,
 }) => showDialog<T>(
   context: context,
-  builder: (context) => Theme(
-    data: glassOverlayTheme(context),
-    child: SimpleDialog(
-      title: Text(title),
-      children: [
-        for (final option in options.entries)
-          TileFocus(
-            builder: (focusNode) => ListTile(
-              focusNode: focusNode,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 24),
-              autofocus: option.key == selected,
-              selected: option.key == selected,
-              selectedTileColor: glassDarkOf(context)
-                  ? V3.glassCard
-                  : appSkinOf(context).chipFill,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
-              title: Text(option.value),
-              trailing: option.key == selected
-                  ? const Icon(Icons.check_rounded)
-                  : null,
-              onTap: () => Navigator.pop(context, option.key),
-            ),
+  builder: (context) => SimpleDialog(
+    title: Text(title),
+    children: [
+      for (final option in options.entries)
+        TileFocus(
+          builder: (focusNode) => ListTile(
+            focusNode: focusNode,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+            autofocus: option.key == selected,
+            selected: option.key == selected,
+            title: Text(option.value),
+            trailing: option.key == selected
+                ? const Icon(Icons.check_rounded)
+                : null,
+            onTap: () => Navigator.pop(context, option.key),
           ),
-      ],
-    ),
+        ),
+    ],
   ),
 );
 
@@ -66,14 +57,7 @@ class SettingsCard extends StatelessWidget {
   final List<Widget> children;
 
   @override
-  Widget build(BuildContext context) => GroupCard(
-    children: [
-      for (final (index, child) in children.indexed) ...[
-        if (index > 0) const Divider(indent: 64, endIndent: 16),
-        child,
-      ],
-    ],
-  );
+  Widget build(BuildContext context) => GroupCard(children: children);
 }
 
 class SwitchTile extends StatelessWidget {
@@ -81,70 +65,35 @@ class SwitchTile extends StatelessWidget {
     super.key,
     required this.title,
     this.subtitle,
-    this.icon,
-    this.iconColor,
-    this.subtitleWidget,
     required this.value,
     required this.onChanged,
   });
   final String title;
   final String? subtitle;
-  final IconData? icon;
-  final Color? iconColor;
-  final Widget? subtitleWidget;
   final bool value;
   final ValueChanged<bool>? onChanged;
 
   @override
-  Widget build(BuildContext context) {
-    final dark = glassDarkOf(context);
-    final skin = appSkinOf(context);
-    return TileFocus(
-      builder: (focusNode) => ConstrainedBox(
-        constraints: BoxConstraints(
-          minHeight: subtitle == null && subtitleWidget == null ? 56 : 68,
-        ),
-        child: SwitchListTile(
-          focusNode: focusNode,
-          contentPadding: const EdgeInsets.fromLTRB(16, 4, 12, 4),
-          secondary: SettingsIconBadge(
-            icon: icon ?? settingsIconFor(title),
-            color: iconColor ?? settingsIconColor(title),
+  Widget build(BuildContext context) => TileFocus(
+    builder: (focusNode) => ListTileTheme.merge(
+      minTileHeight: 72,
+      child: ListTile(
+        focusNode: focusNode,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+        title: Text(title),
+        subtitle: subtitle == null ? null : Text(subtitle!),
+        // 开关固定宽度右对齐，所有行开关同一位置同一大小。
+        trailing: SizedBox(
+          width: 52,
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: AppSwitch(value: value, onChanged: onChanged),
           ),
-          title: Text(
-            title,
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w500,
-              color: dark ? V3.textPrimary : skin.primaryText,
-            ),
-          ),
-          subtitle:
-              subtitleWidget ??
-              (subtitle == null
-                  ? null
-                  : Text(
-                      subtitle!,
-                      style: TextStyle(
-                        fontSize: 13,
-                        height: 1.45,
-                        color: dark ? V3.textTertiary : skin.tertiaryText,
-                      ),
-                    )),
-          value: value,
-          onChanged: onChanged,
-          // 开关绿（短剧之家）；不依赖外层主题，单独使用也一致。
-          activeThumbColor: Colors.white,
-          activeTrackColor: V3.switchOn,
-          inactiveThumbColor: Colors.white,
-          inactiveTrackColor: dark
-              ? Colors.white.withValues(alpha: 0.24)
-              : Colors.black.withValues(alpha: 0.16),
-          trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
         ),
+        onTap: onChanged == null ? null : () => onChanged!(!value),
       ),
-    );
-  }
+    ),
+  );
 }
 
 class ValueTile<T> extends StatelessWidget {
@@ -155,13 +104,9 @@ class ValueTile<T> extends StatelessWidget {
     required this.options,
     required this.value,
     required this.onChanged,
-    this.icon,
-    this.iconColor,
   });
   final String title;
   final String? subtitle;
-  final IconData? icon;
-  final Color? iconColor;
   final Map<T, String> options;
   final T? value;
   final ValueChanged<T>? onChanged;
@@ -178,185 +123,13 @@ class ValueTile<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final label = options[value];
     final enabled = onChanged != null;
-    final onTap = enabled ? () => _choose(context) : null;
-    if (!settingsSplit(context)) {
-      return SettingsTile(
-        title: title,
-        subtitle: subtitle,
-        icon: icon,
-        iconColor: iconColor,
-        value: label,
-        enabled: enabled,
-        onTap: onTap,
-      );
-    }
-    final dark = glassDarkOf(context);
-    final skin = appSkinOf(context);
     return SettingsTile(
       title: title,
       subtitle: subtitle,
-      icon: icon,
-      iconColor: iconColor,
+      value: options[value],
       enabled: enabled,
-      onTap: onTap,
-      trailing: label == null
-          ? null
-          : Container(
-              height: 34,
-              padding: const EdgeInsets.fromLTRB(14, 0, 10, 0),
-              decoration: BoxDecoration(
-                color: dark ? V3.glassCard : skin.chipFill,
-                border: Border.all(
-                  color: dark ? V3.glassCardBorder : skin.border,
-                ),
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                spacing: 4,
-                children: [
-                  Text(
-                    label,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: (dark ? V3.textPrimary : skin.primaryText)
-                          .withValues(alpha: enabled ? 1 : 0.38),
-                    ),
-                  ),
-                  Icon(
-                    Icons.expand_more_rounded,
-                    size: 16,
-                    color: (dark ? V3.textSecondary : skin.secondaryText)
-                        .withValues(alpha: enabled ? 1 : 0.38),
-                  ),
-                ],
-              ),
-            ),
-    );
-  }
-}
-
-/// 站点紧凑胶囊：站点多时不再一站一行，Wrap 网格排布，
-/// 选中白底黑字，未选玻璃底；点按由调用方处理
-/// （开关切换或弹出选项）。与首页胶囊同尺寸（高 30 / 字 12 w600）。
-class SiteCapsule extends StatelessWidget {
-  const SiteCapsule({
-    super.key,
-    required this.label,
-    this.detail,
-    required this.selected,
-    required this.onTap,
-  });
-  final String label;
-
-  /// 选中态的附加说明（如代理方式），跟在站名后小字显示。
-  final String? detail;
-  final bool selected;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final dark = glassDarkOf(context);
-    final skin = appSkinOf(context);
-    final enabled = onTap != null;
-    final foreground = selected
-        ? V3.onPillWhite
-        : dark
-        ? V3.textPrimary
-        : skin.primaryText;
-    return FocusRing(
-      radius: 999,
-      child: Material(
-        color: selected
-            ? V3.pillWhite
-            : dark
-            ? V3.glassCard
-            : skin.chipFill,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(999),
-          side: BorderSide(
-            color: selected
-                ? Colors.transparent
-                : dark
-                ? V3.glassCardBorder
-                : skin.border,
-          ),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: Container(
-            height: V3.chipHeight,
-            padding: const EdgeInsets.symmetric(horizontal: V3.chipPaddingH),
-            alignment: Alignment.center,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              spacing: 4,
-              children: [
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: V3.fontChip,
-                    fontWeight: FontWeight.w600,
-                    color: foreground.withValues(alpha: enabled ? 1 : 0.38),
-                  ),
-                ),
-                if (detail case final detail?)
-                  Text(
-                    detail,
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: foreground.withValues(alpha: enabled ? 0.65 : 0.3),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// 站点胶囊网格卡：顶部一行小字汇总（已选数/总数与操作提示），
-/// 下面 Wrap 紧凑排布，几十上百个站也不用逐行划。
-class SiteCapsuleCard extends StatelessWidget {
-  const SiteCapsuleCard({
-    super.key,
-    required this.summary,
-    required this.children,
-  });
-  final String summary;
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) {
-    final dark = glassDarkOf(context);
-    final skin = appSkinOf(context);
-    return SettingsCard(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: 10,
-            children: [
-              Text(
-                summary,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: dark ? V3.textTertiary : skin.tertiaryText,
-                ),
-              ),
-              Wrap(spacing: 8, runSpacing: 8, children: children),
-            ],
-          ),
-        ),
-      ],
+      onTap: enabled ? () => _choose(context) : null,
     );
   }
 }
@@ -365,17 +138,15 @@ class SettingsGroupItem extends StatelessWidget {
   const SettingsGroupItem({
     super.key,
     required this.label,
+    this.icon,
     required this.selected,
     required this.focusNode,
     required this.autofocus,
     required this.onTap,
     required this.onFocus,
-    this.icon,
-    this.iconColor,
   });
   final String label;
   final IconData? icon;
-  final Color? iconColor;
   final bool selected;
   final FocusNode focusNode;
   final bool autofocus;
@@ -386,12 +157,65 @@ class SettingsGroupItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final television = AppScope.of(context).television;
+    if (!television) {
+      final colors = theme.colorScheme;
+      return Semantics(
+        selected: selected,
+        child: FocusRing(
+          radius: 12,
+          child: Material(
+            color: selected
+                ? colors.accentOn(colors.surface)
+                : Colors.transparent,
+            shape: smoothShape(AppRadius.item),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              focusNode: focusNode,
+              autofocus: autofocus,
+              onTap: onTap,
+              onFocusChange: (focused) {
+                if (focused) onFocus?.call();
+              },
+              child: SizedBox(
+                height: 44,
+                child: Row(
+                  children: [
+                    const SizedBox(width: 14),
+                    Icon(
+                      icon,
+                      size: 20,
+                      color: selected
+                          ? colors.primary
+                          : colors.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          color: selected ? colors.primary : colors.onSurface,
+                          fontWeight: selected
+                              ? FontWeight.bold
+                              : FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     final item = FocusPill(
       focusNode: focusNode,
       selected: selected,
       textStyle: theme.textTheme.titleSmall?.copyWith(
         fontSize: 15,
-        fontWeight: selected ? FontWeight.w600 : FontWeight.w600,
+        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
         color: theme.colorScheme.onSurface,
       ),
       child: InkWell(
@@ -403,32 +227,13 @@ class SettingsGroupItem extends StatelessWidget {
           if (focused) onFocus?.call();
         },
         child: Container(
-          height: 52,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
+          height: 48,
+          padding: const EdgeInsets.symmetric(horizontal: 20),
           alignment: Alignment.centerLeft,
-          child: Row(
-            spacing: 12,
-            children: [
-              SettingsIconBadge(
-                icon: icon ?? settingsIconFor(label),
-                color: iconColor ?? settingsIconColor(label),
-                size: 32,
-              ),
-              Expanded(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ],
-          ),
+          child: Text(label),
         ),
       ),
     );
-    return Semantics(
-      selected: selected,
-      child: television ? item : FocusRing(radius: 24, scale: 1, child: item),
-    );
+    return Semantics(selected: selected, child: item);
   }
 }

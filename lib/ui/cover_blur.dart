@@ -21,6 +21,9 @@ class CoverBlurScope extends InheritedWidget {
   static CoverBlurScope? of(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<CoverBlurScope>();
 
+  /// 漫画/动漫分区封面是否模糊（与短剧发现页同一开关）。
+  bool get sectionBlurred => enabled && mode != CoverBlur.off;
+
   bool blurs(Drama drama, {required bool explore}) =>
       enabled &&
       (explore || everywhere) &&

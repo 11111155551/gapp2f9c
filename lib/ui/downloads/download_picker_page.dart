@@ -2,16 +2,15 @@ import 'package:flutter/material.dart';
 
 import '../../app_language.dart';
 import '../../download_collections.dart';
-import '../../download_preferences.dart';
 import '../../local_store.dart';
 import '../../models.dart';
 import '../app_scope.dart';
 import '../player/episode_grid.dart';
 import '../theme/motion.dart';
-import '../v3/v3_tokens.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/motion/motion_widgets.dart';
 import 'download_actions.dart';
+import '../widgets/page_header.dart';
 
 class DownloadPickerPage extends StatefulWidget {
   const DownloadPickerPage({
@@ -34,7 +33,6 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
   bool _submitting = false;
 
   List<Episode> get _episodes => widget.detail.episodes;
-  bool get _v3 => widget.store.v3Ui;
 
   @override
   void didChangeDependencies() {
@@ -75,12 +73,16 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
     ];
   }
 
-  void _selectAll() => setState(() => _selected.addAll(_selectable));
+  bool get _all {
+    final selectable = _selectable;
+    return selectable.isNotEmpty && selectable.every(_selected.contains);
+  }
 
-  /// 反选：只在可选集内翻转，已下载/下载中/VIP 锁定集不动。
-  void _invert() => setState(() {
-    for (final index in _selectable) {
-      if (!_selected.remove(index)) _selected.add(index);
+  void _toggleAll() => setState(() {
+    if (_all) {
+      _selected.clear();
+    } else {
+      _selected.addAll(_selectable);
     }
   });
 
@@ -99,115 +101,18 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
     }
   }
 
-  Widget _textAction(String label, VoidCallback? onPressed) => TextButton(
-    onPressed: _submitting ? null : onPressed,
-    style: TextButton.styleFrom(
-      foregroundColor: _v3 ? V3.textPrimary : null,
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      minimumSize: const Size(0, 40),
-      textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-    ),
-    child: Text(label),
-  );
-
-  /// 右上「…」：真实下载开关（包含 VIP 集 / 下载弹幕）+ 清空选择。
-  Widget _moreMenu() => ListenableBuilder(
-    listenable: widget.store,
-    builder: (context, _) {
-      final preferences = widget.store.downloadPreferences;
-      return PopupMenuButton<String>(
-        tooltip: tr('更多'),
-        color: _v3 ? V3.bgCard : null,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        icon: Icon(Icons.more_vert_rounded, color: _v3 ? V3.textPrimary : null),
-        onSelected: (value) {
-          switch (value) {
-            case 'vip':
-              widget.store.setDownloadPreferences(
-                preferences.copyWith(includeVip: !preferences.includeVip),
-              );
-            case 'danmaku':
-              widget.store.setDownloadPreferences(
-                preferences.copyWith(
-                  downloadDanmaku: !preferences.downloadDanmaku,
-                ),
-              );
-            case 'clear':
-              setState(_selected.clear);
-          }
-        },
-        itemBuilder: (_) => [
-          CheckedPopupMenuItem(
-            value: 'vip',
-            checked: preferences.includeVip,
-            child: Text(tr('包含 VIP 集')),
-          ),
-          CheckedPopupMenuItem(
-            value: 'danmaku',
-            checked: preferences.downloadDanmaku,
-            child: Text(tr('下载弹幕')),
-          ),
-          PopupMenuItem(
-            value: 'clear',
-            enabled: _selected.isNotEmpty,
-            child: Text(tr('清空选择')),
-          ),
-        ],
-      );
-    },
-  );
-
-  String get _submitLabel =>
-      _selected.isEmpty ? tr('加入下载') : tr('加入下载 · {0} 集', [_selected.length]);
-
-  /// 底部白色大胶囊「加入下载 · N 集」（参考图标志件）。
-  Widget _submitButton() => FocusRing(
-    radius: 999,
-    child: Material(
-      color: _selected.isEmpty || _submitting
-          ? V3.pillWhite.withValues(alpha: .35)
-          : V3.pillWhite,
-      shape: const StadiumBorder(),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: _selected.isEmpty || _submitting ? null : _submit,
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          spacing: 8,
-          children: [
-            if (_submitting)
-              const SizedBox.square(
-                dimension: 17,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2.2,
-                  color: V3.onPillWhite,
-                ),
-              )
-            else
-              const Icon(
-                Icons.download_rounded,
-                size: 19,
-                color: V3.onPillWhite,
-              ),
-            AnimatedSize(
-              duration: Motion.of(context, Motion.short),
-              curve: Motion.standard,
-              child: Text(
-                _submitLabel,
-                style: const TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  color: V3.onPillWhite,
-                ),
-              ),
-            ),
-          ],
-        ),
+  Widget _selectAllButton() => FocusRing(
+    radius: 20,
+    child: TextButton(
+      onPressed: _submitting ? null : _toggleAll,
+      child: FadeSwitcher(
+        duration: Motion.short,
+        child: Text(_all ? tr('取消全选') : tr('全选'), key: ValueKey(_all)),
       ),
     ),
   );
 
-  Widget _wideSubmitButton() => FocusRing(
+  Widget _submitButton() => FocusRing(
     radius: 20,
     child: FilledButton.icon(
       onPressed: _selected.isEmpty || _submitting ? null : _submit,
@@ -227,144 +132,47 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
       label: AnimatedSize(
         duration: Motion.of(context, Motion.short),
         curve: Motion.standard,
-        child: Text(_submitLabel),
+        child: Text(
+          _selected.isEmpty ? tr('下载') : tr('下载 {0} 集', [_selected.length]),
+        ),
       ),
     ),
   );
 
-  /// 画质行：画质 + 自动·优先高清 ▾，点选真实写入下载偏好。
-  Widget _qualityRow() => ListenableBuilder(
-    listenable: widget.store,
-    builder: (context, _) {
-      final preferences = widget.store.downloadPreferences;
-      return Row(
-        spacing: 10,
-        children: [
-          Text(
-            tr('画质'),
-            style: const TextStyle(fontSize: 14, color: V3.textSecondary),
-          ),
-          PopupMenuButton<int>(
-            tooltip: tr('画质'),
-            color: V3.bgCard,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-            ),
-            initialValue: preferences.quality,
-            onSelected: (quality) => widget.store.setDownloadPreferences(
-              preferences.copyWith(quality: quality),
-            ),
-            itemBuilder: (_) => [
-              for (final quality in DownloadPreferences.qualities)
-                CheckedPopupMenuItem(
-                  value: quality,
-                  checked: quality == preferences.quality,
-                  child: Text(quality == 0 ? tr('自动 · 优先高清') : '${quality}P'),
-                ),
-            ],
-            child: Container(
-              padding: const EdgeInsets.only(bottom: 5),
-              decoration: const BoxDecoration(
-                border: Border(bottom: BorderSide(color: V3.glassCardBorder)),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                spacing: 4,
-                children: [
-                  Text(
-                    preferences.qualityLabel,
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                      color: V3.textPrimary,
-                    ),
-                  ),
-                  const Icon(
-                    Icons.arrow_drop_down_rounded,
-                    size: 20,
-                    color: V3.textSecondary,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      );
-    },
-  );
-
-  Widget? _legend() {
-    final hasMarks = _downloaded.isNotEmpty || _downloading.isNotEmpty;
-    final hasVip = _episodes.any((episode) => episode.vip);
-    if (!hasMarks && !hasVip) return null;
-    final style = TextStyle(fontSize: 12, color: V3.textTertiary);
+  Widget _legend(double inset) {
+    final colors = Theme.of(context).colorScheme;
+    final style = TextStyle(fontSize: 12, color: colors.onSurfaceVariant);
     Widget mark(IconData icon, String label) => Row(
       mainAxisSize: MainAxisSize.min,
-      spacing: 5,
+      spacing: 6,
       children: [
-        Icon(icon, size: 14, color: V3.textTertiary),
+        Icon(icon, size: 14, color: colors.onSurfaceVariant),
         Text(label, style: style),
       ],
     );
-    return Wrap(
-      spacing: 16,
-      runSpacing: 6,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        if (_downloaded.isNotEmpty) mark(Icons.check_rounded, tr('已下载')),
-        if (_downloading.isNotEmpty)
+    return Padding(
+      padding: EdgeInsets.fromLTRB(inset, 4, inset, 0),
+      child: Wrap(
+        spacing: 16,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          mark(Icons.check_rounded, tr('已下载')),
           mark(Icons.arrow_downward_rounded, tr('下载中')),
-        if (hasVip)
-          Text(tr('VIP 集可能只包含试看内容'), style: style.copyWith(color: V3.rating)),
-      ],
+          if (_episodes.any((episode) => episode.vip))
+            Text(
+              tr('VIP 集可能只包含试看内容'),
+              style: style.copyWith(color: colors.tertiary),
+            ),
+        ],
+      ),
     );
   }
-
-  /// 手机页头（随网格滚动）：剧名 / 画质 / 说明 / 选集·共N集。
-  Widget _phoneHeader() => Padding(
-    padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: 12,
-      children: [
-        Text(
-          widget.detail.drama.title,
-          style: const TextStyle(
-            fontSize: 22,
-            height: 1.35,
-            fontWeight: FontWeight.w600,
-            color: V3.textPrimary,
-          ),
-        ),
-        _qualityRow(),
-        Text(
-          tr('保存源站原始视频；指定画质不可用时使用可用版本。下载时请保持应用运行。'),
-          style: const TextStyle(
-            fontSize: 14,
-            height: 1.55,
-            color: V3.textTertiary,
-          ),
-        ),
-        Text(
-          tr('选集 · 共 {0} 集', [_episodes.length]),
-          style: const TextStyle(
-            fontSize: 20,
-            fontWeight: FontWeight.w600,
-            color: V3.textPrimary,
-          ),
-        ),
-        if (_legend() case final legend?) legend,
-      ],
-    ),
-  );
 
   Widget _grid({
     required double inset,
     required double minCellWidth,
     required bool touch,
-    Widget? header,
-    double? cellHeight,
-    double? cellGap,
   }) => EpisodeGrid(
     episodes: _episodes,
     current: -1,
@@ -375,9 +183,7 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
     minCellWidth: minCellWidth,
     inset: inset,
     touch: touch,
-    header: header,
-    cellHeight: cellHeight ?? 48,
-    cellGap: cellGap ?? 8,
+    header: _legend(inset),
     onSelectionChanged: () => setState(() {}),
     onPick: (_) {},
   );
@@ -387,74 +193,19 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
     final form = AppScope.formFactorOf(context);
     if (form == FormFactor.phone) {
       return Scaffold(
-        backgroundColor: _v3 ? V3.bgPrimary : null,
+        appBar: GlassAppBar(
+          title: Text(tr('下载选集')),
+          actions: [_selectAllButton(), const SizedBox(width: 8)],
+        ),
         body: SafeArea(
+          top: false,
           bottom: false,
-          child: Column(
-            children: [
-              // 参考图顶栏：‹ 圆钮 + 下载选集 + 全选 反选 ⋮
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 8, 4),
-                child: Row(
-                  children: [
-                    Material(
-                      color: V3.circleButton,
-                      shape: const CircleBorder(
-                        side: BorderSide(color: V3.glassCardBorder),
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: InkWell(
-                        customBorder: const CircleBorder(),
-                        onTap: () => Navigator.maybePop(context),
-                        child: const SizedBox.square(
-                          dimension: 40,
-                          child: Icon(
-                            Icons.chevron_left_rounded,
-                            size: 26,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Semantics(
-                        header: true,
-                        child: Text(
-                          tr('下载选集'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.w800,
-                            color: V3.textPrimary,
-                          ),
-                        ),
-                      ),
-                    ),
-                    _textAction(tr('全选'), _selectAll),
-                    _textAction(tr('反选'), _invert),
-                    _moreMenu(),
-                  ],
-                ),
-              ),
-              Expanded(
-                child: _grid(
-                  inset: 20,
-                  minCellWidth: 72,
-                  touch: true,
-                  header: _phoneHeader(),
-                  cellHeight: 44,
-                  cellGap: 14,
-                ),
-              ),
-            ],
-          ),
+          child: _grid(inset: 16, minCellWidth: 60, touch: true),
         ),
         bottomNavigationBar: SafeArea(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 14),
-            child: SizedBox(height: 50, child: _submitButton()),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+            child: SizedBox(height: 48, child: _submitButton()),
           ),
         ),
       );
@@ -480,17 +231,15 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
                           tr('下载选集'),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 28,
                             fontWeight: FontWeight.w800,
                           ),
                         ),
                       ),
                     ),
-                    _textAction(tr('全选'), _selectAll),
-                    _textAction(tr('反选'), _invert),
-                    _moreMenu(),
-                    _wideSubmitButton(),
+                    _selectAllButton(),
+                    _submitButton(),
                   ],
                 ),
               ),
@@ -500,33 +249,6 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
                 inset: 24,
                 minCellWidth: 76,
                 touch: form != FormFactor.window,
-                header: Padding(
-                  padding: const EdgeInsets.fromLTRB(24, 4, 24, 0),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    spacing: 10,
-                    children: [
-                      Text(
-                        widget.detail.drama.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      if (_v3) _qualityRow(),
-                      Text(
-                        tr('选集 · 共 {0} 集', [_episodes.length]),
-                        style: const TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      if (_legend() case final legend?) legend,
-                    ],
-                  ),
-                ),
               ),
             ),
           ],

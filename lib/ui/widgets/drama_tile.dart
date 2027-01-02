@@ -5,15 +5,14 @@ import '../../app_language.dart';
 import '../../models.dart';
 import '../app_scope.dart';
 import '../theme/motion.dart';
+import '../theme/app_theme.dart';
 import 'cover_image.dart';
-import '../v3/v3_tokens.dart';
 import 'focus_ring.dart';
-import 'group_card.dart';
 import 'label_fit.dart';
 import 'motion/motion_widgets.dart';
 import 'translated_text.dart';
 
-const _coverRadius = V3.radiusPoster;
+const _coverRadius = AppRadius.item;
 
 class _PosterButton extends StatefulWidget {
   const _PosterButton({
@@ -25,6 +24,7 @@ class _PosterButton extends StatefulWidget {
     this.focusNode,
     this.autofocus = false,
     this.checked,
+    this.landscape = false,
   });
   final Widget cover;
   final List<Widget> caption;
@@ -34,6 +34,7 @@ class _PosterButton extends StatefulWidget {
   final FocusNode? focusNode;
   final bool autofocus;
   final bool? checked;
+  final bool landscape;
 
   @override
   State<_PosterButton> createState() => _PosterButtonState();
@@ -48,7 +49,7 @@ class _PosterButtonState extends State<_PosterButton> {
   Widget build(BuildContext context) {
     final television = AppScope.of(context).television;
     final visible = focusVisible(_focused);
-    final layer = _pressed ? 0.12 : (_hovered ? 0.08 : 0.0);
+    final layer = _hovered ? 0.06 : 0.0;
     Widget poster = widget.cover;
     if (layer > 0) {
       poster = Stack(
@@ -57,10 +58,11 @@ class _PosterButtonState extends State<_PosterButton> {
           poster,
           IgnorePointer(
             child: DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(_coverRadius),
-                color: Theme.of(context).colorScheme.onSurface
-                    .withValues(alpha: layer),
+              decoration: ShapeDecoration(
+                shape: smoothShape(_coverRadius),
+                color: Theme.of(
+                  context,
+                ).colorScheme.onSurface.withValues(alpha: layer),
               ),
             ),
           ),
@@ -74,32 +76,74 @@ class _PosterButtonState extends State<_PosterButton> {
         child: poster,
       );
     }
-    final button = InkWell(
-      focusNode: widget.focusNode,
-      autofocus: widget.autofocus,
-      onTap: widget.onTap,
-      onLongPress: widget.onMore,
-      onSecondaryTap: widget.onMore,
-      onFocusChange: (focused) {
-        if (_focused != focused) setState(() => _focused = focused);
-      },
-      onHover: (hovered) {
-        if (_hovered != hovered) setState(() => _hovered = hovered);
-      },
-      onHighlightChanged: (pressed) {
-        if (_pressed != pressed) setState(() => _pressed = pressed);
-      },
-      overlayColor: const WidgetStatePropertyAll(Colors.transparent),
-      splashFactory: NoSplash.splashFactory,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          AspectRatio(aspectRatio: 2 / 3, child: poster),
-          ...widget.caption,
-        ],
-      ),
+    // 水波纹触感：封面图不透明，普通 InkWell 波纹画在图下面看不见，
+    // 所以在卡片上层叠一层透明 Material 的 InkWell 让波纹从落点扩散，
+    // 同时按下轻缩放 0.97（只动 Transform，不卡封面滚动 120 帧）。
+    final button = Stack(
+      children: [
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            AspectRatio(
+              aspectRatio: widget.landscape ? 16 / 10 : 2 / 3,
+              child: poster,
+            ),
+            ...widget.caption,
+          ],
+        ),
+        Positioned.fill(
+          child: Material(
+            color: Colors.transparent,
+            shape: smoothShape(_coverRadius),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              focusNode: widget.focusNode,
+              autofocus: widget.autofocus,
+              onTap: widget.onTap,
+              onLongPress: widget.onMore,
+              onSecondaryTap: widget.onMore,
+              onTapDown: television
+                  ? null
+                  : (_) {
+                      if (!_pressed) setState(() => _pressed = true);
+                    },
+              onTapUp: television
+                  ? null
+                  : (_) {
+                      if (_pressed) setState(() => _pressed = false);
+                    },
+              onTapCancel: television
+                  ? null
+                  : () {
+                      if (_pressed) setState(() => _pressed = false);
+                    },
+              onFocusChange: (focused) {
+                if (_focused != focused) setState(() => _focused = focused);
+              },
+              onHover: (hovered) {
+                if (_hovered != hovered) setState(() => _hovered = hovered);
+              },
+              splashFactory: television
+                  ? NoSplash.splashFactory
+                  : InkRipple.splashFactory,
+              splashColor: Theme.of(
+                context,
+              ).colorScheme.primary.withValues(alpha: 0.22),
+              highlightColor: Theme.of(
+                context,
+              ).colorScheme.primary.withValues(alpha: 0.08),
+              child: const SizedBox.expand(),
+            ),
+          ),
+        ),
+      ],
     );
-    Widget content = button;
+    Widget content = AnimatedScale(
+      scale: _pressed ? 0.97 : (_hovered ? 1.018 : 1),
+      duration: Motion.of(context, Motion.short),
+      curve: Curves.easeOutCubic,
+      child: button,
+    );
     if (television) {
       content = AnimatedScale(
         scale: visible ? 1.06 : 1,
@@ -125,7 +169,7 @@ class _PosterButtonState extends State<_PosterButton> {
 
 Widget _line(BuildContext context, String text, TextStyle style, int lines) =>
     Padding(
-      padding: EdgeInsets.zero,
+      padding: const EdgeInsets.symmetric(horizontal: 2),
       child: SizedBox(
         height:
             MediaQuery.textScalerOf(context).scale(style.fontSize!) *
@@ -153,6 +197,7 @@ class DramaTile extends StatelessWidget {
     this.showScore = false,
     this.exploreBlur = false,
     this.watched = false,
+    this.landscape = false,
   });
   final Drama drama;
   final VoidCallback onTap;
@@ -164,63 +209,58 @@ class DramaTile extends StatelessWidget {
   final VoidCallback? onMore;
   final FocusNode? focusNode;
   final bool autofocus;
+  final bool landscape;
 
   static TextStyle titleStyle(BuildContext context, {bool watched = false}) =>
       TextStyle(
-        // 以首页海报卡为准：手机/PC 15，TV 网格保持 15（横版卡 18 不套网格）。
-        fontSize: V3.fontCardTitle,
+        fontSize: AppScope.of(context).television ? 15 : 14,
         fontWeight: watched ? FontWeight.w400 : FontWeight.w600,
-        height: V3.cardTitleLineHeight,
-        color: watched
-            ? (glassDarkOf(context)
-                  ? V3.textTertiary
-                  : Theme.of(context).colorScheme.onSurfaceVariant)
-            : (glassDarkOf(context) ? V3.textPrimary : null),
+        height: 1.3,
+        color: watched ? Theme.of(context).colorScheme.onSurfaceVariant : null,
       );
 
   static TextStyle subtitleStyle(BuildContext context) => TextStyle(
-    fontSize: AppScope.of(context).television
-        ? V3.fontCardSubTv
-        : V3.fontCardSub,
-    height: V3.cardSubLineHeight,
-    color: glassDarkOf(context)
-        ? V3.textTertiary
-        : Theme.of(context).colorScheme.onSurfaceVariant,
+    fontSize: AppScope.of(context).television ? 13 : 12,
+    height: 1.3,
+    color: Theme.of(context).colorScheme.onSurfaceVariant,
   );
 
-  static double extentFor(BuildContext context, double width) =>
-      extentForMetrics(
-        width,
-        textScaler: MediaQuery.textScalerOf(context),
-        television: AppScope.of(context).television,
-      );
+  static double extentFor(
+    BuildContext context,
+    double width, {
+    bool landscape = false,
+  }) => extentForMetrics(
+    width,
+    textScaler: MediaQuery.textScalerOf(context),
+    television: AppScope.of(context).television,
+    landscape: landscape,
+  );
 
   static double extentForMetrics(
     double width, {
     required TextScaler textScaler,
     required bool television,
+    bool landscape = false,
   }) {
-    final title =
-        textScaler.scale(V3.fontCardTitle) * V3.cardTitleLineHeight * 2;
-    final subtitle =
-        textScaler.scale(television ? V3.fontCardSubTv : V3.fontCardSub) *
-        V3.cardSubLineHeight;
-    return (width * 1.5 +
-            V3.coverCaptionGap +
-            title +
-            V3.cardTitleSubGap +
-            subtitle)
-        .ceilToDouble();
+    final title = textScaler.scale(television ? 15 : 14) * 1.3 * 2;
+    final subtitle = textScaler.scale(television ? 13 : 12) * 1.3;
+    final cover = landscape ? width * 10 / 16 : width * 1.5;
+    return (cover + 9 + title + 4 + subtitle).ceilToDouble();
   }
 
   @override
   Widget build(BuildContext context) => _PosterButton(
+    landscape: landscape,
     cover: DramaCover(
       drama: drama,
       radius: _coverRadius,
       rank: rank,
       showScore: showScore,
       exploreBlur: exploreBlur,
+      // 网格卡面约 113dp 宽（横版两列约 175dp），按卡面
+      // 解码而非详情大图的 380：解码/内存/滚动 raster 都省
+      // 约三成，卡面清晰度不变（113*2.75≈311<320）。
+      decodeWidth: landscape ? 520 : 320,
     ),
     label: [
       if (rank != null) tr('第{0}名', [rank]),
@@ -235,10 +275,10 @@ class DramaTile extends StatelessWidget {
     focusNode: focusNode,
     autofocus: autofocus,
     caption: [
-      const SizedBox(height: V3.coverCaptionGap),
+      const SizedBox(height: 9),
       if (subtitle case final subtitle?) ...[
         _line(context, drama.title, titleStyle(context, watched: watched), 2),
-        const SizedBox(height: V3.cardTitleSubGap),
+        const SizedBox(height: 4),
         _line(context, subtitle, subtitleStyle(context), 1),
       ] else
         TranslatedText(
@@ -252,7 +292,7 @@ class DramaTile extends StatelessWidget {
                 titleStyle(context, watched: watched),
                 1,
               ),
-              const SizedBox(height: V3.cardTitleSubGap),
+              const SizedBox(height: 4),
               _line(context, translation, subtitleStyle(context), 2),
             ],
           ),
@@ -265,7 +305,7 @@ class DramaTile extends StatelessWidget {
                 titleStyle(context, watched: watched),
                 2,
               ),
-              const SizedBox(height: V3.cardTitleSubGap),
+              const SizedBox(height: 4),
               _line(context, drama.category, subtitleStyle(context), 1),
             ],
           ),
@@ -289,6 +329,7 @@ class ProgressPoster extends StatelessWidget {
     this.selected,
     this.badge,
     this.cornerBadge,
+    this.landscape = false,
   });
   final Drama drama;
   final double? progress;
@@ -297,34 +338,34 @@ class ProgressPoster extends StatelessWidget {
   final String? tag;
   final String? badge;
   final (String, String)? cornerBadge;
+  final bool landscape;
   final VoidCallback onTap;
   final VoidCallback? onMore;
   final FocusNode? focusNode;
   final double? width;
   final bool? selected;
 
-  static double extentFor(BuildContext context, double width) =>
-      extentForMetrics(
-        width,
-        textScaler: MediaQuery.textScalerOf(context),
-        television: AppScope.of(context).television,
-      );
+  static double extentFor(
+    BuildContext context,
+    double width, {
+    bool landscape = false,
+  }) => extentForMetrics(
+    width,
+    textScaler: MediaQuery.textScalerOf(context),
+    television: AppScope.of(context).television,
+    landscape: landscape,
+  );
 
   static double extentForMetrics(
     double width, {
     required TextScaler textScaler,
     required bool television,
+    bool landscape = false,
   }) {
-    final title = textScaler.scale(V3.fontCardTitle) * V3.cardTitleLineHeight;
-    final caption =
-        textScaler.scale(television ? V3.fontCardSubTv : V3.fontCardSub) *
-        V3.cardSubLineHeight;
-    return (width * 1.5 +
-            V3.coverCaptionGap +
-            title +
-            V3.cardTitleSubGap +
-            caption)
-        .ceilToDouble();
+    final title = textScaler.scale(television ? 15 : 14) * 1.3;
+    final caption = textScaler.scale(television ? 13 : 12) * 1.3;
+    final cover = landscape ? width * 10 / 16 : width * 1.5;
+    return (cover + 8 + title + 2 + caption).ceilToDouble();
   }
 
   @override
@@ -332,55 +373,93 @@ class ProgressPoster extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final television = AppScope.of(context).television;
     final captionStyle = TextStyle(
-      fontSize: television ? V3.fontCardSubTv : V3.fontCardSub,
-      height: V3.cardSubLineHeight,
+      fontSize: television ? 13 : 12,
+      height: 1.3,
       color: colors.onSurfaceVariant,
     );
     final button = _PosterButton(
+      landscape: landscape,
       cover: Stack(
         fit: StackFit.expand,
         children: [
-          DramaCover(drama: drama, radius: _coverRadius, details: false),
-          if (tag case final tag?)
+          DramaCover(
+            drama: drama,
+            radius: _coverRadius,
+            details: false,
+            decodeWidth: landscape ? 520 : 320,
+          ),
+          if (tag != null || (badge != null && selected == null))
             Positioned(
               left: 8,
-              top: 8,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                decoration: BoxDecoration(
-                  color: V3.circleButton,
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  tag,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    height: 1.3,
-                  ),
-                ),
-              ),
-            ),
-          if (badge case final badge? when selected == null)
-            Positioned(
               right: 8,
               top: 8,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                  color: V3.pillWhite,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  badge,
-                  style: TextStyle(
-                    color: V3.onPillWhite,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    height: 1.3,
-                  ),
-                ),
+              // 模块名与更新状态都要完整显示：两者同时存在时上下两行
+              // （模块名靠左、更新靠右），不再同行挤压、不用省略号；
+              // 单个角标超长时整体缩小适配卡片宽度，文字不截断。
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (tag case final tag?)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.55),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            tag,
+                            maxLines: 1,
+                            softWrap: false,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              height: 1.3,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (tag != null && badge != null && selected == null)
+                    const SizedBox(height: 4),
+                  if (badge case final badge? when selected == null)
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerRight,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colors.primary,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            badge,
+                            maxLines: 1,
+                            softWrap: false,
+                            style: TextStyle(
+                              color: colors.onPrimary,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              height: 1.3,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
           if (television)
@@ -397,8 +476,6 @@ class ProgressPoster extends StatelessWidget {
                 ),
               ),
             ),
-          // 角标左右锚定 + Align 靠右，不依赖外部传入宽度（上游 09683df
-          // 把 width 改为可选后，旧的 ConstrainedBox(width-16) 不再成立）。
           if (cornerBadge case (final line1, final line2))
             Positioned(
               left: television ? 8 : 6,
@@ -414,7 +491,7 @@ class ProgressPoster extends StatelessWidget {
                       vertical: 3,
                     ),
                     decoration: BoxDecoration(
-                      color: V3.circleButton,
+                      color: Colors.black.withValues(alpha: 0.68),
                       borderRadius: BorderRadius.circular(6),
                     ),
                     child: Column(
@@ -459,7 +536,7 @@ class ProgressPoster extends StatelessWidget {
                 child: LinearProgressIndicator(
                   value: progress.clamp(0.0, 1.0),
                   minHeight: television ? 4 : 3,
-                  color: V3.pillWhite,
+                  color: colors.primaryFixedDim,
                   backgroundColor: Colors.white.withValues(alpha: 0.3),
                   borderRadius: BorderRadius.zero,
                   stopIndicatorColor: Colors.transparent,
@@ -473,9 +550,8 @@ class ProgressPoster extends StatelessWidget {
                 duration: Motion.of(context, Motion.short),
                 curve: Motion.standard,
                 child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(_coverRadius),
-                    border: Border.all(color: V3.pillWhite, width: 3),
+                  decoration: ShapeDecoration(
+                    shape: smoothShape(_coverRadius, side: BorderSide.none),
                   ),
                 ),
               ),
@@ -490,7 +566,9 @@ class ProgressPoster extends StatelessWidget {
                 height: 26,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: selected ? V3.pillWhite : V3.circleButton,
+                  color: selected
+                      ? colors.primary
+                      : Colors.black.withValues(alpha: 0.35),
                   border: selected
                       ? null
                       : Border.all(color: Colors.white, width: 2),
@@ -501,7 +579,7 @@ class ProgressPoster extends StatelessWidget {
                           Icons.check_rounded,
                           key: const ValueKey(true),
                           size: 18,
-                          color: V3.onPillWhite,
+                          color: colors.onPrimary,
                         )
                       : const SizedBox.shrink(key: ValueKey(false)),
                 ),
@@ -522,18 +600,18 @@ class ProgressPoster extends StatelessWidget {
       onMore: onMore,
       focusNode: focusNode,
       caption: [
-        const SizedBox(height: V3.coverCaptionGap),
+        const SizedBox(height: 8),
         _line(
           context,
           drama.title,
           TextStyle(
-            fontSize: V3.fontCardTitle,
+            fontSize: television ? 15 : 14,
             fontWeight: FontWeight.w600,
-            height: V3.cardTitleLineHeight,
+            height: 1.3,
           ),
           1,
         ),
-        const SizedBox(height: V3.cardTitleSubGap),
+        const SizedBox(height: 2),
         if (longCaption case final long?)
           _AdaptiveLine(short: caption, long: long, style: captionStyle)
         else

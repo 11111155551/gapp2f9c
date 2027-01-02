@@ -25,12 +25,12 @@ import 'cast_page.dart';
 import 'episode_grid.dart';
 import 'mini_player.dart';
 import 'playback_handle.dart';
-import 'custom_speed_slider.dart';
 import 'playback_sheets.dart';
 import 'player_home_button.dart';
 import 'player_surface.dart';
 import 'portrait_player_page.dart';
 import 'player_input.dart';
+import 'skip_settings.dart';
 
 const _seekStep = Duration(seconds: 10);
 
@@ -74,13 +74,40 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _session.addListener(_changed);
+    _session.skipNotice.addListener(_onSkipNotice);
     _bind();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _onSkipNotice());
+  }
+
+  @override
+  void didUpdateWidget(AudioPlayerPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.handle.session, _session)) {
+      oldWidget.handle.session.removeListener(_changed);
+      oldWidget.handle.session.skipNotice.removeListener(_onSkipNotice);
+      _session.addListener(_changed);
+      _session.skipNotice.addListener(_onSkipNotice);
+      _bind();
+      WidgetsBinding.instance.addPostFrameCallback((_) => _onSkipNotice());
+    }
+  }
+
+  void _onSkipNotice() {
+    if (!mounted) return;
+    final message = _session.takePendingSkipNotice();
+    if (message == null) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(content: Text(message), duration: const Duration(seconds: 2)),
+    );
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _session.removeListener(_changed);
+    _session.skipNotice.removeListener(_onSkipNotice);
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
@@ -170,6 +197,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
     context,
     (_) => EpisodeSheet(
       session: _session,
+      onSeasons: () => unawaited(_openSeasons()),
       canDownload: _canDownload,
       onDownload: (indexes) => unawaited(
         downloadEpisodes(context, widget.store, _session.detail, [
@@ -178,6 +206,22 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
       ),
     ),
   );
+
+  Future<void> _openSeasons({bool reopenEpisodes = true}) async {
+    DramaSeason? picked;
+    await showPlayerSheet(
+      context,
+      fitContent: true,
+      (_) =>
+          SeasonSheet(session: _session, onSeason: (season) => picked = season),
+    );
+    if (!mounted) return;
+    if (picked case final season?) {
+      await _switchSeason(season);
+    } else if (reopenEpisodes) {
+      await _openEpisodes();
+    }
+  }
 
   Future<void> _openSeasonsMenu(BuildContext anchor) async {
     final seasons = _session.detail.seasons;
@@ -195,7 +239,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
               Expanded(
                 child: Text(
                   tr('切换分季'),
-                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
                 ),
               ),
             ],
@@ -203,8 +247,8 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
             child: Wrap(
-              spacing: 9,
-              runSpacing: 9,
+              spacing: 8,
+              runSpacing: 8,
               children: [
                 for (final season in seasons)
                   ChoiceChip(
@@ -240,17 +284,13 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
     anchor: anchor,
     title: tr('倍速'),
     choices: [
-      for (final speed in playbackSpeeds)
+      for (final speed in playbackSpeedOptions(_session.speed))
         (
-          label: speedLabel(speed),
+          label: '${speed}x',
           selected: speed == _session.speed,
           apply: () => _change(() => _session.setSpeed(speed)),
         ),
     ],
-    footer: CustomSpeedSlider(
-      speed: _session.speed,
-      onSelected: (speed) => _change(() => _session.setSpeed(speed)),
-    ),
   );
 
   Future<void> _openSleep({BuildContext? anchor}) => _choices(
@@ -270,7 +310,6 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
     BuildContext? anchor,
     required String title,
     required List<({String label, bool selected, VoidCallback apply})> choices,
-    Widget? footer,
   }) {
     Widget body(BuildContext context, {bool compact = false}) => Column(
       mainAxisSize: MainAxisSize.min,
@@ -284,7 +323,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: compact
-                    ? const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)
+                    ? const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)
                     : sheetTitle,
               ),
             ),
@@ -299,8 +338,8 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
         Padding(
           padding: EdgeInsets.fromLTRB(16, 4, 16, compact ? 16 : 24),
           child: Wrap(
-            spacing: 9,
-            runSpacing: 9,
+            spacing: 8,
+            runSpacing: 8,
             children: [
               for (final choice in choices)
                 ChoiceChip(
@@ -316,11 +355,6 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
             ],
           ),
         ),
-        if (footer != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-            child: footer,
-          ),
       ],
     );
     if (anchor != null) {
@@ -537,7 +571,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
                       tr('选集'),
                       style: TextStyle(
                         color: Colors.white,
-                        fontSize: 20,
+                        fontSize: 16,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
@@ -662,7 +696,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
           const SizedBox(width: 4),
           IconButton(
             onPressed: () => unawaited(Navigator.maybePop(context)),
-            icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 32),
+            icon: const PlayerChevronDownIcon(),
             color: Colors.white,
             tooltip: tr('返回'),
           ),
@@ -700,7 +734,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
               Expanded(
                 child: Text(
                   warning,
-                  style: const TextStyle(color: Colors.white, fontSize: 12),
+                  style: const TextStyle(color: Colors.white, fontSize: 13),
                 ),
               ),
               TextButton(
@@ -727,20 +761,25 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
     }
     final drama = _session.detail.drama;
     if (fade) {
-      return ShaderMask(
-        blendMode: BlendMode.dstIn,
-        shaderCallback: (bounds) => const LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            Colors.transparent,
-            Colors.white,
-            Colors.white,
-            Colors.transparent,
-          ],
-          stops: [0, .22, .72, 1],
-        ).createShader(bounds),
-        child: DramaCover(drama: drama, radius: 0, details: false),
+      // ShaderMask 是 saveLayer+mask，每次重绘都付全图代价；
+      // RepaintBoundary 隔离：session 通知整页 setState 时
+      // 封面层不重栅格，转场中也不逐帧重画。
+      return RepaintBoundary(
+        child: ShaderMask(
+          blendMode: BlendMode.dstIn,
+          shaderCallback: (bounds) => const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              Colors.transparent,
+              Colors.white,
+              Colors.white,
+              Colors.transparent,
+            ],
+            stops: [0, .22, .72, 1],
+          ).createShader(bounds),
+          child: DramaCover(drama: drama, radius: 0, details: false),
+        ),
       );
     }
     final cover = AspectRatio(
@@ -856,6 +895,8 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
     final position = (_seekValue ?? state.position.inMilliseconds.toDouble())
         .clamp(0.0, max);
     final dragging = _seekValue != null;
+    final skip = skipTrackFractions(session.skipRange, duration);
+    final colors = Theme.of(context).colorScheme;
     final faint = Colors.white.withValues(alpha: .6);
     final caption = TextStyle(
       color: faint,
@@ -880,7 +921,11 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
                 enabledThumbRadius: dragging ? 8 : 5,
               ),
               overlayShape: SliderComponentShape.noOverlay,
-              trackShape: const RoundedRectSliderTrackShape(),
+              trackShape: SkipProgressTrackShape(
+                introFraction: skip.intro,
+                outroFraction: skip.outro,
+                markerColor: colors.primaryFixedDim.withValues(alpha: .72),
+              ),
             ),
             child: ContainedSlider(
               slider: Slider(
@@ -930,7 +975,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
   }
 
   Widget _volumeBar() {
-    final volume = _session.player.state.volume.clamp(0.0, _session.volumeMax);
+    final volume = _session.player.state.volume.clamp(0.0, 100.0);
     final icon = volume == 0
         ? Icons.volume_off_rounded
         : volume < 50
@@ -961,7 +1006,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
             child: ContainedSlider(
               slider: Slider(
                 value: volume,
-                max: _session.volumeMax,
+                max: 100,
                 semanticFormatterCallback: (value) =>
                     tr('音量 {0}%', [value.round()]),
                 onChanged: _session.setVolume,
@@ -1012,7 +1057,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
                   fontWeight: FontWeight.w700,
                 ),
               ),
-              child: Text(speedLabel(session.speed)),
+              child: Text('${session.speed}x'),
             ),
           ),
         ),
@@ -1048,9 +1093,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
                 ),
         ),
         IconButton(
-          onPressed: session.hasNextOrSeason
-              ? () => unawaited(session.next())
-              : null,
+          onPressed: session.hasNext ? () => unawaited(session.next()) : null,
           icon: const Icon(Icons.skip_next_rounded, size: 40),
           color: Colors.white,
           disabledColor: Colors.white38,

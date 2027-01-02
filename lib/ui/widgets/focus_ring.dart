@@ -7,7 +7,6 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import '../app_scope.dart';
-import '../v3/v3_tokens.dart';
 
 bool focusVisible(bool focused) =>
     focused &&
@@ -459,7 +458,7 @@ class _FocusOutlineState extends State<FocusOutline> {
     }
     _ensureTracking(context);
     final colors = Theme.of(context).colorScheme;
-    _color = colors.onSurface;
+    _color = television ? colors.onSurface : colors.primary;
     final _Outline? outline = widget.visible
         ? (
             link: _link!,
@@ -547,7 +546,6 @@ class FocusPill extends StatelessWidget {
   Widget build(BuildContext context) {
     const duration = Duration(milliseconds: 120);
     final colors = Theme.of(context).colorScheme;
-    final dark = Theme.of(context).brightness == Brightness.dark;
     final television = AppScope.of(context).television;
     return ListenableBuilder(
       listenable: focusNode,
@@ -561,21 +559,12 @@ class FocusPill extends StatelessWidget {
           child: AnimatedContainer(
             duration: duration,
             decoration: ShapeDecoration(
-              shape: StadiumBorder(
-                side: selected && !focused
-                    ? BorderSide(
-                        color: dark
-                            ? V3.glassCardBorder
-                            : colors.outlineVariant,
-                      )
-                    : BorderSide.none,
-              ),
-              // 聚焦（遥控停留）= 白胶囊黑字；选中未聚焦 = 玻璃底。
+              shape: const StadiumBorder(),
               color: focused
-                  ? (dark ? V3.pillWhite : colors.onSurface)
-                  : selected
-                  ? (dark ? V3.glassCard : colors.secondaryContainer)
-                  : Colors.transparent,
+                  ? colors.primary
+                  : colors.secondaryContainer.withValues(
+                      alpha: selected ? 1 : 0,
+                    ),
             ),
             child: Material(
               type: MaterialType.transparency,
@@ -585,9 +574,9 @@ class FocusPill extends StatelessWidget {
                 duration: duration,
                 style: style.copyWith(
                   color: focused
-                      ? (dark ? V3.onPillWhite : colors.surface)
+                      ? colors.onPrimary
                       : selected
-                      ? (dark ? V3.textPrimary : colors.onSecondaryContainer)
+                      ? colors.onSecondaryContainer
                       : style.color,
                 ),
                 child: child!,

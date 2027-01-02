@@ -22,7 +22,6 @@ import '../detail/detail_page.dart';
 import '../player/docked_playback_bar.dart';
 import '../player/playback_handle.dart';
 import '../player/playback_page.dart';
-import '../shell/app_shell.dart';
 import '../theme/motion.dart';
 import '../widgets/cover_image.dart';
 import '../widgets/focus_ring.dart';
@@ -30,6 +29,7 @@ import '../widgets/motion/motion_widgets.dart';
 import '../widgets/status_view.dart';
 import 'download_actions.dart';
 import 'merge_actions.dart';
+import '../widgets/page_header.dart';
 
 class DownloadedDramaPage extends StatefulWidget {
   const DownloadedDramaPage({
@@ -335,12 +335,14 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
       episodeNumber: episode.number,
     );
     final PlaybackHandle handle;
+    // 同详情页：解析/引擎启动延后到转场完成，避免与滑入抢帧。
+    void Function()? pendingStart;
     if (docked != null) {
       handle = docked;
       if (index != handle.session.index) {
-        handle.session.start(index, position: position);
+        pendingStart = () => handle.session.start(index, position: position);
       } else if (handle.session.paused) {
-        handle.session.setPlaying(true);
+        pendingStart = () => handle.session.setPlaying(true);
       }
     } else {
       background?.stop();
@@ -357,13 +359,30 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
         ),
         television: AppScope.of(context).television,
       );
-      handle.session.start(index, position: position);
+      pendingStart = () => handle.session.start(index, position: position);
     }
-    await Navigator.of(context, rootNavigator: true).push(
-      MaterialPageRoute<void>(
-        builder: (_) => PlaybackPage(store: widget.store, handle: handle),
-      ),
+    final route = MaterialPageRoute<void>(
+      builder: (_) => PlaybackPage(store: widget.store, handle: handle),
     );
+    final closed = Navigator.of(context, rootNavigator: true).push(route);
+    if (pendingStart case final start?) {
+      final animation = route.animation!;
+      if (animation.isCompleted) {
+        start();
+      } else {
+        late final AnimationStatusListener onStatus;
+        onStatus = (status) {
+          if (status == AnimationStatus.completed) {
+            animation.removeStatusListener(onStatus);
+            start();
+          } else if (status == AnimationStatus.dismissed) {
+            animation.removeStatusListener(onStatus);
+          }
+        };
+        animation.addStatusListener(onStatus);
+      }
+    }
+    await closed;
     _playing = false;
   }
 
@@ -408,10 +427,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
     icon: icon ? Icons.refresh_rounded : null,
   );
 
-  void _openDetail(Drama drama) => openPage<void>(
-    context,
-    (_) => DetailPage(store: widget.store, drama: drama),
-  );
+  void _openDetail(Drama drama) => openDramaDetail(context, widget.store, drama);
 
   Widget _editButton(DownloadedDrama? item, {bool icon = true}) => _textButton(
     tr('编辑'),
@@ -519,7 +535,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
     final drama = item?.drama ?? widget.drama;
     return Scaffold(
       appBar: selection == null || item == null
-          ? AppBar(
+          ? GlassAppBar(
               title: Text(drama.title),
               actions: [
                 _textButton(tr('详情'), () => _openDetail(drama)),
@@ -527,7 +543,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
                 const SizedBox(width: 8),
               ],
             )
-          : AppBar(
+          : GlassAppBar(
               leading: IconButton(
                 tooltip: tr('退出编辑'),
                 onPressed: () => setState(() => _selection = null),
@@ -666,7 +682,10 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
                                 if (Platform.isAndroid)
                                   _exportButton(item, selection),
                                 _deleteButton(item, selection),
-                                // 头部 × 已退出编辑，不再重复放「完成」。
+                                _textButton(
+                                  tr('完成'),
+                                  () => setState(() => _selection = null),
+                                ),
                               ],
                             )
                           : Row(
@@ -715,7 +734,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
         Padding(
           padding: EdgeInsets.fromLTRB(lead ?? inset, 4, inset, 8),
           child: Wrap(
-            spacing: 9,
+            spacing: 8,
             runSpacing: 4,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
@@ -728,7 +747,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
                     tr('弹幕 {0}/{1}', [danmakuCached, item.episodes.length]),
                   if (item.pending > 0) tr('另有 {0} 集在下载中', [item.pending]),
                 ].join(' · '),
-                style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+                style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
               ),
             ],
           ),
@@ -750,7 +769,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 12,
+                        fontSize: 13,
                         color: colors.onSecondaryContainer,
                       ),
                     ),
@@ -1212,9 +1231,7 @@ class _EpisodeCard extends StatelessWidget {
           color: colors.surfaceContainer,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
-            side: selected == true
-                ? BorderSide(color: colors.primary, width: 2)
-                : BorderSide.none,
+            side: BorderSide.none,
           ),
           clipBehavior: Clip.antiAlias,
           child: InkWell(

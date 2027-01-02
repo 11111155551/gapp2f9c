@@ -3,10 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-import '../theme/app_skin.dart';
 import '../theme/motion.dart';
-import '../v3/v3_tokens.dart';
-import 'group_card.dart';
 
 class PullRefresh extends StatefulWidget {
   const PullRefresh({
@@ -124,11 +121,12 @@ class PullRefreshState extends State<PullRefresh>
       unawaited(show());
       return;
     }
+    // 没到阈值松手：橡皮筋弹性回位，overshoot 一点再落稳。
     unawaited(
       _pull.animateTo(
         0,
-        duration: Motion.of(context, Motion.medium),
-        curve: Motion.exit,
+        duration: Motion.of(context, const Duration(milliseconds: 420)),
+        curve: Curves.elasticOut,
       ),
     );
   }
@@ -141,7 +139,20 @@ class PullRefreshState extends State<PullRefresh>
           behavior: _behavior,
           child: Stack(
             children: [
-              widget.child,
+              // 下拉橡皮筋：内容跟手下移，越拉阻力越大（位移封顶），
+              // 松手弹性回位；只动 transform，不重排布局。
+              AnimatedBuilder(
+                animation: _pull,
+                builder: (context, child) {
+                  final pulled = _pull.value.clamp(0.0, 1.5);
+                  final offset = 76 * (1 - math.exp(-pulled * 1.15));
+                  return Transform.translate(
+                    offset: Offset(0, offset),
+                    child: child,
+                  );
+                },
+                child: widget.child,
+              ),
               Positioned.fill(
                 top: widget.edgeOffset,
                 child: IgnorePointer(
@@ -168,15 +179,10 @@ class PullRefreshState extends State<PullRefresh>
         child: Opacity(
           opacity: _refreshing ? 1 : (pulled * 1.5).clamp(0, 1),
           child: RefreshProgressIndicator(
-            color: glassDarkOf(context)
-                ? V3.textPrimary
-                : appSkinOf(context).primaryText,
-            backgroundColor: glassDarkOf(context)
-                ? V3.bgCard
-                : appSkinOf(context).cardStrong,
             value: _refreshing ? null : pulled.clamp(0, 1) * .75,
-            semanticsLabel: MaterialLocalizations.of(context)
-                .refreshIndicatorSemanticLabel,
+            semanticsLabel: MaterialLocalizations.of(
+              context,
+            ).refreshIndicatorSemanticLabel,
           ),
         ),
       ),

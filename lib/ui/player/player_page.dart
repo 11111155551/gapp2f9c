@@ -18,7 +18,6 @@ import 'episode_grid.dart';
 import 'mini_player.dart';
 import 'playback_handle.dart';
 import 'playback_sheets.dart';
-import 'player_season_strip.dart';
 import 'player_surface.dart';
 import 'player_input.dart';
 import 'window_fullscreen.dart';
@@ -31,20 +30,14 @@ class PlayerPage extends StatefulWidget {
     required this.store,
     required this.handle,
     this.padFullscreen,
-    this.backExitsPage = false,
     this.onWindowFullscreen,
     this.onMiniWindow,
-    this.videoVisible = true,
   });
   final LocalStore store;
   final PlaybackHandle handle;
   final ValueNotifier<bool>? padFullscreen;
-
-  /// 从悬浮窗进全屏时返回直接退页回窗，不先退全屏落中间页。
-  final bool backExitsPage;
   final ValueChanged<bool>? onWindowFullscreen;
   final VoidCallback? onMiniWindow;
-  final bool videoVisible;
 
   @override
   State<PlayerPage> createState() => _PlayerPageState();
@@ -70,6 +63,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     onHint: _say,
   );
   bool _selecting = false;
+  bool _panelCollapsed = false;
 
   PlaybackSession get _playback => widget.handle.session;
   Drama get _drama => _playback.detail.drama;
@@ -187,7 +181,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   bool get _canDownload =>
-      !_playback.directPlayback &&
       AppScope.of(context).repository.supportsDownloads &&
       widget.store.canDownload;
 
@@ -223,8 +216,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   void _back() {
     if (_playback.locked) {
       _say(tr('已锁定，点屏幕显示锁图标'));
-    } else if (_fullscreen && widget.backExitsPage) {
-      unawaited(Navigator.maybePop(context));
     } else if (_fullscreen) {
       unawaited(_toggleFullscreen());
     } else if (_selecting) {
@@ -282,13 +273,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     );
   }
 
-  void _volume(double volume) => _say(
-    volume == 0
-        ? tr('已静音')
-        : volume > 100
-        ? tr('音量 {0}% · 增强', [volume.round()])
-        : tr('音量 {0}%', [volume.round()]),
-  );
+  void _volume(double volume) =>
+      _say(volume == 0 ? tr('已静音') : tr('音量 {0}%', [volume.round()]));
 
   void _episode(int direction) {
     final target = _playback.index + direction;
@@ -370,7 +356,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final dark = playerTheme(context);
-    final panel = _roomy && (!_wideEffective || _selecting);
     final surface = Theme(
       data: dark,
       child: ClipRRect(
@@ -389,15 +374,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             onWheel: (event) => _inputs.wheel(event, context),
             onPointerDown: (event) => _inputs.pointerDown(event, context),
             onMiniWindow: widget.onMiniWindow,
-            videoVisible: widget.videoVisible,
-            // 常驻选集侧栏可见时工具栏不再放选集键（侧栏含线路切换）。
-            episodesButton: _filled || !panel,
             onSurface: _focus.requestFocus,
             onSay: _say,
           ),
         ),
       ),
     );
+    final panel = _roomy && (_selecting || !_wideEffective && !_panelCollapsed);
     return PopScope(
       canPop:
           !_playback.locked && !_fullscreen && !_selecting && !_wideEffective,
@@ -426,7 +409,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                                 Expanded(child: surface),
                                 if (panel) ...[
                                   const SizedBox(width: 16),
-                                  SizedBox(width: _panelWidth, child: _panel()),
+                                  SizedBox(
+                                    width: _desktopWindow
+                                        ? (MediaQuery.sizeOf(context).width *
+                                                  .26)
+                                              .clamp(300.0, 440.0)
+                                        : _panelWidth,
+                                    child: _panel(),
+                                  ),
                                 ],
                               ],
                             ),
@@ -490,6 +480,21 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                 label: Text(tr('下载')),
               ),
             ] else ...[
+              if (_desktopWindow && _roomy)
+                OutlinedButton.icon(
+                  key: const ValueKey('toggle-episode-panel'),
+                  onPressed: () {
+                    setState(() => _panelCollapsed = !_panelCollapsed);
+                    _focus.requestFocus();
+                  },
+                  icon: Icon(
+                    _panelCollapsed
+                        ? Icons.view_sidebar_outlined
+                        : Icons.view_sidebar_rounded,
+                    size: 18,
+                  ),
+                  label: Text(_panelCollapsed ? tr('展开选集') : tr('收起选集')),
+                ),
               FollowPill(
                 store: widget.store,
                 drama: _drama,
@@ -501,6 +506,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                 button: true,
                 excludeSemantics: true,
                 child: IconButton(
+                  tooltip: tr('下载选集'),
                   onPressed: _canDownload && _roomy ? _startSelection : null,
                   icon: const Icon(Icons.download_rounded),
                   style: IconButton.styleFrom(fixedSize: const Size.square(44)),
@@ -519,48 +525,62 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       borderRadius: BorderRadius.circular(20),
       child: ColoredBox(
         color: colors.surfaceContainerLow,
-        child: _episodeList(),
+        child: !_desktopWindow
+            ? _episodeList()
+            : Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 10, 10, 10),
+                    child: Row(
+                      spacing: 6,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            spacing: 3,
+                            children: [
+                              Text(
+                                _selecting ? tr('下载选集') : tr('选集'),
+                                style: Theme.of(context).textTheme.titleMedium,
+                              ),
+                              Text(
+                                tr('共 {0} 集', [_episodes.length]),
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (!_selecting) ...[
+                          IconButton(
+                            tooltip: tr('上一集'),
+                            onPressed: _playback.locked || _playback.index == 0
+                                ? null
+                                : () => _episode(-1),
+                            icon: const Icon(Icons.skip_previous_rounded),
+                          ),
+                          IconButton(
+                            tooltip: tr('下一集'),
+                            onPressed:
+                                _playback.locked ||
+                                    _playback.index + 1 >= _episodes.length
+                                ? null
+                                : () => _episode(1),
+                            icon: const Icon(Icons.skip_next_rounded),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const Divider(height: 1, indent: 16, endIndent: 16),
+                  Expanded(child: _episodeList()),
+                ],
+              ),
       ),
     );
   }
 
   Widget _episodeList() => EpisodeGrid(
-    // directPlay 跳过详情页后，宽屏侧栏也要有全季入口，
-    // 不能只有手机竖/横屏能换季。
-    header:
-        _playback.detail.playLines.length > 1 ||
-            _playback.detail.seasons.length > 1
-        ? Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 8,
-              children: [
-                if (_playback.detail.seasons.length > 1)
-                  PlayerSeasonStrip(
-                    session: _playback,
-                    onLight: true,
-                    onFailure: _say,
-                  ),
-                if (_playback.detail.playLines.length > 1)
-                  Wrap(
-                    spacing: 9,
-                    runSpacing: 9,
-                    children: [
-                      for (final line in _playback.detail.playLines)
-                        ChoiceChip(
-                          label: Text(line.name),
-                          selected: line.id == _playback.detail.lineId,
-                          showCheckmark: false,
-                          shape: const StadiumBorder(),
-                          onSelected: (_) => _playback.switchLine(line.id),
-                        ),
-                    ],
-                  ),
-              ],
-            ),
-          )
-        : null,
+    minCellWidth: _desktopWindow ? 56 : null,
     episodes: _episodes,
     current: _playback.index,
     selecting: _selecting,

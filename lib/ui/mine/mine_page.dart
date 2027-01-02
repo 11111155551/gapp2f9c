@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -5,27 +7,23 @@ import '../../app_language.dart';
 import '../../download_converter.dart';
 import '../../merge_queue.dart';
 import '../../download_overview.dart';
-import '../../listen/listen_page.dart';
-import '../../link_diagnostics.dart';
 import '../../local_store.dart';
 import '../../models.dart';
-import '../../remote/remote_page.dart';
-import '../../reserve/reserve_page.dart';
-import '../../stats/watch_stats_page.dart';
 import '../app_scope.dart';
+import '../theme/app_theme.dart';
 import '../detail/detail_page.dart';
 import '../downloads/downloads_page.dart';
 import '../history/history_page.dart';
 import '../modules/modules_page.dart';
 import '../music/music_page.dart';
+import '../sections/section_page.dart';
 import '../shell/app_shell.dart';
 import '../settings/settings_page.dart';
-import '../settings/settings_sections.dart';
 import '../widgets/drama_tile.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/page_header.dart';
 import '../widgets/group_card.dart';
-import '../v3/v3_tokens.dart';
+import '../../vpn/vpn_page.dart';
 
 class MinePage extends StatelessWidget {
   const MinePage({
@@ -36,7 +34,9 @@ class MinePage extends StatelessWidget {
     required this.merges,
     required this.entryFocus,
     required this.onExitUp,
+    this.section = 0,
   });
+  final int section; // 0短剧 1漫画 2动漫，最近观看各区独立
   final LocalStore store;
   final DownloadOverview downloads;
   final DownloadConverter converter;
@@ -44,12 +44,10 @@ class MinePage extends StatelessWidget {
   final FocusNode entryFocus;
   final VoidCallback onExitUp;
 
-  bool get _v3 => store.v3Ui;
-
   @override
   Widget build(BuildContext context) => Scaffold(
-    backgroundColor: _v3 ? V3.bgPrimary : null,
     body: SafeArea(
+      top: false,
       bottom: false,
       child: ListenableBuilder(
         listenable: store,
@@ -76,214 +74,63 @@ class MinePage extends StatelessWidget {
   );
 
   Widget _userCard(BuildContext context) =>
-      _UserCard(store: store, v3: _v3, onTap: () => openUsers(context, store));
+      _UserCard(store: store, onTap: () => openUsers(context, store));
 
   void _openModules(BuildContext context) =>
       openPage<void>(context, (_) => ModulesPage(store: store));
 
-
-  Future<void> _openSettings(BuildContext context, [SettingsGroup? group]) =>
-      openPage<void>(
-        context,
-        (_) => SettingsPage(store: store, initialGroup: group),
-      );
+  void _openSettings(BuildContext context) => openSettings(context, store);
 
   void _openMusic(BuildContext context) =>
       openPage<void>(context, (_) => MusicPage(store: store));
 
-  void _openListen(BuildContext context) =>
-      openPage<void>(context, (_) => ListenPage(store: store));
-
-  void _openReserve(BuildContext context) =>
-      openPage<void>(context, (_) => ReservePage(store: store));
-
-  void _openStats(BuildContext context) =>
-      openPage<void>(context, (_) => WatchStatsPage(store: store));
-
-  void _openRemote(BuildContext context) =>
-      openPage<void>(context, (_) => RemotePage(store: store));
-
-  /// 入口分组（短剧之家「我的」）：我的 / 娱乐 / 设置，玻璃分组卡 +
-  /// 彩色圆图标 + 行分隔；经典模式保持单卡列表。听歌在娱乐组；
-  /// 影视配置不在这里，统一在模块页「影视配置」页签。
-  Widget _entries(BuildContext context) {
-    final phone = AppScope.formFactorOf(context) == FormFactor.phone;
-    // V3 分组对齐参考图「设置」页：我的（我的下载/观看统计/本机用户）→
-    // 播放（播放偏好/弹幕）→ 娱乐 → 设置。模块/预约等糖果
-    // 独有入口保留在组内，手机与宽屏都有行入口。
-    final groups = <(String, List<Widget>)>[
-      (
-        tr('我的'),
-        [
-          // V3 手机「我的」无最近观看排（靠底栏 tab）；关掉历史 tab
-          // 后这里补入口，否则设置里承诺的「我的」里打开无处可点。
-          if (_v3 && phone && !store.historyTab)
-            _Entry(
-              icon: Icons.history_rounded,
-              title: tr('最近观看'),
-              color: const Color(0xFF0EA5E9),
-              v3: _v3,
-              onTap: () => _openHistory(context),
-            ),
-          // 无下载权限也保留入口（标注无权限，点进去有明确说明），
-          // 与用户编辑里「下载入口置灰」的说法一致，不让入口凭空消失。
-          _Entry(
+  // 入口说具体事：下载带实时数量，不再是光秃秃三个名字排排站。
+  Widget _entries(BuildContext context) => ListenableBuilder(
+    listenable: downloads,
+    builder: (context, _) => GroupCard(
+      children: [
+        if (store.canDownload)
+          SettingsTile(
             icon: Icons.download_rounded,
-            title: _v3 ? tr('我的下载') : tr('下载'),
-            color: const Color(0xFF8B5CF6),
-            v3: _v3,
-            trailing: store.canDownload ? null : tr('无权限'),
+            title: tr('下载'),
+            subtitle: downloads.active > 0
+                ? tr('正在下载 {0} 个 · 已完成 {1} 个', [
+                    downloads.active,
+                    downloads.completed,
+                  ])
+                : downloads.completed > 0
+                ? tr('已完成 {0} 个', [downloads.completed])
+                : tr('下载好的剧在这里看'),
             onTap: () => _openDownloads(context),
           ),
-          _Entry(
-            icon: Icons.show_chart_rounded,
-            title: tr('观看统计'),
-            color: const Color(0xFF38BDF8),
-            v3: _v3,
-            onTap: () => _openStats(context),
+        if (store.profile.admin)
+          SettingsTile(
+            icon: Icons.extension_outlined,
+            title: tr('模块'),
+            subtitle: tr('站源模块的安装与开关'),
+            onTap: () => _openModules(context),
           ),
-          // 宽屏顶部已有用户卡（同为打开本机用户），行入口只在手机保留。
-          if (_v3 && phone)
-            _Entry(
-              icon: Icons.people_outline_rounded,
-              title: tr('本机用户'),
-              color: const Color(0xFFF59E0B),
-              v3: _v3,
-              trailing: store.profile.admin ? tr('管理员') : tr('普通用户'),
-              onTap: () => openUsers(context, store),
-            ),
-          if (store.profile.admin)
-            ValueListenableBuilder<int>(
-              valueListenable: LinkDiagnostics.brokenCount,
-              builder: (context, broken, _) => _Entry(
-                icon: Icons.extension_outlined,
-                title: tr('模块'),
-                color: const Color(0xFF6366F1),
-                v3: _v3,
-                trailing: broken > 0 ? tr('{0} 条坏链', [broken]) : null,
-                onTap: () => _openModules(context),
-              ),
-            ),
-          _Entry(
-            icon: Icons.notifications_active_outlined,
-            title: tr('预约'),
-            color: const Color(0xFFF59E0B),
-            v3: _v3,
-            onTap: () => _openReserve(context),
-          ),
-        ],
-      ),
-      if (_v3)
-        (
-          tr('播放'),
-          [
-            _Entry(
-              icon: Icons.play_circle_outline_rounded,
-              title: tr('播放偏好'),
-              color: const Color(0xFF34C759),
-              v3: _v3,
-              onTap: () => _openSettings(context, SettingsGroup.playback),
-            ),
-            _Entry(
-              icon: Icons.subtitles_outlined,
-              title: tr('弹幕'),
-              color: const Color(0xFFF97316),
-              v3: _v3,
-              trailing: store.playbackPreferences.danmaku ? tr('开') : tr('关'),
-              onTap: () => _openSettings(context, SettingsGroup.danmaku),
-            ),
-          ],
+        SettingsTile(
+          icon: Icons.lan_outlined,
+          title: tr('节点代理'),
+          subtitle: tr('订阅节点 · 按模块勾选走代理'),
+          onTap: () => openVpnPage(context),
         ),
-      (
-        tr('娱乐'),
-        [
-          _Entry(
-            icon: Icons.music_note_outlined,
-            title: tr('听歌'),
-            color: const Color(0xFF34C759),
-            v3: _v3,
-            onTap: () => _openMusic(context),
-          ),
-          _Entry(
-            icon: Icons.headphones_outlined,
-            title: tr('听剧'),
-            color: const Color(0xFFEC4899),
-            v3: _v3,
-            onTap: () => _openListen(context),
-          ),
-          _Entry(
-            icon: Icons.settings_remote_outlined,
-            title: tr('手机遥控'),
-            color: const Color(0xFF14B8A6),
-            v3: _v3,
-            onTap: () => _openRemote(context),
-          ),
-        ],
-      ),
-      (
-        tr('设置'),
-        [
-          _Entry(
-            icon: Icons.settings_outlined,
-            title: tr('设置'),
-            color: const Color(0xFF6B7280),
-            v3: _v3,
-            onTap: () => _openSettings(context),
-          ),
-        ],
-      ),
-    ];
-    if (!_v3) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 12,
-        children: [for (final (_, entries) in groups) ...entries],
-      );
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        for (final (label, entries) in groups)
-          if (entries.isNotEmpty) ...[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 20, 0, 8),
-              child: Text(
-                label,
-                style: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: V3.textTertiary,
-                ),
-              ),
-            ),
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: V3.glassCard,
-                // 参考图分组卡圆角约 20（令牌 radiusCard 24 偏大）。
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: V3.glassCardBorder),
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(20),
-                child: Column(
-                  children: [
-                    for (final (index, entry) in entries.indexed) ...[
-                      if (index > 0)
-                        const Divider(
-                          height: 1,
-                          indent: 62,
-                          color: V3.glassCardBorder,
-                        ),
-                      entry,
-                    ],
-                  ],
-                ),
-              ),
-            ),
-          ],
+        SettingsTile(
+          icon: Icons.music_note_outlined,
+          title: tr('听歌'),
+          subtitle: tr('内置音乐与播放器'),
+          onTap: () => _openMusic(context),
+        ),
+        SettingsTile(
+          icon: Icons.settings_outlined,
+          title: tr('设置'),
+          subtitle: tr('外观、播放、隐私与数据'),
+          onTap: () => _openSettings(context),
+        ),
       ],
-    );
-  }
+    ),
+  );
 
   Widget _poster(
     BuildContext context,
@@ -302,44 +149,33 @@ class MinePage extends StatelessWidget {
           ? tr('已看完')
           : tr('看到第 {0} 集', [entry.episode]),
       tag: SourceSite.byId(drama.source).name,
-      onTap: () => openPage<void>(
-        context,
-        (_) => DetailPage(store: store, drama: drama),
-      ),
+      onTap: () => openDramaDetail(context, store, drama),
     );
   }
 
   Widget _phone(BuildContext context) {
-    if (_v3) {
-      // 参考图「设置」页：分组玻璃卡，无页标题/最近观看排
-      // （最近观看与追剧是独立底栏 tab，预约在「我的」组内）。
-      return ListView(
-        padding: const EdgeInsets.only(top: 14, bottom: 112),
-        children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: _entries(context),
-          ),
-        ],
-      );
-    }
     const width = 100.0;
     final history = store.history.take(20).toList();
     return ListView(
-      padding: const EdgeInsets.only(bottom: 24),
+      dragStartBehavior: AppScope.dragStartOf(context),
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.paddingOf(context).bottom + 96,
+      ),
       children: [
-        PageHeader(title: tr('我的')),
+        PageHeader(title: tr('我的'), frosted: false),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: _userCard(context),
         ),
         SectionHeader(
           title: tr('最近观看'),
-          action: tr('全部'),
-          onAction: () => _openHistory(context),
+          action: section == 0 ? tr('全部') : null,
+          onAction: section == 0 ? () => _openHistory(context) : null,
         ),
-        const SizedBox(height: 6),
-        if (history.isEmpty)
+        const SizedBox(height: 2),
+        if (section != 0)
+          SectionRecentRow(store: store, anime: section == 2)
+        else if (history.isEmpty)
           const Padding(
             padding: EdgeInsets.symmetric(horizontal: 16),
             child: _EmptyHistory(height: 150),
@@ -356,7 +192,7 @@ class MinePage extends StatelessWidget {
                   _poster(context, history[index], width),
             ),
           ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 10),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: _entries(context),
@@ -426,7 +262,7 @@ class MinePage extends StatelessWidget {
                       child: Text(
                         tr('最近观看'),
                         style: TextStyle(
-                          fontSize: 20,
+                          fontSize: 24,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
@@ -463,7 +299,6 @@ class MinePage extends StatelessWidget {
                       child: _TelevisionEntry(
                         icon: Icons.person_rounded,
                         primary: true,
-                        v3: _v3,
                         focusNode: recent.isEmpty ? entryFocus : null,
                         title: store.profile.name,
                         subtitle: tr('{0} · 切换用户', [
@@ -476,76 +311,17 @@ class MinePage extends StatelessWidget {
                       Expanded(
                         child: _TelevisionEntry(
                           icon: Icons.extension_outlined,
-                          v3: _v3,
-                          color: const Color(0xFF8B5CF6),
                           title: tr('模块'),
-                          subtitle: tr('Python / JS 运行时引擎'),
+                          subtitle: tr('安装与管理站源模块'),
                           onTap: () => _openModules(context),
                         ),
                       ),
                     Expanded(
                       child: _TelevisionEntry(
-                        icon: Icons.music_note_outlined,
-                        v3: _v3,
-                        color: const Color(0xFF34C759),
-                        title: tr('听歌'),
-                        subtitle: tr('落雪音源 · 歌单与歌词'),
-                        onTap: () => _openMusic(context),
-                      ),
-                    ),
-                    Expanded(
-                      child: _TelevisionEntry(
                         icon: Icons.settings_outlined,
-                        v3: _v3,
-                        color: const Color(0xFF6B7280),
                         title: tr('设置'),
-                        subtitle: tr('外观、播放、站源与网络'),
+                        subtitle: tr('外观、播放、隐私与数据'),
                         onTap: () => _openSettings(context),
-                      ),
-                    ),
-                  ],
-                ),
-                Row(
-                  spacing: 20,
-                  children: [
-                    Expanded(
-                      child: _TelevisionEntry(
-                        icon: Icons.settings_remote_outlined,
-                        v3: _v3,
-                        color: const Color(0xFF14B8A6),
-                        title: tr('手机遥控'),
-                        subtitle: tr('配对码 · 手机控制播放'),
-                        onTap: () => _openRemote(context),
-                      ),
-                    ),
-                    Expanded(
-                      child: _TelevisionEntry(
-                        icon: Icons.headphones_outlined,
-                        v3: _v3,
-                        color: const Color(0xFFEC4899),
-                        title: tr('听剧'),
-                        subtitle: tr('只留声音 · 后台继续'),
-                        onTap: () => _openListen(context),
-                      ),
-                    ),
-                    Expanded(
-                      child: _TelevisionEntry(
-                        icon: Icons.notifications_active_outlined,
-                        v3: _v3,
-                        color: const Color(0xFFF59E0B),
-                        title: tr('预约'),
-                        subtitle: tr('下一季 · 更新提醒'),
-                        onTap: () => _openReserve(context),
-                      ),
-                    ),
-                    Expanded(
-                      child: _TelevisionEntry(
-                        icon: Icons.bar_chart_rounded,
-                        v3: _v3,
-                        color: const Color(0xFF38BDF8),
-                        title: tr('观看统计'),
-                        subtitle: tr('时长 · 偏爱 · 日历'),
-                        onTap: () => _openStats(context),
                       ),
                     ),
                   ],
@@ -662,9 +438,9 @@ class _MineWideBody extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.only(bottom: 32),
       children: [
-        PageHeader(title: tr('我的')),
+        PageHeader(title: tr('我的'), frosted: false),
         Padding(
-          padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
+          padding: const EdgeInsets.fromLTRB(32, 8, 32, 0),
           child: split
               ? Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -686,193 +462,90 @@ class _MineWideBody extends StatelessWidget {
 }
 
 class _UserCard extends StatelessWidget {
-  const _UserCard({required this.store, required this.onTap, this.v3 = false});
+  const _UserCard({required this.store, required this.onTap});
   final LocalStore store;
   final VoidCallback onTap;
-  final bool v3;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final profile = store.profile;
-    return FocusRing(
-      radius: v3 ? V3.radiusCard : 20,
-      child: Material(
-        color: v3 ? V3.glassCard : colors.surfaceContainer,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(v3 ? V3.radiusCard : 20),
-          side: v3
-              ? const BorderSide(color: V3.glassCardBorder)
-              : BorderSide.none,
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          splashColor: v3 ? Colors.transparent : null,
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              spacing: 14,
-              children: [
-                Container(
-                  width: 48,
-                  height: 48,
-                  decoration: BoxDecoration(
-                    color: v3 ? V3.pillWhite : colors.primaryContainer,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
-                    Icons.person_rounded,
-                    size: 26,
-                    color: v3 ? V3.onPillWhite : colors.onPrimaryContainer,
-                  ),
-                ),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    spacing: 2,
-                    children: [
-                      Text(
-                        profile.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      Text(
-                        tr('{0} · 轻点切换用户', [
-                          profile.admin ? tr('管理员') : tr('普通用户'),
-                        ]),
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: v3 ? V3.textTertiary : colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Icon(
-                  Icons.chevron_right_rounded,
-                  color: v3 ? V3.textTertiary : colors.onSurfaceVariant,
-                ),
-              ],
-            ),
-          ),
-        ),
+    final fallback = Text(
+      profile.name.characters.firstOrNull ?? '?',
+      style: TextStyle(
+        fontSize: 40,
+        fontWeight: FontWeight.w700,
+        color: colors.primary,
       ),
     );
-  }
-}
-
-class _Entry extends StatelessWidget {
-  const _Entry({
-    required this.icon,
-    required this.title,
-    required this.onTap,
-    this.color,
-    this.v3 = false,
-    this.trailing,
-  });
-  final IconData icon;
-  final String title;
-  final VoidCallback onTap;
-
-  /// 行尾灰字（如「管理员」「开」），参考图设置行形态。
-  final String? trailing;
-
-  /// V3 彩色圆图标底色（短剧之家设置行）。
-  final Color? color;
-  final bool v3;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    if (v3) {
-      return FocusRing(
-        radius: V3.radiusCard,
+    return Semantics(
+      button: true,
+      label: tr('{0} · 点按登录或切换账号', [profile.name]),
+      child: FocusRing(
+        radius: 24,
         child: Material(
           color: Colors.transparent,
+          shape: smoothShape(24),
+          clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: onTap,
-            splashColor: Colors.transparent,
-            highlightColor: Colors.white.withValues(alpha: 0.04),
-            child: SizedBox(
-              height: 56,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Row(
-                  spacing: 14,
-                  children: [
-                    Container(
-                      width: 34,
-                      height: 34,
-                      decoration: BoxDecoration(
-                        color: color ?? V3.bgTertiary,
-                        shape: BoxShape.circle,
-                      ),
-                      child: Icon(icon, size: 18, color: Colors.white),
-                    ),
-                    Expanded(
-                      child: Text(
-                        title,
-                        style: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                    if (trailing case final trailing?)
-                      Text(
-                        trailing,
-                        style: const TextStyle(
-                          fontSize: 14,
-                          color: V3.textTertiary,
-                        ),
-                      ),
-                    const Icon(
-                      Icons.chevron_right_rounded,
-                      size: 20,
-                      color: V3.textTertiary,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-    return FocusRing(
-      radius: 20,
-      child: Material(
-        color: colors.surfaceContainer,
-        borderRadius: BorderRadius.circular(20),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: SizedBox(
-            height: 60,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(
-                spacing: 14,
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(icon, size: 22, color: colors.onSurfaceVariant),
-                  Expanded(
-                    child: Text(
-                      title,
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w500,
+                  Container(
+                    width: 104,
+                    height: 104,
+                    alignment: Alignment.center,
+                    clipBehavior: Clip.antiAlias,
+                    decoration: BoxDecoration(
+                      color: colors.surfaceContainer.withValues(
+                        alpha: capsuleAlpha,
                       ),
+                      shape: BoxShape.circle,
+                      boxShadow: [
+                        BoxShadow(
+                          color: colors.shadow.withValues(alpha: .12),
+                          blurRadius: 18,
+                          offset: const Offset(0, 6),
+                        ),
+                      ],
+                    ),
+                    child: profile.avatar.isNotEmpty
+                        ? Image.file(
+                            File(profile.avatar),
+                            width: 108,
+                            height: 108,
+                            fit: BoxFit.cover,
+                            cacheWidth: 312,
+                            errorBuilder: (_, _, _) => fallback,
+                          )
+                        : fallback,
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    profile.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 24,
+                      fontWeight: FontWeight.w800,
                     ),
                   ),
-                  Icon(
-                    Icons.chevron_right_rounded,
-                    color: colors.onSurfaceVariant,
+                  const SizedBox(height: 2),
+                  Text(
+                    tr('{0} · 点按登录或切换账号', [
+                      profile.admin ? tr('管理员') : tr('普通用户'),
+                    ]),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: colors.onSurfaceVariant,
+                    ),
                   ),
                 ],
               ),
@@ -893,10 +566,10 @@ class _AllHistoryTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return FocusRing(
-      radius: 16,
+      radius: 12,
       child: Material(
-        color: colors.surfaceContainer,
-        borderRadius: BorderRadius.circular(16),
+        color: colors.surfaceContainer.withValues(alpha: capsuleAlpha),
+        shape: smoothShape(AppRadius.item),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
@@ -926,7 +599,7 @@ class _AllHistoryTile extends StatelessWidget {
                 Text(
                   tr('{0} 部', [count]),
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: 13,
                     color: colors.onSurfaceVariant,
                   ),
                 ),
@@ -947,8 +620,6 @@ class _TelevisionEntry extends StatelessWidget {
     required this.onTap,
     this.primary = false,
     this.focusNode,
-    this.v3 = false,
-    this.color,
   });
   final IconData icon;
   final String title;
@@ -956,23 +627,16 @@ class _TelevisionEntry extends StatelessWidget {
   final VoidCallback onTap;
   final bool primary;
   final FocusNode? focusNode;
-  final bool v3;
-  final Color? color;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return FocusRing(
-      radius: v3 ? V3.radiusCard : 20,
+      radius: 20,
       scale: 1,
       child: Material(
-        color: v3 ? V3.glassCard : colors.surfaceContainer,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(v3 ? V3.radiusCard : 20),
-          side: v3
-              ? const BorderSide(color: V3.glassCardBorder)
-              : BorderSide.none,
-        ),
+        color: colors.surfaceContainer.withValues(alpha: capsuleAlpha),
+        shape: smoothShape(AppRadius.card),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           focusNode: focusNode,
@@ -989,9 +653,7 @@ class _TelevisionEntry extends StatelessWidget {
                     width: 48,
                     height: 48,
                     decoration: BoxDecoration(
-                      color: v3
-                          ? (primary ? V3.pillWhite : color ?? V3.bgTertiary)
-                          : primary
+                      color: primary
                           ? colors.primaryContainer
                           : colors.secondaryContainer,
                       shape: BoxShape.circle,
@@ -999,9 +661,7 @@ class _TelevisionEntry extends StatelessWidget {
                     child: Icon(
                       icon,
                       size: primary ? 26 : 24,
-                      color: v3
-                          ? (primary ? V3.onPillWhite : Colors.white)
-                          : primary
+                      color: primary
                           ? colors.onPrimaryContainer
                           : colors.onSecondaryContainer,
                     ),
@@ -1027,9 +687,7 @@ class _TelevisionEntry extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 14,
-                            color: v3
-                                ? V3.textTertiary
-                                : colors.onSurfaceVariant,
+                            color: colors.onSurfaceVariant,
                           ),
                         ),
                       ],
@@ -1052,20 +710,21 @@ class _EmptyHistory extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return Container(
+    // 空状态裸图标+一句话，不套大胶囊盒子。
+    return SizedBox(
       height: height,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: colors.outlineVariant),
-      ),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         spacing: 8,
         children: [
-          Icon(Icons.history_rounded, size: 32, color: colors.onSurfaceVariant),
+          Icon(Icons.history_rounded, size: 28, color: colors.onSurfaceVariant),
           Text(
             tr('还没有观看记录'),
             style: TextStyle(fontSize: 14, color: colors.onSurfaceVariant),
+          ),
+          Text(
+            tr('看过的剧会出现在这里，接着上次继续看'),
+            style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
           ),
         ],
       ),

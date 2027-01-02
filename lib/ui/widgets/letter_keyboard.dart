@@ -3,10 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../app_language.dart';
-import '../theme/app_skin.dart';
-import '../v3/v3_tokens.dart';
 import 'focus_ring.dart';
-import 'group_card.dart';
 import 'motion/motion_widgets.dart';
 
 typedef TitleMatches = Future<List<String>> Function(String query);
@@ -21,78 +18,6 @@ Future<String?> showLetterKeyboard(
 );
 
 const _rows = ['ABCDEF', 'GHIJKL', 'MNOPQR', 'STUVWX', 'YZ1234', '567890'];
-
-
-/// 字母键盘面板（TV 搜索页左栏内嵌，与弹窗同一套键位）：
-/// 遥控方向键在键间移动、确认键输入；退格/清空/确定在底行。
-/// FongMi TV 搜索同布局：左键盘、右结果，输入即联想。
-class LetterKeyboardPanel extends StatelessWidget {
-  const LetterKeyboardPanel({
-    super.key,
-    required this.text,
-    required this.onChanged,
-    required this.onSubmit,
-    this.autofocus = false,
-  });
-  final String text;
-  final ValueChanged<String> onChanged;
-  final ValueChanged<String> onSubmit;
-  final bool autofocus;
-
-  @override
-  Widget build(BuildContext context) => Column(
-    spacing: 8,
-    children: [
-      for (final (row, keys) in _rows.indexed)
-        Expanded(
-          child: Row(
-            spacing: 8,
-            children: [
-              for (final (column, key) in keys.split('').indexed)
-                Expanded(
-                  child: _Key(
-                    autofocus: autofocus && row == 0 && column == 0,
-                    onPressed: () => onChanged(text + key),
-                    child: Text(
-                      key,
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      Expanded(
-        child: Row(
-          spacing: 8,
-          children: [
-            Expanded(
-              child: _Key(
-                onPressed: () => onChanged(
-                  text.isEmpty ? text : text.substring(0, text.length - 1),
-                ),
-                child: const Icon(Icons.backspace_outlined, size: 20),
-              ),
-            ),
-            Expanded(
-              child: _Key(onPressed: () => onChanged(''), child: Text(tr('清空'))),
-            ),
-            Expanded(
-              child: _Key(
-                filled: true,
-                onPressed: () => onSubmit(text.trim()),
-                child: Text(tr('确定')),
-              ),
-            ),
-          ],
-        ),
-      ),
-    ],
-  );
-}
 
 class _LetterKeyboard extends StatefulWidget {
   const _LetterKeyboard({required this.text, required this.matches});
@@ -165,9 +90,7 @@ class _LetterKeyboardState extends State<_LetterKeyboard> {
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 alignment: Alignment.centerLeft,
                 decoration: BoxDecoration(
-                  color: glassDarkOf(context)
-                      ? V3.glassCard
-                      : colors.surfaceContainerHigh,
+                  color: colors.surfaceContainerHigh,
                   borderRadius: BorderRadius.circular(24),
                 ),
                 child: Text(
@@ -198,11 +121,57 @@ class _LetterKeyboardState extends State<_LetterKeyboard> {
     );
   }
 
-  Widget _keyboard() => LetterKeyboardPanel(
-    text: _text,
-    autofocus: true,
-    onChanged: _edit,
-    onSubmit: (text) => Navigator.pop(context, text),
+  Widget _keyboard() => Column(
+    spacing: 8,
+    children: [
+      for (final (row, keys) in _rows.indexed)
+        Expanded(
+          child: Row(
+            spacing: 8,
+            children: [
+              for (final (column, key) in keys.split('').indexed)
+                Expanded(
+                  child: _Key(
+                    autofocus: row == 0 && column == 0,
+                    onPressed: () => _edit(_text + key),
+                    child: Text(
+                      key,
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      Expanded(
+        child: Row(
+          spacing: 8,
+          children: [
+            Expanded(
+              child: _Key(
+                onPressed: () => _edit(
+                  _text.isEmpty ? _text : _text.substring(0, _text.length - 1),
+                ),
+                child: const Icon(Icons.backspace_outlined, size: 20),
+              ),
+            ),
+            Expanded(
+              child: _Key(onPressed: () => _edit(''), child: Text(tr('清空'))),
+            ),
+            Expanded(
+              child: _Key(
+                filled: true,
+                onPressed: () => Navigator.pop(context, _text.trim()),
+                child: Text(tr('确定')),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ],
   );
 
   Widget _results(ThemeData theme) => FadeSwitcher(
@@ -256,23 +225,13 @@ class _Key extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final skin = appSkinOf(context);
-    final dark = glassDarkOf(context);
     final style = FilledButton.styleFrom(
-      // 确定键 = 白胶囊黑字；字母键 = 玻璃底。每个键都接真实输入动作。
-      backgroundColor: filled
-          ? (dark ? V3.pillWhite : skin.primaryText.withValues(alpha: 0.84))
-          : (dark ? V3.glassCard : skin.chipFill.withValues(alpha: 0.62)),
-      foregroundColor: filled
-          ? (dark ? V3.onPillWhite : skin.background)
-          : (dark ? V3.textPrimary : skin.primaryText),
-      side: BorderSide(color: dark ? V3.glassCardBorder : skin.border),
       padding: EdgeInsets.zero,
       minimumSize: Size.zero,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
     );
     return FocusRing(
-      radius: 14,
+      radius: 10,
       child: SizedBox.expand(
         child: filled
             ? FilledButton(

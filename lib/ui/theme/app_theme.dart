@@ -3,10 +3,125 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../v3/v3_tokens.dart';
-import 'app_skin.dart';
-import 'glass_surface.dart';
 import 'motion.dart';
+
+// Adapted from LimbusCalc's lib/app_theme.dart (GPL-3.0).
+
+abstract final class AppRadius {
+  static const double card = 16;
+  static const double item = 10;
+  static const double control = 10;
+  static const double tag = 4;
+}
+
+extension NavigationColors on ColorScheme {
+  Color get navBar =>
+      brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white;
+
+  Color accentOn(Color base, {double dark = .20, double light = .10}) =>
+      Color.alphaBlend(
+        primary.withValues(alpha: brightness == Brightness.dark ? dark : light),
+        base,
+      );
+}
+
+RoundedSuperellipseBorder smoothShape(
+  double radius, {
+  BorderSide side = BorderSide.none,
+}) => RoundedSuperellipseBorder(
+  borderRadius: BorderRadius.circular(radius),
+  side: side,
+);
+
+class SmoothInputBorder extends InputBorder {
+  const SmoothInputBorder({
+    super.borderSide = const BorderSide(),
+    this.radius = AppRadius.control,
+  });
+
+  final double radius;
+
+  RoundedSuperellipseBorder get _shape => smoothShape(radius, side: borderSide);
+
+  @override
+  bool get isOutline => true;
+
+  @override
+  EdgeInsetsGeometry get dimensions => EdgeInsets.all(borderSide.width);
+
+  @override
+  SmoothInputBorder copyWith({BorderSide? borderSide}) => SmoothInputBorder(
+    borderSide: borderSide ?? this.borderSide,
+    radius: radius,
+  );
+
+  @override
+  ShapeBorder scale(double t) =>
+      SmoothInputBorder(borderSide: borderSide.scale(t), radius: radius * t);
+
+  @override
+  ShapeBorder? lerpFrom(ShapeBorder? a, double t) => a is SmoothInputBorder
+      ? SmoothInputBorder(
+          borderSide: BorderSide.lerp(a.borderSide, borderSide, t),
+          radius: a.radius + (radius - a.radius) * t,
+        )
+      : super.lerpFrom(a, t);
+
+  @override
+  ShapeBorder? lerpTo(ShapeBorder? b, double t) => b is SmoothInputBorder
+      ? SmoothInputBorder(
+          borderSide: BorderSide.lerp(borderSide, b.borderSide, t),
+          radius: radius + (b.radius - radius) * t,
+        )
+      : super.lerpTo(b, t);
+
+  @override
+  Path getInnerPath(Rect rect, {TextDirection? textDirection}) =>
+      _shape.getInnerPath(rect, textDirection: textDirection);
+
+  @override
+  Path getOuterPath(Rect rect, {TextDirection? textDirection}) =>
+      _shape.getOuterPath(rect, textDirection: textDirection);
+
+  @override
+  void paint(
+    Canvas canvas,
+    Rect rect, {
+    double? gapStart,
+    double gapExtent = 0.0,
+    double gapPercentage = 0.0,
+    TextDirection? textDirection,
+  }) {
+    // outline 型边框必须给浮动标签留缺口，否则标签压在边框线上错位。
+    if (gapStart == null || gapExtent <= 0 || gapPercentage <= 0) {
+      _shape.paint(canvas, rect, textDirection: textDirection);
+      return;
+    }
+    final extent = gapExtent * gapPercentage + 8;
+    final start = textDirection == TextDirection.rtl
+        ? rect.left + gapStart + 4 - extent
+        : rect.left + gapStart - 4;
+    canvas.save();
+    final clip = Path()
+      ..fillType = PathFillType.evenOdd
+      ..addRect(rect.inflate(4))
+      ..addRect(
+        Rect.fromLTWH(start, rect.top - 4, extent, borderSide.width + 8),
+      );
+    canvas.clipPath(clip);
+    _shape.paint(canvas, rect, textDirection: textDirection);
+    canvas.restore();
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is SmoothInputBorder &&
+      other.borderSide == borderSide &&
+      other.radius == radius;
+
+  @override
+  int get hashCode => Object.hash(borderSide, radius);
+}
 
 abstract final class AppTheme {
   static List<String> get cjkFontFallback {
@@ -48,464 +163,413 @@ abstract final class AppTheme {
     );
   }
 
+  static final _schemes = <(Color, Brightness), ColorScheme>{};
+
+  static ColorScheme _seeded(Color seed, Brightness brightness) {
+    final key = (seed, brightness);
+    if (_schemes[key] case final cached?) return cached;
+    if (_schemes.length >= 24) _schemes.remove(_schemes.keys.first);
+    return _schemes[key] = ColorScheme.fromSeed(
+      seedColor: seed,
+      brightness: brightness,
+      dynamicSchemeVariant: seed == Colors.white || seed == Colors.black
+          ? DynamicSchemeVariant.monochrome
+          : DynamicSchemeVariant.fidelity,
+    );
+  }
+
+  static WidgetStateProperty<Color?> overlay(Color base) =>
+      WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.pressed)) {
+          return base.withValues(alpha: 0.12);
+        }
+        if (states.contains(WidgetState.focused)) {
+          return base.withValues(alpha: 0.12);
+        }
+        if (states.contains(WidgetState.hovered)) {
+          return base.withValues(alpha: 0.06);
+        }
+        return null;
+      });
+
   static ThemeData build(
     Color seed,
     Brightness brightness, {
     required bool television,
     bool pureBlack = false,
   }) {
+    final dark = brightness == Brightness.dark;
     final white = seed == Colors.white;
-    var seeded = ColorScheme.fromSeed(
-      seedColor: seed,
-      brightness: brightness,
-      dynamicSchemeVariant: white || seed == Colors.black
-          ? DynamicSchemeVariant.monochrome
-          : DynamicSchemeVariant.tonalSpot,
+    final seeded = _seeded(seed, brightness);
+    final ink = dark ? const Color(0xFFE9EAEC) : const Color(0xFF17212F);
+    final muted = dark ? const Color(0xFFA5A8AF) : const Color(0xFF526071);
+    final border = dark ? const Color(0xFF3D3F44) : const Color(0xFFE2E7EE);
+    final card = dark ? const Color(0xFF252628) : Colors.white;
+    final page = dark
+        ? const Color(0xFF111214)
+        : white
+        ? Colors.white
+        : const Color(0xFFF0F2F5);
+    var scheme = seeded.copyWith(
+      surface: page,
+      surfaceContainerLowest: card,
+      surfaceContainerLow: card,
+      surfaceContainer: card,
+      surfaceContainerHigh: dark
+          ? const Color(0xFF2D2E31)
+          : const Color(0xFFF7F8FA),
+      surfaceContainerHighest: dark
+          ? const Color(0xFF303134)
+          : const Color(0xFFF1F4F8),
+      onSurface: ink,
+      onSurfaceVariant: muted,
+      outline: dark ? const Color(0xFF52555B) : const Color(0xFFCBD3DE),
+      outlineVariant: border,
+      secondaryContainer: seeded.accentOn(card),
+      onSecondaryContainer: ink,
+      surfaceTint: Colors.transparent,
+      inverseSurface: ink,
+      onInverseSurface: card,
+      error: dark ? const Color(0xFFF87171) : const Color(0xFFDC2626),
+      onError: dark ? const Color(0xFF2B0E0E) : Colors.white,
     );
-    // 「白色」档代表无色，应当最干净：单色变体的灰底压得太低，这里单独拉成纯白体系，
-    // 白底、浅灰卡、细描边、近黑文字；深色档给近黑底而不是一串灰。
-    if (white) {
-      final dark = brightness == Brightness.dark;
-      seeded = seeded.copyWith(
-        primary: dark ? const Color(0xFFEDEDEF) : const Color(0xFF111214),
-        onPrimary: dark ? const Color(0xFF111214) : Colors.white,
-        primaryContainer: dark
-            ? const Color(0xFF26262A)
-            : const Color(0xFFECECEF),
-        onPrimaryContainer: dark
-            ? const Color(0xFFF5F5F7)
-            : const Color(0xFF111214),
-        secondaryContainer: dark
-            ? const Color(0xFF1F1F22)
-            : const Color(0xFFF1F1F4),
-        onSecondaryContainer: dark
-            ? const Color(0xFFEDEDEF)
-            : const Color(0xFF3A3A3E),
-        surface: dark ? const Color(0xFF0B0B0C) : const Color(0xFFFFFFFF),
-        surfaceDim: dark ? const Color(0xFF080809) : const Color(0xFFF7F7F8),
-        surfaceBright: dark ? const Color(0xFF1C1C1E) : const Color(0xFFFFFFFF),
-        surfaceContainerLowest: dark
-            ? const Color(0xFF070708)
-            : const Color(0xFFFFFFFF),
-        surfaceContainerLow: dark
-            ? const Color(0xFF111213)
-            : const Color(0xFFFAFAFB),
-        surfaceContainer: dark
-            ? const Color(0xFF161718)
-            : const Color(0xFFF4F4F6),
-        surfaceContainerHigh: dark
-            ? const Color(0xFF1F1F22)
-            : const Color(0xFFFFFFFF),
-        surfaceContainerHighest: dark
-            ? const Color(0xFF26262A)
-            : const Color(0xFFEDEDF0),
-        onSurface: dark ? const Color(0xFFF5F5F7) : const Color(0xFF111214),
-        onSurfaceVariant: dark
-            ? const Color(0xFFA1A1A6)
-            : const Color(0xFF6B6B70),
-        outline: dark ? const Color(0xFF6E6E73) : const Color(0xFF8E8E93),
-        outlineVariant: dark
-            ? const Color(0x24FFFFFF)
-            : const Color(0xFFE6E6E9),
-        surfaceTint: Colors.transparent,
+    if (pureBlack && dark) {
+      scheme = scheme.copyWith(
+        surface: Colors.black,
+        surfaceDim: Colors.black,
+        surfaceContainerLowest: Colors.black,
+        surfaceContainerLow: const Color(0xFF0B0B0B),
+        surfaceContainer: const Color(0xFF121212),
+        surfaceContainerHigh: const Color(0xFF1A1A1A),
+        surfaceContainerHighest: const Color(0xFF242424),
       );
     }
-    // 预设色板是唯一的中性色来源：背景、卡片、文字全部由种子色派生，
-    // 「纯黑深色模式」例外，只在用户主动打开时压成纯黑。
-    final skin = AppSkin.fromScheme(
-      seeded,
-      pureBlack: pureBlack && brightness == Brightness.dark,
-    );
-    final scheme = seeded.copyWith(
-      surface: skin.background,
-      surfaceDim: skin.backgroundDeep,
-      surfaceBright: skin.cardStrong,
-      surfaceContainerLowest: skin.backgroundDeep,
-      surfaceContainerLow: skin.card,
-      surfaceContainer: skin.card,
-      surfaceContainerHigh: skin.cardStrong,
-      surfaceContainerHighest: skin.cardStrong,
-      onSurface: skin.primaryText,
-      onSurfaceVariant: skin.secondaryText,
-      outline: skin.tertiaryText,
-      outlineVariant: skin.divider,
-      secondaryContainer: skin.chipFill,
-      onSecondaryContainer: skin.chipText,
-      surfaceTint: Colors.transparent,
+    final field = dark ? const Color(0xFF303135) : const Color(0xFFF1F3F6);
+    final hover = dark ? const Color(0xFF37383C) : const Color(0xFFE9ECF0);
+    final disabled = dark ? const Color(0xFF8A8F98) : const Color(0xFF748294);
+    TextStyle text(double size, FontWeight weight, Color color, {double? h}) =>
+        TextStyle(
+          fontFamilyFallback: cjkFontFallback,
+          fontSize: size,
+          fontWeight: weight,
+          color: color,
+          height: h,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        );
+
+    final textTheme = TextTheme(
+      displaySmall: text(48, FontWeight.w700, ink, h: 1.1),
+      headlineMedium: text(28, FontWeight.w700, ink, h: 1.2),
+      headlineSmall: text(22, FontWeight.w700, ink, h: 1.25),
+      titleLarge: text(19, FontWeight.w700, ink, h: 1.25),
+      titleMedium: text(16, FontWeight.w600, ink, h: 1.4),
+      titleSmall: text(14, FontWeight.w600, ink, h: 1.4),
+      bodyLarge: text(15, FontWeight.w400, ink, h: 1.45),
+      bodyMedium: text(14, FontWeight.w400, ink, h: 1.5),
+      bodySmall: text(12.5, FontWeight.w400, muted, h: 1.45),
+      labelLarge: text(14, FontWeight.w600, ink),
+      labelMedium: text(13, FontWeight.w500, muted, h: 1.4),
+      labelSmall: text(12, FontWeight.w500, muted),
     );
 
-    final radius = BorderRadius.circular(AppSkin.radiusCard);
+    InputBorder inputBorder(Color color, [double width = 1]) =>
+        SmoothInputBorder(
+          borderSide: BorderSide(color: color, width: width),
+        );
+
+    final controlShape = smoothShape(AppRadius.control);
+
     final theme = ThemeData(
       useMaterial3: true,
-      // 按钮/胶囊整体调小一档：去掉 Material 48 最小触摸高，
-      // ChoiceChip 与首页胶囊同高，按钮按主题档位走。
-      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      brightness: brightness,
       colorScheme: scheme,
+      brightness: brightness,
       fontFamilyFallback: cjkFontFallback,
-      scaffoldBackgroundColor: skin.background,
-      canvasColor: skin.background,
+      textTheme: textTheme,
+      scaffoldBackgroundColor: scheme.surface,
+      canvasColor: scheme.surfaceContainer,
+      dividerColor: border,
+      hoverColor: dark ? const Color(0xFF2E2F32) : const Color(0xFFF5F7FA),
+      focusColor: scheme.primary.withValues(alpha: 0.12),
+      // 全 APP 点击水波纹触感：InkWell/按钮/列表统一经典水波纹扩散，
+      // 主题色半透明，只动 Ink 绘制层不占布局、不卡滚动（120 帧）。
+      splashFactory: InkRipple.splashFactory,
+      splashColor: scheme.primary.withValues(alpha: 0.20),
+      highlightColor: scheme.primary.withValues(alpha: 0.08),
       pageTransitionsTheme: pageTransitions(television: television),
-      splashFactory: InkSparkle.splashFactory,
-      extensions: <ThemeExtension<dynamic>>[AppSkinTokens(skin)],
-      appBarTheme: AppBarTheme(
-        backgroundColor: skin.background,
-        foregroundColor: skin.primaryText,
-        surfaceTintColor: Colors.transparent,
-        scrolledUnderElevation: 0,
-        centerTitle: false,
-        systemOverlayStyle: systemBars(brightness),
-      ),
-      dividerTheme: DividerThemeData(
-        color: skin.divider,
-        space: 1,
-        thickness: 1,
+      searchBarTheme: SearchBarThemeData(
+        backgroundColor: WidgetStatePropertyAll(
+          scheme.surfaceContainer.withValues(alpha: .55),
+        ),
+        elevation: const WidgetStatePropertyAll(0),
+        shape: WidgetStatePropertyAll(smoothShape(14)),
+        padding: const WidgetStatePropertyAll(
+          EdgeInsets.symmetric(horizontal: 16),
+        ),
+        constraints: const BoxConstraints(minHeight: 48),
+        textStyle: WidgetStatePropertyAll(textTheme.bodyLarge),
+        hintStyle: WidgetStatePropertyAll(
+          textTheme.bodyLarge?.copyWith(color: disabled),
+        ),
       ),
       cardTheme: CardThemeData(
-        color: skin.card,
-        surfaceTintColor: Colors.transparent,
+        color: scheme.surfaceContainer,
         elevation: 0,
         margin: EdgeInsets.zero,
-        shape: RoundedRectangleBorder(
-          borderRadius: radius,
-          side: BorderSide(color: skin.border),
-        ),
-      ),
-      dialogTheme: DialogThemeData(
-        backgroundColor: skin.cardStrong,
         surfaceTintColor: Colors.transparent,
-        elevation: 0,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppSkin.radiusSheet),
-        ),
-        titleTextStyle: TextStyle(
-          fontSize: 20,
-          fontWeight: FontWeight.w800,
-          letterSpacing: -0.4,
-          color: skin.primaryText,
-        ),
-        contentTextStyle: TextStyle(
-          fontSize: 14,
-          height: 1.55,
-          color: skin.secondaryText,
-        ),
+        shadowColor: Colors.transparent,
+        shape: smoothShape(AppRadius.card),
       ),
       bottomSheetTheme: BottomSheetThemeData(
-        backgroundColor: skin.cardStrong,
-        modalBackgroundColor: skin.cardStrong,
+        backgroundColor: scheme.surfaceContainerLow,
         surfaceTintColor: Colors.transparent,
+        shape: const RoundedSuperellipseBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+        ),
+        showDragHandle: true,
+        dragHandleColor: border,
+        dragHandleSize: const Size(36, 4),
+      ),
+      dividerTheme: DividerThemeData(color: border, thickness: .6, space: .6),
+      appBarTheme: AppBarTheme(
+        backgroundColor: scheme.surface,
+        foregroundColor: ink,
         elevation: 0,
-        showDragHandle: false,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(
-            top: Radius.circular(AppSkin.radiusSheet),
-          ),
+        scrolledUnderElevation: 0,
+        surfaceTintColor: Colors.transparent,
+        centerTitle: false,
+        titleTextStyle: textTheme.titleLarge,
+        systemOverlayStyle: systemBars(brightness),
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: scheme.surfaceContainer,
+        surfaceTintColor: Colors.transparent,
+        shape: smoothShape(AppRadius.card),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+        actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        titleTextStyle: textTheme.titleLarge,
+        contentTextStyle: textTheme.bodyMedium,
+      ),
+      textSelectionTheme: TextSelectionThemeData(
+        cursorColor: scheme.primary,
+        selectionColor: scheme.primary.withValues(alpha: 0.24),
+        selectionHandleColor: scheme.primary,
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        isDense: true,
+        filled: true,
+        fillColor: field,
+        hoverColor: hover,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 14,
+          vertical: 11,
         ),
-      ),
-      snackBarTheme: SnackBarThemeData(
-        backgroundColor: skin.cardStrong,
-        contentTextStyle: TextStyle(fontSize: 14, color: skin.primaryText),
-        elevation: 0,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppSkin.radiusControl),
+        border: inputBorder(Colors.transparent, 1.5),
+        enabledBorder: inputBorder(Colors.transparent, 1.5),
+        focusedBorder: inputBorder(scheme.primary, 1.5),
+        errorBorder: inputBorder(scheme.error, 1.5),
+        focusedErrorBorder: inputBorder(scheme.error, 1.5),
+        disabledBorder: inputBorder(Colors.transparent, 1.5),
+        hintStyle: textTheme.bodyMedium?.copyWith(color: disabled),
+        suffixStyle: textTheme.bodyMedium?.copyWith(color: muted),
+        errorStyle: textTheme.bodySmall?.copyWith(
+          color: scheme.error,
+          fontSize: 12,
         ),
-        behavior: SnackBarBehavior.floating,
+        errorMaxLines: 2,
       ),
-      sliderTheme: SliderThemeData(
-        trackHeight: 4,
-        activeTrackColor: scheme.primary,
-        inactiveTrackColor: skin.primaryText.withValues(alpha: 0.16),
-        thumbColor: Colors.white,
-        overlayColor: Colors.transparent,
-        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 10),
-        overlayShape: SliderComponentShape.noOverlay,
-        trackShape: const RoundedRectSliderTrackShape(),
-        showValueIndicator: ShowValueIndicator.never,
-      ),
-      switchTheme: SwitchThemeData(
-        thumbColor: const WidgetStatePropertyAll(Colors.white),
-        trackColor: WidgetStateProperty.resolveWith(
-          (states) => states.contains(WidgetState.selected)
-              ? skin.switchOn
-              : skin.chipFill,
-        ),
-        trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
-      ),
-      // 按钮毛玻璃（写死）：主要/胶囊/图标按钮统一半透明填充+细描边，
-      // 形状与尺寸保留 Material 现有形态；列表小按钮不挂实时模糊，
-      // 真模糊只在浮层/顶栏/播放器少量按钮（GlassBackdrop）。
-      // 文字按钮保持透明底（行内动作），只统一前景与焦点反馈。
-      // 中按钮统一一档：高 40 / 字 14 w600 / 内边距 18，
-      // Filled/Outlined/Text 同尺寸，对话框成对按钮不再一大一小。
       filledButtonTheme: FilledButtonThemeData(
-        style: glassButtonStyle(
-          brightness: brightness,
-          primary: true,
-          shape: const StadiumBorder(),
-          padding: const EdgeInsets.symmetric(
-            horizontal: V3.mediumButtonPaddingH,
-          ),
-          minimumSize: const Size(0, V3.mediumButtonHeight),
-          textStyle: const TextStyle(
-            fontSize: V3.fontMediumButton,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
+        style: FilledButton.styleFrom(
+          shape: controlShape,
+          minimumSize: const Size(0, 44),
+          backgroundColor: scheme.primary,
+          foregroundColor: scheme.onPrimary,
+          textStyle: textTheme.labelLarge,
+          elevation: 0,
+        ).copyWith(overlayColor: overlay(scheme.onPrimary)),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
-        style: glassButtonStyle(
-          brightness: brightness,
-          shape: const StadiumBorder(),
-          padding: const EdgeInsets.symmetric(
-            horizontal: V3.mediumButtonPaddingH,
-          ),
-          minimumSize: const Size(0, V3.mediumButtonHeight),
-          textStyle: const TextStyle(
-            fontSize: V3.fontMediumButton,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      ),
-      iconButtonTheme: IconButtonThemeData(
-        style: glassButtonStyle(
-          brightness: brightness,
-          shape: const CircleBorder(),
-          padding: const EdgeInsets.all(8),
-          minimumSize: const Size.square(V3.headerCircleSize),
-        ).copyWith(iconSize: const WidgetStatePropertyAll(20)),
+        style: OutlinedButton.styleFrom(
+          shape: controlShape,
+          minimumSize: const Size(0, 44),
+          side: BorderSide(color: scheme.outline),
+          foregroundColor: ink,
+          textStyle: textTheme.labelLarge,
+        ).copyWith(overlayColor: overlay(ink)),
       ),
       textButtonTheme: TextButtonThemeData(
         style: ButtonStyle(
-          shape: const WidgetStatePropertyAll(StadiumBorder()),
+          shape: WidgetStatePropertyAll(controlShape),
+          minimumSize: const WidgetStatePropertyAll(Size(0, 44)),
           padding: const WidgetStatePropertyAll(
-            EdgeInsets.symmetric(horizontal: V3.mediumButtonPaddingH),
+            EdgeInsets.symmetric(horizontal: 12),
           ),
-          minimumSize: const WidgetStatePropertyAll(
-            Size(0, V3.mediumButtonHeight),
+          textStyle: WidgetStatePropertyAll(
+            textTheme.labelLarge?.copyWith(fontSize: 13.5),
           ),
-          textStyle: const WidgetStatePropertyAll(
-            TextStyle(
-              fontSize: V3.fontMediumButton,
-              fontWeight: FontWeight.w600,
-            ),
+          foregroundColor: WidgetStateProperty.resolveWith(
+            (s) => s.contains(WidgetState.disabled) ? disabled : scheme.primary,
           ),
-          foregroundColor: WidgetStatePropertyAll(skin.primaryText),
-          overlayColor: WidgetStateProperty.resolveWith(
-            (states) => skin.primaryText.withValues(
-              alpha: states.contains(WidgetState.focused) ? 0.14 : 0.08,
-            ),
+          iconColor: WidgetStateProperty.resolveWith(
+            (s) => s.contains(WidgetState.disabled) ? disabled : scheme.primary,
           ),
+          iconSize: const WidgetStatePropertyAll(16),
+          overlayColor: overlay(scheme.primary),
+        ),
+      ),
+      iconButtonTheme: IconButtonThemeData(
+        style: ButtonStyle(
+          shape: WidgetStatePropertyAll(controlShape),
+          minimumSize: const WidgetStatePropertyAll(Size(40, 40)),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          foregroundColor: WidgetStateProperty.resolveWith(
+            (s) => s.contains(WidgetState.disabled) ? disabled : ink,
+          ),
+          overlayColor: overlay(ink),
+        ),
+      ),
+      switchTheme: SwitchThemeData(
+        trackOutlineColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected)
+              ? scheme.primary
+              : scheme.outline,
+        ),
+        trackColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected)
+              ? scheme.primary
+              : scheme.surfaceContainerHighest,
+        ),
+        thumbColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected) ? scheme.onPrimary : muted,
+        ),
+        overlayColor: overlay(scheme.primary),
+      ),
+      radioTheme: RadioThemeData(
+        fillColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected) ? scheme.primary : muted,
+        ),
+        overlayColor: overlay(scheme.primary),
+      ),
+      menuTheme: MenuThemeData(
+        style: MenuStyle(
+          backgroundColor: WidgetStatePropertyAll(scheme.navBar),
+          surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+          elevation: const WidgetStatePropertyAll(3),
+          shadowColor: WidgetStatePropertyAll(
+            Colors.black.withValues(alpha: 0.35),
+          ),
+          shape: WidgetStatePropertyAll(smoothShape(AppRadius.item)),
+          padding: const WidgetStatePropertyAll(EdgeInsets.all(6)),
+        ),
+      ),
+      menuButtonTheme: MenuButtonThemeData(
+        style: ButtonStyle(
+          shape: WidgetStatePropertyAll(controlShape),
+          minimumSize: const WidgetStatePropertyAll(Size(0, 44)),
+          padding: const WidgetStatePropertyAll(
+            EdgeInsets.symmetric(horizontal: 12),
+          ),
+          textStyle: WidgetStatePropertyAll(textTheme.bodyMedium),
+          foregroundColor: WidgetStatePropertyAll(ink),
+          iconColor: WidgetStatePropertyAll(muted),
+          overlayColor: overlay(ink),
+        ),
+      ),
+      tooltipTheme: TooltipThemeData(
+        waitDuration: const Duration(milliseconds: 300),
+        textStyle: textTheme.bodySmall?.copyWith(
+          color: scheme.surfaceContainer,
+        ),
+        decoration: ShapeDecoration(
+          color: ink,
+          shape: smoothShape(AppRadius.tag),
         ),
       ),
       chipTheme: ChipThemeData(
-        backgroundColor: GlassButtonTokens.fill(brightness),
-        selectedColor: GlassButtonTokens.primaryFill(brightness),
-        labelStyle: TextStyle(
-          color: GlassButtonTokens.foreground(brightness),
-          fontSize: V3.fontChip,
-          fontWeight: FontWeight.w600,
-        ),
-        padding: const EdgeInsets.symmetric(
-          horizontal: V3.chipPaddingH,
-          vertical: V3.chipPaddingV,
-        ),
-        // 去掉 Material 默认 labelPadding 与 48 最小触摸高，
-        // ChoiceChip 与首页 GlassChip 同高同宽，不再大一圈。
-        labelPadding: EdgeInsets.zero,
-        secondaryLabelStyle: TextStyle(
-          color: GlassButtonTokens.primaryForeground(brightness),
-          fontSize: V3.fontChip,
-          fontWeight: FontWeight.w600,
-        ),
-        side: GlassButtonTokens.side(brightness),
-        shape: const StadiumBorder(),
+        backgroundColor: scheme.surfaceContainerHighest.withValues(alpha: .55),
+        selectedColor: scheme.primary.withValues(alpha: .14),
+        disabledColor: scheme.surfaceContainerHighest.withValues(alpha: .3),
+        side: BorderSide(color: border.withValues(alpha: .55), width: .6),
+        shape: smoothShape(8),
         showCheckmark: false,
+        labelStyle: textTheme.labelMedium?.copyWith(color: ink),
+        secondaryLabelStyle: textTheme.labelMedium?.copyWith(
+          color: scheme.primary,
+          fontWeight: FontWeight.w700,
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       ),
       segmentedButtonTheme: SegmentedButtonThemeData(
         style: ButtonStyle(
+          shape: WidgetStatePropertyAll(smoothShape(AppRadius.control)),
+          side: WidgetStatePropertyAll(BorderSide(color: border)),
           backgroundColor: WidgetStateProperty.resolveWith(
-            (states) => states.contains(WidgetState.selected)
-                ? GlassButtonTokens.primaryFill(brightness)
-                : GlassButtonTokens.fill(brightness),
+            (s) => s.contains(WidgetState.selected)
+                ? scheme.primary.withValues(alpha: .14)
+                : Colors.transparent,
           ),
           foregroundColor: WidgetStateProperty.resolveWith(
-            (states) => states.contains(WidgetState.selected)
-                ? GlassButtonTokens.primaryForeground(brightness)
-                : GlassButtonTokens.foreground(brightness),
+            (s) => s.contains(WidgetState.selected) ? scheme.primary : muted,
           ),
-          side: WidgetStateProperty.resolveWith(
-            (states) => states.contains(WidgetState.focused)
-                ? GlassButtonTokens.focusedSide(brightness)
-                : GlassButtonTokens.side(brightness),
-          ),
-          shape: const WidgetStatePropertyAll(StadiumBorder()),
-          padding: const WidgetStatePropertyAll(
-            EdgeInsets.symmetric(
-              horizontal: V3.chipPaddingH,
-              vertical: V3.chipPaddingV,
-            ),
-          ),
-          minimumSize: const WidgetStatePropertyAll(Size(0, V3.chipHeight)),
-          textStyle: const WidgetStatePropertyAll(
-            TextStyle(fontSize: V3.fontChip, fontWeight: FontWeight.w600),
-          ),
-          visualDensity: VisualDensity.compact,
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          textStyle: WidgetStatePropertyAll(textTheme.labelLarge),
+          overlayColor: overlay(scheme.primary),
         ),
       ),
-      iconTheme: IconThemeData(color: skin.primaryText, size: 22),
+      tabBarTheme: TabBarThemeData(
+        dividerColor: Colors.transparent,
+        indicator: UnderlineTabIndicator(
+          borderSide: BorderSide(color: scheme.primary, width: 3),
+          borderRadius: BorderRadius.circular(2),
+          insets: const EdgeInsets.symmetric(horizontal: 14),
+        ),
+        labelColor: ink,
+        unselectedLabelColor: muted,
+        labelStyle: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+        unselectedLabelStyle: textTheme.titleSmall,
+        overlayColor: overlay(ink),
+      ),
       listTileTheme: ListTileThemeData(
-        iconColor: skin.secondaryText,
-        textColor: skin.primaryText,
-        titleTextStyle: TextStyle(
-          fontSize: V3.fontCardTitle,
-          fontWeight: FontWeight.w600,
-          color: skin.primaryText,
+        iconColor: muted,
+        textColor: ink,
+        titleTextStyle: textTheme.titleSmall,
+        subtitleTextStyle: textTheme.bodySmall,
+        shape: smoothShape(AppRadius.item),
+        minTileHeight: 52,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+        horizontalTitleGap: 12,
+        minVerticalPadding: 8,
+      ),
+      progressIndicatorTheme: ProgressIndicatorThemeData(
+        color: scheme.primary,
+        linearTrackColor: scheme.primary.withValues(alpha: .14),
+        circularTrackColor: scheme.primary.withValues(alpha: .14),
+        strokeWidth: 3,
+      ),
+      sliderTheme: SliderThemeData(
+        activeTrackColor: scheme.primary,
+        inactiveTrackColor: border,
+        thumbColor: scheme.primary,
+        overlayColor: scheme.primary.withValues(alpha: .12),
+        trackHeight: 4,
+        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 9),
+        overlayShape: const RoundSliderOverlayShape(overlayRadius: 18),
+      ),
+      snackBarTheme: SnackBarThemeData(
+        behavior: SnackBarBehavior.floating,
+        insetPadding: const EdgeInsets.fromLTRB(24, 4, 24, 12),
+        backgroundColor: scheme.surfaceContainer,
+        contentTextStyle: textTheme.bodyMedium?.copyWith(
+          fontWeight: FontWeight.w500,
         ),
-        subtitleTextStyle: TextStyle(
-          fontSize: V3.fontCardSub,
-          color: skin.secondaryText,
-        ),
-      ),
-    );
-
-    final titled = theme.copyWith(
-      textTheme: _typography(theme.textTheme, skin),
-      appBarTheme: theme.appBarTheme.copyWith(
-        titleTextStyle: TextStyle(
-          fontSize: 20,
-          fontWeight: FontWeight.w800,
-          letterSpacing: -0.5,
-          color: skin.primaryText,
-        ),
-      ),
-      navigationBarTheme: NavigationBarThemeData(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        indicatorColor: Colors.transparent,
-        labelTextStyle: WidgetStateProperty.resolveWith((states) {
-          final selected = states.contains(WidgetState.selected);
-          return TextStyle(
-            fontSize: 12,
-            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-            color: selected ? skin.primaryText : skin.tertiaryText,
-          );
-        }),
-      ),
-    );
-    return television ? _television(titled) : titled;
-  }
-
-  /// V3（新版界面）固定深色主题：背景/表面/描边全部取设计 Token，
-  /// 不参与浅色、色板、纯黑开关；浅色切 V3 时由 app.dart 强制 dark。
-  static ThemeData buildV3(bool television) {
-    final base = build(
-      const Color(0xFF8B5CF6),
-      Brightness.dark,
-      television: television,
-    );
-    final radius = BorderRadius.circular(V3.radiusCard);
-    return base.copyWith(
-      colorScheme: V3.scheme(),
-      scaffoldBackgroundColor: V3.bgPrimary,
-      canvasColor: V3.bgPrimary,
-      dividerTheme: const DividerThemeData(
-        color: V3.borderDefault,
-        space: 1,
-        thickness: 1,
-      ),
-      appBarTheme: base.appBarTheme.copyWith(
-        backgroundColor: V3.bgPrimary,
-        foregroundColor: V3.textPrimary,
-      ),
-      cardTheme: base.cardTheme.copyWith(
-        color: V3.bgSecondary,
+        actionTextColor: scheme.primary,
+        closeIconColor: scheme.onSurfaceVariant,
         shape: RoundedRectangleBorder(
-          borderRadius: radius,
-          side: const BorderSide(color: V3.borderDefault),
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: border, width: .6),
         ),
-      ),
-      dialogTheme: base.dialogTheme.copyWith(backgroundColor: V3.bgTertiary),
-      bottomSheetTheme: base.bottomSheetTheme.copyWith(
-        backgroundColor: V3.bgSecondary,
-        modalBackgroundColor: V3.bgSecondary,
-      ),
-      snackBarTheme: base.snackBarTheme.copyWith(
-        backgroundColor: V3.bgTertiary,
-        contentTextStyle: const TextStyle(fontSize: 14, color: V3.textPrimary),
-      ),
-      navigationBarTheme: base.navigationBarTheme.copyWith(
-        labelTextStyle: WidgetStateProperty.resolveWith((states) {
-          final selected = states.contains(WidgetState.selected);
-          return TextStyle(
-            fontSize: 12,
-            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-            color: selected ? V3.textPrimary : V3.textTertiary,
-          );
-        }),
+        elevation: 0,
       ),
     );
-  }
-
-  /// 排版纪律：靠字重和字距分层次，不靠字号突变。
-  static TextTheme _typography(TextTheme base, AppSkin skin) {
-    return base.copyWith(
-      displayLarge: base.displayLarge?.copyWith(
-        fontWeight: FontWeight.w700,
-        letterSpacing: -1.2,
-      ),
-      displayMedium: base.displayMedium?.copyWith(
-        fontWeight: FontWeight.w700,
-        letterSpacing: -1.0,
-      ),
-      headlineLarge: base.headlineLarge?.copyWith(
-        fontWeight: FontWeight.w700,
-        letterSpacing: -0.8,
-      ),
-      headlineMedium: base.headlineMedium?.copyWith(
-        fontWeight: FontWeight.w700,
-        letterSpacing: -0.6,
-      ),
-      headlineSmall: base.headlineSmall?.copyWith(
-        fontSize: 20,
-        fontWeight: FontWeight.w800,
-        letterSpacing: -0.6,
-      ),
-      titleLarge: base.titleLarge?.copyWith(
-        fontSize: 20,
-        fontWeight: FontWeight.w800,
-        letterSpacing: -0.6,
-      ),
-      titleMedium: base.titleMedium?.copyWith(
-        fontSize: 15,
-        fontWeight: FontWeight.w600,
-        letterSpacing: -0.4,
-      ),
-      titleSmall: base.titleSmall?.copyWith(
-        fontSize: 14,
-        fontWeight: FontWeight.w600,
-      ),
-      bodyLarge: base.bodyLarge?.copyWith(fontSize: 14, height: 1.55),
-      bodyMedium: base.bodyMedium?.copyWith(fontSize: 14, height: 1.5),
-      bodySmall: base.bodySmall?.copyWith(
-        fontSize: 12,
-        height: 1.45,
-        color: skin.secondaryText,
-      ),
-      labelLarge: base.labelLarge?.copyWith(
-        fontSize: V3.fontChip,
-        fontWeight: FontWeight.w600,
-      ),
-      labelMedium: base.labelMedium?.copyWith(
-        fontSize: 12,
-        color: skin.tertiaryText,
-      ),
-      labelSmall: base.labelSmall?.copyWith(
-        fontSize: 11,
-        fontWeight: FontWeight.w600,
-        color: skin.tertiaryText,
-      ),
-    );
+    return television ? _television(theme) : theme;
   }
 
   static ThemeData _television(ThemeData theme) {
@@ -516,38 +580,17 @@ abstract final class AppTheme {
             ? colors.onSurface.withValues(alpha: 0.12)
             : null,
       ),
-      minimumSize: const WidgetStatePropertyAll(Size(48, 44)),
+      minimumSize: const WidgetStatePropertyAll(Size(52, 48)),
     );
-    // TV 只叠加焦点反馈与最小尺寸，合并而非覆盖按钮毛玻璃主题。
-    ButtonStyle merged(ButtonStyle? base) =>
-        base == null ? button : base.merge(button);
     return theme.copyWith(
-      chipTheme: theme.chipTheme.copyWith(
-        labelStyle: theme.chipTheme.labelStyle?.copyWith(
-          fontSize: V3.fontChipTv,
-        ),
-        secondaryLabelStyle: theme.chipTheme.secondaryLabelStyle?.copyWith(
-          fontSize: V3.fontChipTv,
-        ),
-        padding: const EdgeInsets.symmetric(
-          horizontal: V3.chipPaddingHTv,
-          vertical: V3.chipPaddingVTv,
-        ),
-      ),
+      // 电视遥控焦点操作不需要水波纹，避免焦点移动时满屏波纹。
+      splashFactory: NoSplash.splashFactory,
       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
       focusColor: colors.primary.withValues(alpha: 0.16),
-      iconButtonTheme: IconButtonThemeData(
-        style: merged(theme.iconButtonTheme.style),
-      ),
-      filledButtonTheme: FilledButtonThemeData(
-        style: merged(theme.filledButtonTheme.style),
-      ),
-      outlinedButtonTheme: OutlinedButtonThemeData(
-        style: merged(theme.outlinedButtonTheme.style),
-      ),
-      textButtonTheme: TextButtonThemeData(
-        style: merged(theme.textButtonTheme.style),
-      ),
+      iconButtonTheme: IconButtonThemeData(style: button),
+      filledButtonTheme: FilledButtonThemeData(style: button),
+      outlinedButtonTheme: OutlinedButtonThemeData(style: button),
+      textButtonTheme: TextButtonThemeData(style: button),
     );
   }
 }

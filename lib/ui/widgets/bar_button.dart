@@ -1,54 +1,49 @@
 import 'package:flutter/material.dart';
 
-import '../theme/app_skin.dart';
-import '../theme/glass_surface.dart';
-import '../v3/v3_tokens.dart';
+import '../app_scope.dart';
 import 'focus_ring.dart';
-import 'group_card.dart';
 
-/// 顶部圆形图标钮（短剧之家标志件）：深色黑 40% 圆底 + 白图标 + 细描边，
-/// 浅色米黄玻璃圆底。TV 焦点环与放大由 [FocusRing] 保留。
+enum BarAppearance { standard, plain }
+
 class BarButton extends StatelessWidget {
   const BarButton({
     super.key,
     required this.icon,
+    this.appearance = BarAppearance.standard,
     required this.tooltip,
     required this.onPressed,
-    this.size = V3.headerCircleSize,
   });
   final IconData icon;
+  final BarAppearance appearance;
   final String tooltip;
   final VoidCallback? onPressed;
 
-  /// 默认与首页顶栏圆钮同尺寸；分类行等矮行可传小一号。
-  final double size;
-
   @override
   Widget build(BuildContext context) {
-    final skin = appSkinOf(context);
-    final dark = glassDarkOf(context);
-    // 与首页 V3CircleButton 同尺寸，顶栏圆钮不分叉。
-    final size = this.size;
+    final colors = Theme.of(context).colorScheme;
+    final television = AppScope.of(context).television;
+    final standard = appearance == BarAppearance.standard;
+    // plain（含搜索）：无背景，图标与其它按键同色、随深浅色变。
     return FocusRing(
       radius: 999,
-      child: GlassBackdrop(
-        radius: size / 2,
-        child: IconButton(
-          tooltip: tooltip,
-          onPressed: onPressed,
-          icon: Icon(icon, size: size * 0.5),
-          style: IconButton.styleFrom(
-            fixedSize: Size.square(size),
-            minimumSize: Size.square(size),
-            backgroundColor: dark
-                ? V3.circleButton
-                : skin.chipFill.withValues(alpha: 0.62),
-            foregroundColor: dark ? V3.textPrimary : skin.primaryText,
-            disabledForegroundColor: (dark ? V3.textPrimary : skin.primaryText)
-                .withValues(alpha: 0.4),
-            side: BorderSide(color: dark ? V3.glassCardBorder : skin.border),
-            shape: const CircleBorder(),
-          ),
+      child: IconButton(
+        tooltip: tooltip,
+        onPressed: onPressed,
+        icon: Icon(icon, size: television ? 20 : standard ? 22 : 23),
+        style: IconButton.styleFrom(
+          fixedSize: television ? const Size.square(40) : null,
+          minimumSize: television ? const Size.square(40) : null,
+          shape: standard ? null : const CircleBorder(),
+          backgroundColor: switch (appearance) {
+            BarAppearance.standard =>
+              television
+                  ? colors.surfaceContainerHigh
+                  : colors.surfaceContainer,
+            BarAppearance.plain => Colors.transparent,
+          },
+          foregroundColor: television || !standard
+              ? colors.onSurface
+              : colors.onSurfaceVariant,
         ),
       ),
     );

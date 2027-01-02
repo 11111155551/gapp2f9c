@@ -5,7 +5,6 @@ import '../../local_store.dart';
 import '../../module_updates.dart';
 import '../app_scope.dart';
 import '../widgets/focus_ring.dart';
-import 'module_auth.dart';
 import 'module_install.dart';
 
 var _checked = false;
@@ -17,11 +16,8 @@ Future<void> checkModuleUpdatesAtStartup(
   BuildContext context,
   LocalStore store,
 ) async {
-  bool allowed() =>
-      context.mounted &&
-      store.profile.admin &&
-      !store.locked &&
-      store.checkUpdates;
+  // 站源模块更新提醒独立保留，不再受已删除的 App 检查更新开关控制。
+  bool allowed() => context.mounted && store.profile.admin && !store.locked;
   if (_checked || _checking || !allowed()) return;
   _checking = true;
   final epoch = store.profileEpoch;
@@ -104,7 +100,6 @@ Future<void> checkModuleUpdatesAtStartup(
     if (choice == _ModuleUpdateChoice.ignore) {
       await preferences.ignore(updates);
     } else if (choice == _ModuleUpdateChoice.update) {
-      if (!await requireModuleAuth(context, store)) return;
       messenger.showSnackBar(
         SnackBar(content: Text(tr('正在更新 {0} 个站源', [updates.length]))),
       );

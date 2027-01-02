@@ -10,73 +10,42 @@ import '../../models.dart';
 import '../../playback_session.dart';
 import 'playback_sheets.dart';
 import 'player_surface.dart' show formatClock;
+import '../widgets/page_header.dart';
 
-/// DLNA 投屏：iOS 已放开。明文直链由投影仪直连（可离开前台）；
-/// 加密/走代理/带防盗签的片走本机中转，需保持应用前台。
-bool get castSupported => true;
-
-/// iOS 系统 AirPlay / 外接输出路由按钮（原生 AVRoutePickerView 平台视图）。
-/// 点击弹出系统输出设备选择器，可选投影仪 / 电视 / 音箱；安卓不提供，
-/// 安卓走下方 DLNA 设备列表。
-Widget airPlayRouteButton() => Platform.isIOS
-    ? const SizedBox(
-        width: 44,
-        height: 44,
-        child: UiKitView(
-          viewType: 'duanju/airplay_route',
-          layoutDirection: TextDirection.ltr,
-        ),
-      )
-    : const SizedBox.shrink();
+bool get castSupported => !Platform.isIOS;
 
 Future<void> startCast(BuildContext context, PlaybackSession session) async {
-  // 注意：这里不能无条件暂停本机播放器。
-  // AirPlay 靠本机播放器实时推流到投影，暂停会导致外部无视频流；
-  // DLNA 直推在选中设备、投影开始拉流后，由 CastPage 暂停本机。
+  session.pause();
   final navigator = Navigator.of(context);
   CastDevice? picked;
-  // 横屏屏高是短边，弹层高度按自适应上限：内容少就跟着内容收缩，内容超长整段可滚，
-  // 不再锁死固定高度把设备条目挤出可视区。
-  final tall = MediaQuery.orientationOf(context) == Orientation.landscape ? 0.95 : 0.75;
   await showPlayerSheet(
     context,
     (context) => _CastDevices(
       repository: session.repository,
-      session: session,
       onPick: (device) {
         picked = device;
         Navigator.pop(context);
       },
     ),
-    fitContent: true,
-    heightFactor: tall,
   );
   final device = picked;
   if (device == null || !navigator.mounted) return;
-  final result = await navigator.push<(int, double, bool)>(
+  final result = await navigator.push<(int, double)>(
     MaterialPageRoute(
       builder: (_) => CastPage(session: session, device: device),
     ),
   );
   if (result == null) return;
-  final (index, position, resumeLocal) = result;
-  if (resumeLocal) {
-    // 投屏失败回退：直接在本机接着播，不让用户自己再点播放。
-    unawaited(session.play(index, position: position));
-  } else if (index != session.index ||
+  final (index, position) = result;
+  if (index != session.index ||
       (position - session.currentPosition).abs() > 2) {
     unawaited(session.play(index, position: position, playWhenReady: false));
   }
 }
 
 class _CastDevices extends StatefulWidget {
-  const _CastDevices({
-    required this.repository,
-    required this.session,
-    required this.onPick,
-  });
+  const _CastDevices({required this.repository, required this.onPick});
   final AppRepository repository;
-  final PlaybackSession session;
   final ValueChanged<CastDevice> onPick;
 
   @override
@@ -102,11 +71,7 @@ class _CastDevicesState extends State<_CastDevices> {
     });
     try {
       final devices = await widget.repository.castDevices();
-      if (mounted) {
-        setState(() {
-          _devices = devices;
-        });
-      }
+      if (mounted) setState(() => _devices = devices);
     } catch (error) {
       if (mounted) setState(() => _error = '$error');
     }
@@ -119,36 +84,6 @@ class _CastDevicesState extends State<_CastDevices> {
       child: Text(text, textAlign: TextAlign.center),
     ),
   );
-
-  Widget _deviceBlock() {
-    if (_searching) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          spacing: 16,
-          children: [
-            const CircularProgressIndicator(),
-            Text(tr('正在搜索同一 Wi-Fi 下的电视或盒子…')),
-          ],
-        ),
-      );
-    }
-    if (_error != null) return _message(_error!);
-    if (_devices.isEmpty) {
-      return _message(tr('没有找到可投屏的设备。\n请确认电视或盒子已开机，并且和本机连着同一个 Wi-Fi，然后重新搜索。'));
-    }
-    return Column(
-      children: [
-        for (final device in _devices)
-          ListTile(
-            leading: const Icon(Icons.tv_rounded),
-            title: Text(device.name),
-            onTap: () => widget.onPick(device),
-          ),
-      ],
-    );
-  }
 
   @override
   Widget build(BuildContext context) => Column(
@@ -169,30 +104,23 @@ class _CastDevicesState extends State<_CastDevices> {
           ),
         ],
       ),
-      Flexible(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(0, 4, 0, 20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (Platform.isIOS)
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 4,
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(tr('AirPlay 投到电视/投影仪')),
-                      airPlayRouteButton(),
-                    ],
-                  ),
-                ),
-              _deviceBlock(),
-            ],
-          ),
-        ),
+      Expanded(
+        child: _searching
+            ? const Center(child: CircularProgressIndicator())
+            : _error != null
+            ? _message(_error!)
+            : _devices.isEmpty
+            ? _message(tr('没有找到可投屏的设备。\n请确认电视或盒子已开机，并且和本机连着同一个 Wi-Fi，然后重新搜索。'))
+            : ListView(
+                children: [
+                  for (final device in _devices)
+                    ListTile(
+                      leading: const Icon(Icons.tv_rounded),
+                      title: Text(device.name),
+                      onTap: () => widget.onPick(device),
+                    ),
+                ],
+              ),
       ),
     ],
   );
@@ -271,8 +199,6 @@ class _CastPageState extends State<CastPage> {
           position: position,
         );
         _started = true;
-        // DLNA 直推：投影已开始拉流，暂停本机避免两边同时出声。
-        _session.pause();
       } catch (error) {
         _error = '$error';
       }
@@ -398,7 +324,7 @@ class _CastPageState extends State<CastPage> {
     }
   }
 
-  Future<void> _exit({bool resumeLocal = false}) async {
+  Future<void> _exit() async {
     if (_leaving) return;
     setState(() => _leaving = true);
     _timer?.cancel();
@@ -408,7 +334,7 @@ class _CastPageState extends State<CastPage> {
     try {
       await _session.repository.castControl('stop');
     } catch (_) {}
-    if (mounted) navigator.pop((_index, _position, resumeLocal));
+    if (mounted) navigator.pop((_index, _position));
   }
 
   String get _label {
@@ -433,14 +359,14 @@ class _CastPageState extends State<CastPage> {
         final seekable = active && _duration > 0;
         final max = _duration > 0 ? _duration : 1.0;
         final shown = (_drag ?? _position).clamp(0.0, max);
-        final muted = TextStyle(fontSize: 12, color: colors.onSurfaceVariant);
+        final muted = TextStyle(fontSize: 13, color: colors.onSurfaceVariant);
         return PopScope(
           canPop: false,
           onPopInvokedWithResult: (didPop, _) {
             if (!didPop) unawaited(_exit());
           },
           child: Scaffold(
-            appBar: AppBar(
+            appBar: GlassAppBar(
               leading: BackButton(onPressed: _exit),
               title: Text(tr('投屏')),
             ),
@@ -546,52 +472,16 @@ class _CastPageState extends State<CastPage> {
                             ),
                           ],
                         ),
-                        if (_started && !_busy)
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            spacing: 8,
-                            children: [
-                              IconButton(
-                                onPressed: _leaving
-                                    ? null
-                                    : () => unawaited(_control('volumeDown')),
-                                icon: const Icon(Icons.volume_down_rounded),
-                                tooltip: tr('电视音量减小'),
-                              ),
-                              IconButton(
-                                onPressed: _leaving
-                                    ? null
-                                    : () => unawaited(_control('volumeUp')),
-                                icon: const Icon(Icons.volume_up_rounded),
-                                tooltip: tr('电视音量增大'),
-                              ),
-                              if (_error != null && _failures >= 3)
-                                TextButton.icon(
-                                  onPressed: _leaving
-                                      ? null
-                                      : () =>
-                                            _play(_index, position: _position),
-                                  icon: const Icon(Icons.refresh_rounded),
-                                  label: Text(tr('重新连接')),
-                                ),
-                            ],
-                          ),
-                        // 结束投屏只走左上返回键，不再重复放按钮。
-                        if (!_started && !_busy)
-                          FilledButton(
-                            onPressed: _leaving
-                                ? null
-                                : () => _exit(resumeLocal: true),
-                            child: Text(tr('改在本机播放')),
-                          ),
+                        FilledButton.tonal(
+                          onPressed: _leaving ? null : _exit,
+                          child: Text(tr('结束投屏')),
+                        ),
                         Text(
                           Platform.isAndroid
                               ? tr(
                                   '投屏期间可以切到后台或熄屏，但不要从最近任务里划掉应用：视频要经本机转给电视，自动下一集和观看进度也靠应用运行。',
                                 )
-                              : tr(
-                                  '明文直链由投影仪直接播放，可切后台；加密或走代理的片要经本机转发，请保持应用在前台，自动下一集和进度也靠应用运行。',
-                                ),
+                              : tr('投屏期间请保持应用运行：视频要经本机转给电视，自动下一集和观看进度也靠应用运行。'),
                           textAlign: TextAlign.center,
                           style: muted,
                         ),

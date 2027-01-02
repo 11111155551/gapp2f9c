@@ -244,9 +244,7 @@ class _MiniWindowViewState extends State<MiniWindowView> {
               _icon(
                 Icons.skip_next_rounded,
                 tr('下一集'),
-                session.hasNextOrSeason
-                    ? () => unawaited(session.next())
-                    : null,
+                session.hasNext ? () => unawaited(session.next()) : null,
               ),
             ],
           ),
@@ -320,9 +318,6 @@ class _MiniWindowViewState extends State<MiniWindowView> {
     style: IconButton.styleFrom(
       fixedSize: Size.square(size),
       padding: EdgeInsets.zero,
-      // 小窗条本身是深色面，图标保持裸面不叠玻璃圆底。
-      backgroundColor: Colors.transparent,
-      side: BorderSide.none,
     ),
   );
 

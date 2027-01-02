@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,12 +5,9 @@ import 'package:flutter/services.dart';
 import '../../app_language.dart';
 import '../../desktop_player_bindings.dart';
 import '../../local_store.dart';
-import '../../mini_edge_snap.dart';
 import '../player/player_input.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/group_card.dart';
-import '../v3/v3_tokens.dart';
-import 'boss_key_tile.dart';
 import 'settings_rows.dart';
 
 class PlayerBindingsSettings extends StatelessWidget {
@@ -54,42 +49,6 @@ class PlayerBindingsSettings extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 12,
         children: [
-          if (Platform.isWindows || Platform.isMacOS)
-            SettingsCard(
-              children: [
-                const BossKeyTile(),
-                const BossKeySwitchTile(),
-                if (Platform.isWindows)
-                  ValueListenableBuilder(
-                    valueListenable: miniEdgeSnap,
-                    builder: (context, enabled, _) => SwitchTile(
-                      title: tr('小窗贴边隐藏'),
-                      subtitle: tr('小窗拖到屏幕边缘时自动收起，鼠标移到边缘展开'),
-                      value: enabled,
-                      onChanged: (value) =>
-                          saveSetting(context, () => setMiniEdgeSnap(value)),
-                    ),
-                  ),
-                if (Platform.isWindows)
-                  ListenableBuilder(
-                    listenable: Listenable.merge([miniEdgeSnap, miniEdgePause]),
-                    builder: (context, _) => SwitchTile(
-                      title: tr('贴边自动暂停'),
-                      subtitle: miniEdgeSnap.value
-                          ? tr('小窗贴边收起时暂停播放，展开后继续')
-                          : tr('需先打开小窗贴边隐藏'),
-                      // 显示有效值：贴边关时即使存的是开，也显示关。
-                      value: miniEdgeSnap.value && miniEdgePause.value,
-                      onChanged: miniEdgeSnap.value
-                          ? (value) => saveSetting(
-                              context,
-                              () => setMiniEdgePause(value),
-                            )
-                          : null,
-                    ),
-                  ),
-              ],
-            ),
           SettingsCard(
             children: [
               for (final action in PlayerInputAction.values)
@@ -118,7 +77,7 @@ class PlayerBindingsSettings extends StatelessWidget {
                         ),
                       ),
                 icon: const Icon(Icons.restore_rounded),
-                label: Text(tr('恢复播放器默认操作')),
+                label: Text(tr('恢复默认键位')),
               ),
             ),
           ),
@@ -310,15 +269,8 @@ class _InputDialogState extends State<_InputDialog> {
                         width: double.infinity,
                         padding: const EdgeInsets.all(16),
                         decoration: BoxDecoration(
-                          color: glassDarkOf(context)
-                              ? V3.glassCard
-                              : colors.surfaceContainerHigh,
-                          border: Border.all(
-                            color: glassDarkOf(context)
-                                ? V3.glassCardBorder
-                                : colors.outline,
-                          ),
-                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: colors.outline),
+                          borderRadius: BorderRadius.circular(12),
                         ),
                         child: Text(
                           _detected == null
@@ -375,25 +327,19 @@ class _SlotCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final dark = glassDarkOf(context);
     return Material(
-      // 选中键位槽 = 白底黑字；未选 = 玻璃。点击真实切换录入槽位。
-      color: selected
-          ? (dark ? V3.pillWhite : colors.onSurface)
-          : (dark ? V3.glassCard : colors.surfaceContainerHigh),
-      borderRadius: BorderRadius.circular(16),
+      color: selected ? colors.secondaryContainer : colors.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(12),
       child: InkWell(
         onTap: onSelect,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(12),
         child: Container(
           padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
           decoration: BoxDecoration(
             border: Border.all(
-              color: selected
-                  ? Colors.transparent
-                  : (dark ? V3.glassCardBorder : colors.outlineVariant),
+              color: colors.outlineVariant,
             ),
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(12),
           ),
           child: Row(
             children: [
@@ -405,22 +351,14 @@ class _SlotCard extends StatelessWidget {
                     Text(
                       title,
                       style: theme.textTheme.labelSmall?.copyWith(
-                        color: selected
-                            ? (dark ? V3.onPillWhite : colors.surface)
-                                  .withValues(alpha: 0.65)
-                            : colors.onSurfaceVariant,
+                        color: colors.onSurfaceVariant,
                       ),
                     ),
                     Text(
                       label,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: selected
-                            ? (dark ? V3.onPillWhite : colors.surface)
-                            : null,
-                        fontWeight: FontWeight.w600,
-                      ),
+                      style: theme.textTheme.bodyMedium,
                     ),
                   ],
                 ),

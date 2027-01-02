@@ -11,7 +11,6 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../../android_exo_player.dart';
-import '../../ios_av_player.dart';
 import '../../playback_preferences.dart';
 import '../../playback_session.dart';
 import 'audio_artwork.dart';
@@ -23,30 +22,22 @@ class PlayerVideo extends StatelessWidget {
     required this.handle,
     required this.player,
     this.fit = VideoFit.auto,
-    this.visible = true,
   });
   final PlaybackHandle handle;
   final Player player;
   final VideoFit fit;
 
-  /// 小窗/PiP 显示时原播放页仍在栈里保状态，但不能再挂第二个视频面
-  /// （同一播放器两个 Surface/Texture，画面里多一层、还抢表面）：
-  /// 不可见时只留黑底，唯一视频面在小窗里。
-  final bool visible;
-
   @override
-  Widget build(BuildContext context) => !visible
-      ? const ColoredBox(color: Colors.black)
-      : StreamBuilder(
-          stream: player.stream.tracks,
-          initialData: player.state.tracks,
-          builder: (context, snapshot) {
-            final session = handle.session;
-            return session.audio || audioOnly(snapshot.requireData)
-                ? AudioArtwork(drama: session.detail.drama)
-                : _video(context);
-          },
-        );
+  Widget build(BuildContext context) => StreamBuilder(
+    stream: player.stream.tracks,
+    initialData: player.state.tracks,
+    builder: (context, snapshot) {
+      final session = handle.session;
+      return session.audio || audioOnly(snapshot.requireData)
+          ? AudioArtwork(drama: session.detail.drama)
+          : _video(context);
+    },
+  );
 
   Widget _video(BuildContext context) {
     final platform = player.platform;
@@ -58,8 +49,6 @@ class PlayerVideo extends StatelessWidget {
         player: player,
         platform: platform,
       );
-    } else if (platform is IOSAvPlayer) {
-      video = _AvVideo(platform: platform);
     } else if (controller != null) {
       video = Video(
         controller: controller,
@@ -109,39 +98,7 @@ class PlayerVideo extends StatelessWidget {
                 controller == null ||
                 !output.isFinite ||
                 output.isEmpty) {
-              if (platform is! AndroidExoPlayer) return sized;
-              return Stack(
-                fit: StackFit.expand,
-                children: [
-                  sized,
-                  StreamBuilder<List<String>>(
-                    stream: player.stream.subtitle,
-                    initialData: player.state.subtitle,
-                    builder: (context, snapshot) {
-                      final lines = snapshot.data ?? const <String>[];
-                      if (lines.isEmpty) return const SizedBox.shrink();
-                      return Positioned(
-                        left: 24,
-                        right: 24,
-                        bottom: 36,
-                        child: Text(
-                          lines.join('\n'),
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 20,
-                            height: 1.35,
-                            shadows: [
-                              Shadow(color: Colors.black, blurRadius: 6),
-                              Shadow(color: Colors.black, offset: Offset(1, 1)),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                ],
-              );
+              return sized;
             }
             return _OutputSize(
               controller: controller,
@@ -302,53 +259,6 @@ class _ExoVideoState extends State<_ExoVideo> {
         return RotatedBox(quarterTurns: (rotation ~/ 90) % 4, child: content);
       },
     );
-  }
-}
-
-class _AvVideo extends StatefulWidget {
-  const _AvVideo({required this.platform});
-
-  final IOSAvPlayer platform;
-
-  @override
-  State<_AvVideo> createState() => _AvVideoState();
-}
-
-class _AvVideoState extends State<_AvVideo> {
-  @override
-  void initState() {
-    super.initState();
-    widget.platform.textureId.addListener(_onChange);
-    widget.platform.surfaceViewId.addListener(_onChange);
-  }
-
-  @override
-  void dispose() {
-    widget.platform.textureId.removeListener(_onChange);
-    widget.platform.surfaceViewId.removeListener(_onChange);
-    super.dispose();
-  }
-
-  void _onChange() => setState(() {});
-
-  @override
-  Widget build(BuildContext context) {
-    final surfaceId = widget.platform.surfaceViewId.value;
-    if (surfaceId != null) {
-      return IgnorePointer(
-        child: UiKitView(
-          viewType: 'duanju/avplayer_view',
-          layoutDirection: TextDirection.ltr,
-          creationParams: {'playerId': surfaceId},
-          creationParamsCodec: const StandardMessageCodec(),
-        ),
-      );
-    }
-    final textureId = widget.platform.textureId.value;
-    if (textureId == null) {
-      return const ColoredBox(color: Colors.black);
-    }
-    return Texture(textureId: textureId, filterQuality: FilterQuality.low);
   }
 }
 

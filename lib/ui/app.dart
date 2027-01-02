@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -8,28 +9,26 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 
 import '../app_build.dart';
 import '../app_device.dart';
-import '../app_flavor.dart';
 import '../app_language.dart';
 import '../background_downloads.dart';
 import '../background_playback.dart';
 import '../content_translation.dart';
 import '../core_bridge.dart';
-import '../diary_service.dart';
 import '../local_store.dart';
-import '../models.dart';
-import '../remote/remote_server.dart';
+import '../page_animation.dart';
+import 'shell/page_transition.dart';
 import '../theme_color.dart';
+import '../webdav_sync.dart';
 import 'app_scope.dart';
 import 'cover_blur.dart';
-import 'detail/detail_page.dart';
 import 'device_registration.dart';
 import 'player/player_input.dart';
+import 'sections/section_switcher.dart';
 import 'shell/app_shell.dart';
 import 'terms_page.dart';
 import 'theme/app_theme.dart';
 import 'theme/motion.dart';
 import 'theme/system_color.dart';
-import 'v3/v3_tokens.dart';
 import 'users/unlock_page.dart';
 import 'widgets/focus_ring.dart';
 
@@ -40,6 +39,7 @@ class DuanjuApp extends StatefulWidget {
     this.store,
     this.bootstrapError,
     this.onRetry,
+    this.booting = false,
     this.television = false,
     this.version = '',
   });
@@ -47,6 +47,8 @@ class DuanjuApp extends StatefulWidget {
   final LocalStore? store;
   final String? bootstrapError;
   final VoidCallback? onRetry;
+  // 冷启动动画进行中：主页在遮罩下提前建好，动画结束淡出遮罩。
+  final bool booting;
   final bool television;
   final String version;
 
@@ -54,14 +56,8 @@ class DuanjuApp extends StatefulWidget {
   State<DuanjuApp> createState() => _DuanjuAppState();
 }
 
-/// 根导航器。启动阶段的对话框在 MainApp 的 context 上调用，
-/// 而 MainApp 在 MaterialApp 之上，没有 Navigator，showDialog 会
-/// 直接空指针报错（日记里每次启动的「热加载恢复失败」就是它）。
-final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
-
 class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
-  final _navigator = appNavigatorKey;
-  final _diaryObserver = _DiaryRouteObserver();
+  final _navigator = GlobalKey<NavigatorState>();
   final _traversalPolicy = ReadingOrderTraversalPolicy(
     requestFocusCallback: revealFocus,
   );
@@ -70,11 +66,12 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
   Color? _systemColor;
   int? _profileEpoch;
   var _television = false;
+  late var _bootOverlayGone = !widget.booting;
   var _phone = false;
-  (Color, bool, bool, bool)? _themeKey;
+  (Color, bool, bool)? _themeKey;
   CoverBlur? _coverBlur;
-  (bool, int)? _coverBlurKey;
   late (ThemeData, ThemeData) _themes;
+  WebDavSyncController? _webDavSync;
   final _backgroundPlayback = BackgroundPlaybackController();
   String? _syncedLanguage;
   (String, int)? _syncedIncognito;
@@ -90,12 +87,27 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
       ..addEarlyKeyEventHandler(_leaveTextField)
       ..addEarlyKeyEventHandler(_scrollPage)
       ..addLateKeyEventHandler(_escape);
+    if (widget.store case final store?) {
+      _webDavSync = WebDavSyncController(store);
+    }
     _loadSystemColor();
+  }
+
+  @override
+  void didUpdateWidget(DuanjuApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.store != widget.store) {
+      _webDavSync?.dispose();
+      _webDavSync = widget.store == null
+          ? null
+          : WebDavSyncController(widget.store!);
+    }
   }
 
   @override
   void dispose() {
     _backgroundPlayback.dispose();
+    _webDavSync?.dispose();
     FocusManager.instance
       ..removeEarlyKeyEventHandler(_blockKeyboardFocus)
       ..removeEarlyKeyEventHandler(_leaveTextField)
@@ -107,12 +119,13 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed || state == AppLifecycleState.paused) {
-      DiaryService.add('[Life] ${state == AppLifecycleState.resumed ? '回到前台' : '进入后台'}');
-    }
     _backgroundPlayback.syncAppLifecycle(state);
     if (state == AppLifecycleState.resumed) {
       _loadSystemColor();
+      _webDavSync?.onResumed();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _webDavSync?.onPaused();
     }
   }
 
@@ -358,65 +371,25 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
           translating,
           onMissingModel: store == null
               ? null
-              : () {
-                  // 模型被删/同步来的开关无模型：自动关掉要出声，
-                  // 不能让用户对着自己没动过的开关猜。
-                  unawaited(
-                    store.setTranslateContent(false).catchError((_) {}),
-                  );
-                  final context = _navigator.currentContext;
-                  if (context != null) {
-                    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                      SnackBar(
-                        content: Text(tr('翻译模型不存在，已关闭「翻译站源内容」，可在设置中重新开启下载')),
-                      ),
-                    );
-                  }
-                },
+              : () => unawaited(
+                  store.setTranslateContent(false).catchError((_) {}),
+                ),
         ),
       );
     }
     _resetRoutes(store);
-    final formFactor = isTelevisionFlavor
-        ? FormFactor.television
-        : switch (store?.displayMode) {
-            'television' => FormFactor.television,
-            'phone' => FormFactor.phone,
-            'pad' => FormFactor.pad,
-            'window' => desktopPlatform ? FormFactor.window : FormFactor.pad,
-            _ => widget.television ? FormFactor.television : null,
-          };
+    final formFactor = switch (store?.displayMode) {
+      'television' => FormFactor.television,
+      'phone' => FormFactor.phone,
+      'pad' => FormFactor.pad,
+      'window' => desktopPlatform ? FormFactor.window : FormFactor.pad,
+      _ => widget.television ? FormFactor.television : null,
+    };
     final television = formFactor == FormFactor.television;
     if (television != _television) {
       unawaited(AppDevice.setTelevisionMode(television));
     }
     _television = television;
-    // 手机遥控接收：电视模式自动开启（遥控页可关），推剧走详情自动播放。
-    WidgetsBinding.instance.addPostFrameCallback(
-      (_) => unawaited(
-        RemoteReceiver.instance.sync(
-          store: store,
-          television: television,
-          openDrama: store == null
-              ? null
-              : (Drama drama) async {
-                  final navigator = _navigator.currentState;
-                  if (navigator == null || store.locked) return;
-                  unawaited(
-                    navigator.push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => DetailPage(
-                          store: store,
-                          drama: drama,
-                          autoplay: true,
-                        ),
-                      ),
-                    ),
-                  );
-                },
-        ),
-      ),
-    );
     if (_backgroundPlayback.active) {
       final locked =
           store == null || store.locked || store.acceptedTerms < termsVersion;
@@ -430,37 +403,28 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
       );
     }
     if (store != null) {
-      // 关掉「显示模糊按钮」即清掉当前模糊态，重新打开按开屏设置
-      // 起步；否则旧的手动模糊会在重开按钮时无声复活。换用户同理。
-      final key = (store.blurCoversButton, store.profileEpoch);
-      if (key != _coverBlurKey) {
-        _coverBlurKey = key;
-        _coverBlur = store.blurCoversButton
-            ? CoverBlur.values.byName(store.blurCoversLaunch)
-            : CoverBlur.off;
-      }
+      _coverBlur ??= store.blurCoversButton
+          ? CoverBlur.values.byName(store.blurCoversLaunch)
+          : CoverBlur.off;
     }
     final coverBlur = _coverBlur ?? CoverBlur.off;
     final systemColor = (store?.followSystemColor ?? true)
         ? _systemColor
         : null;
-    final v3 = store?.v3Ui ?? false;
-    final seed = v3
-        ? V3.accentSolid
-        : systemColor ?? Color((store?.themeColor ?? ThemeColor.orange).seed);
+    final seed =
+        systemColor ?? Color((store?.themeColor ?? ThemeColor.orange).seed);
     final pureBlack = store?.pureBlack ?? false;
-    if ((seed, television, pureBlack, v3) != _themeKey) {
-      _themeKey = (seed, television, pureBlack, v3);
+    final paletteChanged = _themeKey?.$1 != seed;
+    if ((seed, television, pureBlack) != _themeKey) {
+      _themeKey = (seed, television, pureBlack);
       _themes = (
         AppTheme.build(seed, Brightness.light, television: television),
-        v3
-            ? AppTheme.buildV3(television)
-            : AppTheme.build(
-                seed,
-                Brightness.dark,
-                television: television,
-                pureBlack: pureBlack,
-              ),
+        AppTheme.build(
+          seed,
+          Brightness.dark,
+          television: television,
+          pureBlack: pureBlack,
+        ),
       );
     }
     if (television != _syncedHighlightTelevision) {
@@ -471,9 +435,18 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
             : FocusHighlightStrategy.alwaysTouch,
       );
     }
+    final themeMode = AppTheme.mode(store?.themeMode ?? 'system');
+    final effectiveBrightness = switch (themeMode) {
+      ThemeMode.light => Brightness.light,
+      ThemeMode.dark => Brightness.dark,
+      ThemeMode.system => MediaQuery.platformBrightnessOf(context),
+    };
     return MaterialApp(
+      // v3: uncovered transition/launch edges show theme ground, never black.
+      color: effectiveBrightness == Brightness.dark
+          ? _themes.$2.scaffoldBackgroundColor
+          : _themes.$1.scaffoldBackgroundColor,
       navigatorKey: _navigator,
-      navigatorObservers: [_diaryObserver],
       title: appName,
       debugShowCheckedModeBanner: false,
       scrollBehavior: const FocusOutlineScrollBehavior(),
@@ -482,9 +455,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       theme: _themes.$1,
       darkTheme: _themes.$2,
-      themeMode: v3
-          ? ThemeMode.dark
-          : AppTheme.mode(store?.themeMode ?? 'system'),
+      themeMode: themeMode,
       builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
         value: AppTheme.systemBars(Theme.of(context).brightness),
         child: Listener(
@@ -501,6 +472,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
             },
             child: AppScope(
               repository: widget.repository,
+              webDavSync: _webDavSync,
               backgroundPlayback: _backgroundPlayback,
               formFactor: formFactor,
               systemColorAvailable: _systemColor != null,
@@ -523,11 +495,16 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
                         _phone = phone;
                         unawaited(AppDevice.setPhoneMode(phone));
                       }
-                      return FocusOutlineMotion(
-                        child: FocusOutlineLayer(
-                          child: FocusTraversalGroup(
-                            policy: _traversalPolicy,
-                            child: child!,
+                      return PageAnimationScope(
+                        animation: Motion.reduced(context)
+                            ? PageAnimation.none
+                            : store?.pageAnimation ?? PageAnimation.defaultMode,
+                        child: FocusOutlineMotion(
+                          child: FocusOutlineLayer(
+                            child: FocusTraversalGroup(
+                              policy: _traversalPolicy,
+                              child: _CustomBackground(child: child!),
+                            ),
                           ),
                         ),
                       );
@@ -539,95 +516,356 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
           ),
         ),
       ),
-      themeAnimationDuration: Motion.long,
+      themeAnimationDuration: paletteChanged ? Duration.zero : Motion.long,
       themeAnimationCurve: Motion.standard,
-      home: switch (store) {
-        null => _BootScreen(
-          error: widget.bootstrapError,
-          onRetry: widget.onRetry,
-        ),
-        LocalStore(acceptedTerms: < termsVersion) => TermsPage(store: store),
-        LocalStore(locked: true) => UnlockPage(store: store),
-        _ => DeviceRegistrationGate(
-          store: store,
-          child: AppShell(key: _shellKey(store.profileEpoch), store: store),
-        ),
-      },
+      // 主页在启动遮罩下提前建好（首帧卡顿藏在动画期间），
+      // 动画结束遮罩淡出，主页丝滑露出，不硬切、不闪白、
+      // 无四角黑边（只淡出不缩放）。
+      home: Stack(
+        fit: StackFit.expand,
+        children: [
+          switch (store) {
+            null => const SizedBox.expand(),
+            LocalStore(acceptedTerms: < termsVersion) => TermsPage(
+              store: store,
+            ),
+            LocalStore(locked: true) => UnlockPage(store: store),
+            _ => DeviceRegistrationGate(
+              store: store,
+              child: AppShell(key: _shellKey(store.profileEpoch), store: store),
+            ),
+          },
+          if (!_bootOverlayGone)
+            AnimatedOpacity(
+              opacity: widget.booting || widget.bootstrapError != null ? 1 : 0,
+              duration: const Duration(milliseconds: 350),
+              curve: Curves.easeOutCubic,
+              onEnd: () {
+                if (!widget.booting && mounted) {
+                  setState(() => _bootOverlayGone = true);
+                }
+              },
+              child: IgnorePointer(
+                ignoring: !widget.booting,
+                child: _BootScreen(
+                  error: widget.bootstrapError,
+                  onRetry: widget.onRetry,
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
 
-/// 初始化等待占位：底色与原生启动主题 #0E1014 统一，避免闪烁；
-/// 转圈 + 文案让慢启动时不像卡死。仅启动失败时显示错误与重试。
-class _BootScreen extends StatelessWidget {
+/// 自定义背景：全屏图 + 蒙版，页面底色透明透出背景。
+/// 蒙版清晰度越大蒙版越淡、背景越清晰。
+class _CustomBackground extends StatelessWidget {
+  const _CustomBackground({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: Listenable.merge([customBackgroundPath, backgroundMaskClarity]),
+    builder: (context, _) {
+      final path = customBackgroundPath.value;
+      if (path == null) return child;
+      final theme = Theme.of(context);
+      return Theme(
+        data: theme.copyWith(scaffoldBackgroundColor: Colors.transparent),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            // 解码间隙垫页面底色，不透出安卓白窗口。
+            ColoredBox(color: theme.scaffoldBackgroundColor),
+            Image.file(
+              File(path),
+              key: ValueKey(path),
+              fit: BoxFit.cover,
+              gaplessPlayback: true,
+              // 与 PageBackground 同解码宽，共用缓存不重复解码。
+              cacheWidth:
+                  (MediaQuery.sizeOf(context).width *
+                          MediaQuery.devicePixelRatioOf(context))
+                      .clamp(720.0, 1600.0)
+                      .round(),
+              errorBuilder: (_, _, _) =>
+                  ColoredBox(color: theme.scaffoldBackgroundColor),
+            ),
+            ColoredBox(
+              color: theme.scaffoldBackgroundColor.withValues(
+                alpha: (1 - backgroundMaskClarity.value).clamp(0.0, 1.0),
+              ),
+            ),
+            child,
+          ],
+        ),
+      );
+    },
+  );
+}
+
+class _BootScreen extends StatefulWidget {
   const _BootScreen({this.error, this.onRetry});
   final String? error;
   final VoidCallback? onRetry;
 
   @override
+  State<_BootScreen> createState() => _BootScreenState();
+}
+
+class _BootScreenState extends State<_BootScreen>
+    with TickerProviderStateMixin {
+  // B 方案「卡片飞入」1.2 秒：三张卡从三边飞入叠好，
+  // 播放三角弹出、光泽扫过，整体放大淡出进主页。
+  // 动画期间内容在后台预加载（见 main.dart）。
+  late final _anim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1200),
+  )..forward();
+  // 内容加载比动画慢时图标呼吸等待，不消失、不空白。
+  late final _pulse = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1400),
+  )..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _anim.dispose();
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  double _phase(
+    double t,
+    double start,
+    double end, [
+    Curve curve = Curves.easeOut,
+  ]) => curve.transform(((t - start) / (end - start)).clamp(0.0, 1.0));
+
+  @override
   Widget build(BuildContext context) {
-    final error = this.error;
-    return ColoredBox(
-      color: const Color(0xFF0E1014),
-      child: error == null
-          ? Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const CircularProgressIndicator(color: V3.textSecondary),
-                  const SizedBox(height: 16),
-                  Text(
-                    tr('正在加载'),
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: V3.textSecondary,
-                    ),
-                  ),
-                ],
+    final colors = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Scaffold(
+      backgroundColor: colors.surface,
+      body: AnimatedBuilder(
+        animation: Listenable.merge([_anim, _pulse]),
+        builder: (context, _) {
+          final t = _anim.value;
+          // 不做淡出：内容加载完直接切主页，等待期间图标呼吸。
+          const exit = 0.0;
+          final breathe = t >= 1 ? 1 + .025 * _pulse.value : 1.0;
+          final nameIn = _phase(t, .42, .68);
+          return Container(
+            decoration: BoxDecoration(
+              gradient: RadialGradient(
+                center: const Alignment(0, -.55),
+                radius: 1.15,
+                colors: dark
+                    ? [const Color(0xFF16263A), colors.surface]
+                    : [const Color(0xFFEAF4FC), colors.surface],
               ),
-            )
-          : Center(
+            ),
+            child: Center(
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 48),
+                padding: const EdgeInsets.all(32),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      error,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontSize: 14,
-                        height: 1.5,
-                        color: V3.textSecondary,
+                    Opacity(
+                      opacity: (1 - exit).clamp(0.0, 1.0),
+                      child: Transform.scale(
+                        scale: breathe,
+                        child: _AnimatedAppIcon(t: t),
                       ),
                     ),
-                    if (onRetry != null) ...[
-                      const SizedBox(height: 16),
-                      TextButton(onPressed: onRetry, child: Text(tr('重新打开'))),
+                    const SizedBox(height: 34),
+                    Opacity(
+                      opacity: (nameIn * (1 - exit)).clamp(0.0, 1.0),
+                      child: Transform.translate(
+                        offset: Offset(0, 14 * (1 - nameIn)),
+                        child: Text(
+                          widget.error ?? appName,
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.titleLarge
+                              ?.copyWith(
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 6,
+                              ),
+                        ),
+                      ),
+                    ),
+                    if (widget.error != null && widget.onRetry != null) ...[
+                      const SizedBox(height: 20),
+                      FilledButton(
+                        onPressed: widget.onRetry,
+                        child: Text(tr('重新打开')),
+                      ),
                     ],
                   ],
                 ),
               ),
             ),
+          );
+        },
+      ),
     );
   }
 }
 
-/// 记录页面进出，落到全局日记，方便复现“点进哪个页面后卡死/报错”。
-class _DiaryRouteObserver extends NavigatorObserver {
-  String _name(Route<dynamic> route) {
-    final name = route.settings.name;
-    if (name != null && name.isNotEmpty) return name;
-    return route.runtimeType.toString();
+/// 图标内容动画（B 卡片飞入）：后卡左上飞入、中卡右上飞入、
+/// 前卡下方飞入，浅蓝底框随后浮现，播放三角弹性弹出，
+/// 光泽斜扫。t 为启动总进度 0–1（1.2 秒）。
+class _AnimatedAppIcon extends StatelessWidget {
+  const _AnimatedAppIcon({required this.t});
+  final double t;
+
+  double _phase(double start, double end, [Curve curve = Curves.easeOut]) =>
+      curve.transform(((t - start) / (end - start)).clamp(0.0, 1.0));
+
+  Widget _flyCard({
+    required Color color,
+    required double p,
+    required Offset from,
+    required Offset to,
+    required double fromAngle,
+    required double toAngle,
+    Widget? child,
+  }) {
+    final offset = Offset.lerp(from, to, p)!;
+    return Opacity(
+      opacity: (p * 3).clamp(0.0, 1.0),
+      child: Transform.translate(
+        offset: offset,
+        child: Transform.rotate(
+          angle: fromAngle + (toAngle - fromAngle) * p,
+          child: Container(
+            width: 58,
+            height: 78,
+            decoration: BoxDecoration(
+              color: color,
+              borderRadius: BorderRadius.circular(13),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x332E3B4E),
+                  blurRadius: 18,
+                  offset: Offset(0, 8),
+                ),
+              ],
+            ),
+            child: child,
+          ),
+        ),
+      ),
+    );
   }
 
   @override
-  void didPush(Route<dynamic> route, Route<dynamic>? previous) {
-    DiaryService.add('[Route] 打开 ${_name(route)}');
-  }
-
-  @override
-  void didPop(Route<dynamic> route, Route<dynamic>? previous) {
-    DiaryService.add('[Route] 返回 ${_name(route)}');
+  Widget build(BuildContext context) {
+    final back = _phase(0, .36, Curves.easeOutBack);
+    final mid = _phase(.06, .42, Curves.easeOutBack);
+    final front = _phase(.13, .5, Curves.easeOutBack);
+    final bg = _phase(.3, .55);
+    final play = _phase(.46, .72, Curves.elasticOut);
+    final shine = _phase(.62, .92, Curves.easeInOut);
+    return SizedBox(
+      width: 132,
+      height: 132,
+      child: Stack(
+        alignment: Alignment.center,
+        clipBehavior: Clip.none,
+        children: [
+          // 浅蓝底框：卡片落位后浮现承托。
+          Opacity(
+            opacity: bg,
+            child: Transform.scale(
+              scale: .72 + .28 * bg,
+              child: Container(
+                width: 118,
+                height: 118,
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFFE2F1FC), Color(0xFFCFE7F8)],
+                  ),
+                  borderRadius: BorderRadius.circular(30),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x402E5078),
+                      blurRadius: 36,
+                      offset: Offset(0, 16),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          _flyCard(
+            color: const Color(0xFFA9BCCB),
+            p: back,
+            from: const Offset(-105, -76),
+            to: const Offset(-17, -5),
+            fromAngle: -.73,
+            toAngle: -.16,
+          ),
+          _flyCard(
+            color: const Color(0xFF7D90A4),
+            p: mid,
+            from: const Offset(104, -82),
+            to: const Offset(-8, -3),
+            fromAngle: .66,
+            toAngle: -.08,
+          ),
+          _flyCard(
+            color: const Color(0xFF2E3B4E),
+            p: front,
+            from: const Offset(0, 112),
+            to: const Offset(9, 4),
+            fromAngle: .21,
+            toAngle: 0,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(13),
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Transform.scale(
+                    scale: play.clamp(0.0, 1.3),
+                    child: const Icon(
+                      Icons.play_arrow_rounded,
+                      color: Colors.white,
+                      size: 36,
+                    ),
+                  ),
+                  if (shine > 0 && shine < 1)
+                    Positioned(
+                      left: -42 + 118 * shine,
+                      top: -18,
+                      child: Transform.rotate(
+                        angle: .32,
+                        child: Container(
+                          width: 24,
+                          height: 118,
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              colors: [
+                                Colors.white.withValues(alpha: 0),
+                                Colors.white.withValues(alpha: .38),
+                                Colors.white.withValues(alpha: 0),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }

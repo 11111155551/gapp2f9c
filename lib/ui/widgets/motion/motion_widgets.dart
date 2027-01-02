@@ -90,94 +90,6 @@ class ToggleIconSwitcher extends StatelessWidget {
   );
 }
 
-Widget fadeInFrameBuilder(
-  BuildContext context,
-  Widget child,
-  int? frame,
-  bool wasSynchronouslyLoaded, {
-  Widget? placeholder,
-}) {
-  if (wasSynchronouslyLoaded) return child;
-  return _ImageFadeOnce(
-    ready: frame != null,
-    placeholder: placeholder,
-    child: child,
-  );
-}
-
-class _ImageFadeOnce extends StatefulWidget {
-  const _ImageFadeOnce({
-    required this.ready,
-    required this.child,
-    this.placeholder,
-  });
-  final bool ready;
-  final Widget child;
-  final Widget? placeholder;
-
-  @override
-  State<_ImageFadeOnce> createState() => _ImageFadeOnceState();
-}
-
-class _ImageFadeOnceState extends State<_ImageFadeOnce>
-    with SingleTickerProviderStateMixin {
-  AnimationController? _controller;
-  CurvedAnimation? _opacity;
-  bool _done = false;
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.ready) _done = true;
-  }
-
-  @override
-  void didUpdateWidget(_ImageFadeOnce oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (!oldWidget.ready && widget.ready && !_done && _controller == null) {
-      final duration = Motion.of(context, Motion.medium);
-      if (duration == Duration.zero) {
-        _done = true;
-        return;
-      }
-      final controller = _controller = AnimationController(
-        vsync: this,
-        duration: duration,
-      );
-      _opacity = CurvedAnimation(parent: controller, curve: Motion.standard);
-      controller.addStatusListener((status) {
-        if (status != AnimationStatus.completed) return;
-        _opacity?.dispose();
-        _opacity = null;
-        _controller?.dispose();
-        _controller = null;
-        if (mounted) setState(() => _done = true);
-      });
-      controller.forward();
-    }
-  }
-
-  @override
-  void dispose() {
-    _opacity?.dispose();
-    _controller?.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (_done) return widget.child;
-    if (!widget.ready) return widget.placeholder ?? const SizedBox.shrink();
-    final opacity = _opacity;
-    if (opacity == null) return widget.child;
-    final fading = FadeTransition(opacity: opacity, child: widget.child);
-    if (widget.placeholder case final placeholder?) {
-      return Stack(fit: StackFit.expand, children: [placeholder, fading]);
-    }
-    return fading;
-  }
-}
-
 class FadeIn extends StatefulWidget {
   const FadeIn({super.key, this.enabled = true, required this.child});
   final bool enabled;
@@ -313,6 +225,38 @@ class _EnterOnceState extends State<EnterOnce>
           end: Offset.zero,
         ).animate(curve),
         child: widget.child,
+      ),
+    );
+  }
+}
+
+/// 删除飞出：确认删除后先缩小、向右上飞出并淡出，再真正移除。
+/// 只动 transform/opacity（界面精修硬规则），不占布局、不卡滚动。
+class DeleteFlyout extends StatelessWidget {
+  const DeleteFlyout({super.key, required this.leaving, required this.child});
+  final bool leaving;
+  final Widget child;
+  static const duration = Duration(milliseconds: 320);
+  @override
+  Widget build(BuildContext context) {
+    final d = Motion.of(context, duration);
+    return IgnorePointer(
+      ignoring: leaving,
+      child: AnimatedSlide(
+        offset: leaving ? const Offset(0.35, -0.18) : Offset.zero,
+        duration: d,
+        curve: Curves.easeInCubic,
+        child: AnimatedScale(
+          scale: leaving ? 0.55 : 1,
+          duration: d,
+          curve: Curves.easeInCubic,
+          child: AnimatedOpacity(
+            opacity: leaving ? 0 : 1,
+            duration: d,
+            curve: Curves.easeIn,
+            child: child,
+          ),
+        ),
       ),
     );
   }

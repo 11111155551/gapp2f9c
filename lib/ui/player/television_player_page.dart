@@ -1,17 +1,15 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
 import '../../app_language.dart';
-import '../../models.dart';
+import '../../drama_skip_range.dart';
 import '../../playback_preferences.dart';
 import '../../playback_session.dart';
 import '../app_scope.dart';
 import '../theme/motion.dart';
-import '../v3/v3_tokens.dart';
 import '../widgets/motion/motion_widgets.dart';
 import 'danmaku_overlay.dart';
 import 'fade_presence.dart';
@@ -20,8 +18,11 @@ import 'playback_sheets.dart';
 import 'player_status.dart';
 import 'player_surface.dart';
 import 'player_video.dart';
+import 'skip_settings.dart';
 
-enum _Menu { speed, quality, fit }
+enum _Menu { speed, quality, fit, skip }
+
+enum _SkipItem { intro, outro, clear }
 
 final _arrows = {
   LogicalKeyboardKey.arrowUp,
@@ -56,8 +57,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   final _speed = FocusNode();
   final _quality = FocusNode();
   final _fit = FocusNode();
-  final _episodesButton = FocusNode();
-  final _panelFocus = FocusNode(debugLabel: 'tv-player-episodes');
+  final _skip = FocusNode();
   final _retry = FocusNode();
   final _options = <FocusNode>[];
   final _links = {for (final menu in _Menu.values) menu: LayerLink()};
@@ -66,18 +66,11 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   Timer? _hideTimer;
   Timer? _seekCommit;
   Timer? _seekDisplay;
+  Timer? _noticeTimer;
+  String _notice = '';
   bool _visible = true;
   bool _failed = false;
   _Menu? _menu;
-  bool _panel = false;
-  int _panelZone = 0; // 0 选集网格 / 1 片源线路 / 3 选集分组（清晰度只在底胶囊）
-  int _groupIndex = 0;
-  final _groupKeys = <GlobalKey>[];
-  int _groupChipRevealed = -1;
-  int _lineIndex = 0;
-  int _panelIndex = 0;
-  int _panelTop = 0;
-  int _panelRows = 5;
   Duration? _seekTarget;
   Duration _seekFrom = Duration.zero;
   int _seekOffset = 0;
@@ -90,10 +83,40 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _session.addListener(_changed);
+    _session.skipNotice.addListener(_onSkipNotice);
     _changed();
     _scheduleHide();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _play.requestFocus();
+      if (!mounted) return;
+      _play.requestFocus();
+      _onSkipNotice();
+    });
+  }
+
+  @override
+  void didUpdateWidget(TelevisionPlayerPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.handle.session, _session)) {
+      oldWidget.handle.session.removeListener(_changed);
+      oldWidget.handle.session.skipNotice.removeListener(_onSkipNotice);
+      _session.addListener(_changed);
+      _session.skipNotice.addListener(_onSkipNotice);
+      _changed();
+      WidgetsBinding.instance.addPostFrameCallback((_) => _onSkipNotice());
+    }
+  }
+
+  void _onSkipNotice() {
+    if (!mounted) return;
+    final message = _session.takePendingSkipNotice();
+    if (message != null) _sayNotice(message);
+  }
+
+  void _sayNotice(String text) {
+    _noticeTimer?.cancel();
+    setState(() => _notice = text);
+    _noticeTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _notice = '');
     });
   }
 
@@ -101,10 +124,12 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _session.removeListener(_changed);
+    _session.skipNotice.removeListener(_onSkipNotice);
     unawaited(_playing?.cancel());
     _hideTimer?.cancel();
     _seekCommit?.cancel();
     _seekDisplay?.cancel();
+    _noticeTimer?.cancel();
     for (final node in [
       _surface,
       _bar,
@@ -115,8 +140,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       _speed,
       _quality,
       _fit,
-      _episodesButton,
-      _panelFocus,
+      _skip,
       _retry,
       ..._options,
     ]) {
@@ -139,7 +163,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         if (!mounted) return;
         if (playing) {
           _scheduleHide();
-        } else if (_session.paused || !_session.hasNextOrSeason) {
+        } else if (_session.paused || !_session.hasNext) {
           _reveal();
         }
         setState(() {});
@@ -148,7 +172,6 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     final failed = _session.error != null;
     if (failed == _failed) return;
     _failed = failed;
-    if (failed && _panel) setState(() => _panel = false);
     _closeMenu(refocus: false);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -166,7 +189,6 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       if (!mounted ||
           !_visible ||
           _menu != null ||
-          _panel ||
           !_session.player.state.playing ||
           _session.error != null) {
         return;
@@ -178,19 +200,14 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   void _hide() {
     _hideTimer?.cancel();
     _surface.requestFocus();
-    setState(() {
-      _visible = false;
-      _panel = false;
-    });
+    setState(() => _visible = false);
   }
 
   void _reveal({bool force = false}) {
     if (_visible && !force) return _scheduleHide();
     setState(() => _visible = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _visible && _menu == null && !_panel) {
-        _play.requestFocus();
-      }
+      if (mounted && _visible && _menu == null) _play.requestFocus();
     });
     _scheduleHide();
   }
@@ -198,8 +215,6 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   void _back() {
     if (_menu != null) {
       _closeMenu();
-    } else if (_panel) {
-      _closePanel();
     } else if (_visible) {
       _hide();
     }
@@ -208,8 +223,6 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   void _tapSurface() {
     if (_menu != null) {
       _closeMenu();
-    } else if (_panel) {
-      _closePanel();
     } else if (_visible) {
       _hide();
     } else {
@@ -219,7 +232,6 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
 
   void _doubleTapSurface() {
     if (_menu != null) _closeMenu();
-    if (_panel) _closePanel();
     _session.togglePlayback();
   }
 
@@ -318,21 +330,21 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     _play,
     _next,
     if (_session.danmakuSupported) _danmaku,
+    _skip,
     _speed,
     _quality,
     if (!_session.audio) _fit,
-    _episodesButton,
   ];
 
   bool _enabled(FocusNode node) =>
       node == _previous && _session.hasPrevious ||
-      node == _next && _session.hasNextOrSeason ||
+      node == _next && _session.hasNext ||
       node == _speed && _session.ready ||
       node == _quality && _session.ready && !_session.local ||
       node == _play ||
       node == _fit ||
-      node == _danmaku ||
-      node == _episodesButton && _session.detail.episodes.isNotEmpty;
+      node == _skip ||
+      node == _danmaku;
 
   void _moveInRow(FocusNode from, int direction) {
     final row = _row;
@@ -346,34 +358,40 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   }
 
   List<Object> _values(_Menu menu) => switch (menu) {
-    _Menu.speed => playbackSpeeds.reversed.toList(),
+    _Menu.speed => playbackSpeedOptions(_session.speed).reversed.toList(),
     _Menu.quality => [..._session.qualities, 0],
     _Menu.fit => VideoFit.values,
+    _Menu.skip => [
+      _SkipItem.intro,
+      _SkipItem.outro,
+      if (_session.skipRange.enabled) _SkipItem.clear,
+    ],
   };
 
-  Object _selected(_Menu menu) => switch (menu) {
+  Object? _selected(_Menu menu) => switch (menu) {
     _Menu.speed => _session.speed,
     _Menu.quality => _session.quality,
     _Menu.fit => _session.videoFit,
+    _Menu.skip => null,
   };
 
   FocusNode _button(_Menu menu) => switch (menu) {
     _Menu.speed => _speed,
     _Menu.quality => _quality,
     _Menu.fit => _fit,
+    _Menu.skip => _skip,
   };
 
   void _openMenu(_Menu menu) {
     final values = _values(menu);
-    while (_options.length < values.length) {
+    final needed = menu == _Menu.skip ? _SkipItem.values.length : values.length;
+    while (_options.length < needed) {
       _options.add(FocusNode());
     }
     _hideTimer?.cancel();
-    setState(() {
-      _menu = menu;
-      _panel = false;
-    });
-    final index = values.indexOf(_selected(menu));
+    setState(() => _menu = menu);
+    final selected = _selected(menu);
+    final index = selected == null ? 0 : values.indexOf(selected);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _menu == menu) {
         _options[index < 0 ? 0 : index].requestFocus();
@@ -390,6 +408,10 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   }
 
   void _pick(_Menu menu, Object value) {
+    if (menu == _Menu.skip) {
+      unawaited(_applySkipItem(value as _SkipItem));
+      return;
+    }
     _closeMenu();
     unawaited(
       _change(
@@ -397,186 +419,65 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
           _Menu.speed => _session.setSpeed(value as double),
           _Menu.quality => _session.setQuality(value as int),
           _Menu.fit => _session.setVideoFit(value as VideoFit),
+          _Menu.skip => Future<void>.value(),
         },
       ),
     );
   }
 
-  // 选集面板底部只放片源：多线路时接真实片源切换（detail.playLines +
-  // session.switchLine），单线路只展示片源名。清晰度已在底胶囊有带
-  // 当前值的入口，面板内不重复。
-
-  bool get _grouped => _session.detail.episodes.length > episodeGroupSize;
-  int get _groupCount => episodeGroupCount(_session.detail.episodes.length);
-  int get _groupStart => _grouped ? _groupIndex * episodeGroupSize : 0;
-  int get _groupEnd =>
-      math.min(_groupStart + episodeGroupSize, _session.detail.episodes.length);
-
-  void _openPanel() {
-    final episodes = _session.detail.episodes;
-    if (episodes.isEmpty) return;
-    _hideTimer?.cancel();
-    _groupIndex = (_session.index ~/ episodeGroupSize).clamp(
-      0,
-      math.max(0, _groupCount - 1),
-    );
-    final row = (_session.index - _groupStart) ~/ 2;
-    final maxTop = math.max(
-      0,
-      ((_groupEnd - _groupStart) + 1) ~/ 2 - _panelRows,
-    );
-    setState(() {
-      _panel = true;
-      _visible = true;
-      _menu = null;
-      _panelZone = 0;
-      _lineIndex = math.max(
-        0,
-        _session.detail.playLines.indexWhere(
-          (line) => line.id == _session.detail.lineId,
-        ),
-      );
-      _panelIndex = _session.index;
-      _panelTop = (row - _panelRows ~/ 2).clamp(0, maxTop).toInt();
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _panel) _panelFocus.requestFocus();
+  Future<void> _stepSkip({required bool intro, required int delta}) async {
+    final range = _session.skipRange;
+    final current = intro ? range.introSeconds : range.outroSeconds;
+    final next = (current + delta).clamp(0, dramaSkipMaxSeconds);
+    if (next == current) return;
+    await _change(() async {
+      if (intro) {
+        await _session.setIntroSeconds(next);
+        _sayNotice(
+          next > 0 ? tr('已设片头 {0}', [formatSkipClock(next)]) : tr('已关闭跳过片头'),
+        );
+      } else {
+        await _session.setOutroSeconds(next);
+        _sayNotice(
+          next > 0 ? tr('已设片尾 {0}', [formatSkipClock(next)]) : tr('已关闭跳过片尾'),
+        );
+      }
     });
   }
 
-  /// 关闭面板并还焦：默认回「选集」按钮，选集播放后回播放键。
-  void _closePanel({FocusNode? target}) {
-    if (!_panel) return;
-    setState(() => _panel = false);
-    (target ?? _episodesButton).requestFocus();
-    _scheduleHide();
-  }
-
-  void _pickEpisode(int index) {
-    if (index != _session.index) unawaited(_session.play(index));
-    _closePanel(target: _play);
-  }
-
-  bool get _hasLines => _session.detail.playLines.length > 1;
-
-  void _pickLine(int index) {
-    final lines = _session.detail.playLines;
-    if (index < 0 || index >= lines.length) return;
-    _session.switchLine(lines[index].id);
-    setState(() {
-      _lineIndex = index;
-      _panelIndex = _session.index
-          .clamp(0, _session.detail.episodes.length - 1)
-          .toInt();
-      _groupIndex = (_panelIndex ~/ episodeGroupSize).clamp(
-        0,
-        math.max(0, _groupCount - 1),
-      );
-      _panelTop = 0;
-    });
-  }
-
-  void _selectGroup(int group) {
-    final next = group.clamp(0, math.max(0, _groupCount - 1)).toInt();
-    if (next == _groupIndex) return;
-    _groupIndex = next;
-    _panelTop = 0;
-    // 落点：当前播放集在本组则停它，否则停本组第一集。
-    _panelIndex = _session.index >= _groupStart && _session.index < _groupEnd
-        ? _session.index
-        : _groupStart;
-  }
-
-  KeyEventResult _panelKey(LogicalKeyboardKey key, bool down) {
-    if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack) {
-      if (down) _closePanel();
-      return KeyEventResult.handled;
+  Future<void> _applySkipItem(_SkipItem item) async {
+    switch (item) {
+      case _SkipItem.intro:
+        final seconds = _session.captureIntroSeconds();
+        await _change(() async {
+          await _session.setIntroSeconds(seconds);
+          _sayNotice(
+            seconds > 0
+                ? tr('已设片头 {0}', [formatSkipClock(seconds)])
+                : tr('已关闭跳过片头'),
+          );
+        });
+      case _SkipItem.outro:
+        final seconds = _session.captureOutroSeconds();
+        if (seconds == null) {
+          _sayNotice(tr('暂未获取到视频时长'));
+          return;
+        }
+        await _change(() async {
+          await _session.setOutroSeconds(seconds);
+          _sayNotice(
+            seconds > 0
+                ? tr('已设片尾 {0}', [formatSkipClock(seconds)])
+                : tr('已关闭跳过片尾'),
+          );
+        });
+      case _SkipItem.clear:
+        _closeMenu();
+        await _change(() async {
+          await _session.clearSkipRange();
+          _sayNotice(tr('已关闭跳过片头片尾'));
+        });
     }
-    if (_confirms.contains(key)) {
-      if (down) {
-        switch (_panelZone) {
-          case 3:
-            setState(() => _panelZone = 0);
-          case 1:
-            _pickLine(_lineIndex);
-          default:
-            _pickEpisode(_panelIndex);
-        }
-      }
-      return KeyEventResult.handled;
-    }
-    if (!_arrows.contains(key)) return KeyEventResult.ignored;
-    final count = _session.detail.episodes.length;
-    setState(() {
-      if (_panelZone == 3) {
-        switch (key) {
-          case LogicalKeyboardKey.arrowLeft:
-            _selectGroup(_groupIndex - 1);
-          case LogicalKeyboardKey.arrowRight:
-            _selectGroup(_groupIndex + 1);
-          case LogicalKeyboardKey.arrowDown:
-            _panelZone = 0;
-          default:
-            break;
-        }
-        return;
-      }
-      if (_panelZone == 1) {
-        switch (key) {
-          case LogicalKeyboardKey.arrowLeft:
-            _lineIndex = math.max(0, _lineIndex - 1);
-          case LogicalKeyboardKey.arrowRight:
-            _lineIndex = math.min(
-              _session.detail.playLines.length - 1,
-              _lineIndex + 1,
-            );
-          case LogicalKeyboardKey.arrowUp:
-            _panelZone = 0;
-          default:
-            break;
-        }
-        return;
-      }
-      switch (key) {
-        case LogicalKeyboardKey.arrowLeft:
-          _panelIndex = math.max(0, _panelIndex - 1);
-        case LogicalKeyboardKey.arrowRight:
-          _panelIndex = math.min(count - 1, _panelIndex + 1);
-        case LogicalKeyboardKey.arrowUp:
-          if (_panelIndex - _groupStart >= 2) {
-            _panelIndex -= 2;
-          } else if (_grouped) {
-            _panelZone = 3;
-          }
-        case LogicalKeyboardKey.arrowDown:
-          if (_panelIndex + 2 < _groupEnd) {
-            _panelIndex += 2;
-          } else if ((_panelIndex - _groupStart) ~/ 2 <
-              (_groupEnd - _groupStart - 1) ~/ 2) {
-            _panelIndex = _groupEnd - 1;
-          } else if (_hasLines) {
-            _panelZone = 1;
-            _lineIndex = math.max(
-              0,
-              _session.detail.playLines.indexWhere(
-                (line) => line.id == _session.detail.lineId,
-              ),
-            );
-          }
-        default:
-          break;
-      }
-      _groupIndex = (_panelIndex ~/ episodeGroupSize).clamp(
-        0,
-        math.max(0, _groupCount - 1),
-      );
-      final row = (_panelIndex - _groupStart) ~/ 2;
-      if (row < _panelTop) _panelTop = row;
-      if (row >= _panelTop + _panelRows) {
-        _panelTop = row - _panelRows + 1;
-      }
-    });
-    return KeyEventResult.handled;
   }
 
   KeyEventResult _key(FocusNode _, KeyEvent event) {
@@ -609,18 +510,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         _step(-10);
         return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.contextMenu) {
-      if (down && _menu == null) {
-        if (_panel) {
-          _closePanel();
-        } else {
-          _openPanel();
-        }
-      }
-      return KeyEventResult.handled;
-    }
     if (_menu case final menu?) return _menuKey(menu, key);
-    if (_panel) return _panelKey(key, down);
     final horizontal = key == LogicalKeyboardKey.arrowLeft
         ? -1
         : key == LogicalKeyboardKey.arrowRight
@@ -666,24 +556,31 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
 
   KeyEventResult _menuKey(_Menu menu, LogicalKeyboardKey key) {
     if (!_arrows.contains(key)) return KeyEventResult.ignored;
-    // 倍速菜单左右键自定义倍速（步进 0.05，菜单不关，实时生效）。
-    if (menu == _Menu.speed &&
+    final values = _values(menu);
+    final count = values.length;
+    final index = _options.indexWhere((node) => node.hasPrimaryFocus);
+    if (menu == _Menu.skip &&
         (key == LogicalKeyboardKey.arrowLeft ||
             key == LogicalKeyboardKey.arrowRight)) {
-      final delta = key == LogicalKeyboardKey.arrowRight
-          ? customSpeedStep
-          : -customSpeedStep;
-      unawaited(_change(() => _session.setSpeed(_session.speed + delta)));
+      if (index >= 0 && index < count) {
+        final item = values[index] as _SkipItem;
+        if (item == _SkipItem.intro || item == _SkipItem.outro) {
+          unawaited(
+            _stepSkip(
+              intro: item == _SkipItem.intro,
+              delta: key == LogicalKeyboardKey.arrowLeft ? -5 : 5,
+            ),
+          );
+        }
+      }
       return KeyEventResult.handled;
     }
-    final count = _values(menu).length;
-    final index = _options.indexWhere((node) => node.hasPrimaryFocus);
     final step = key == LogicalKeyboardKey.arrowUp
         ? -1
         : key == LogicalKeyboardKey.arrowDown
         ? 1
         : 0;
-    final target = index < 0 ? 0 : (index + step).clamp(0, count - 1).toInt();
+    final target = index < 0 ? 0 : (index + step).clamp(0, count - 1);
     _options[target].requestFocus();
     return KeyEventResult.handled;
   }
@@ -698,7 +595,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         builder: (context, _) {
           final failed = _session.error != null;
           return PopScope(
-            canPop: failed || !_visible && _menu == null && !_panel,
+            canPop: failed || !_visible && _menu == null,
             onPopInvokedWithResult: (didPop, _) {
               if (!didPop) _back();
             },
@@ -750,6 +647,9 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                     FadePresence(
                       child: !_visible && _seekShown ? _bubble() : null,
                     ),
+                    FadePresence(
+                      child: _notice.isNotEmpty ? _noticeBubble() : null,
+                    ),
                     if (!_visible && _seekShown)
                       _progress(bottom: 27, focusable: false),
                     ExcludeFocus(
@@ -760,7 +660,6 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                         child: _controls(context),
                       ),
                     ),
-                    if (_panel && !failed) _episodePanel(),
                     if (_session.saveWarning case final warning?)
                       _saveWarning(warning),
                     if (_session.error case final error?)
@@ -780,6 +679,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   }
 
   Widget _controls(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     final playing = _session.player.state.playing;
     final menu = _menu;
     final preferences = _session.preferences;
@@ -824,81 +724,81 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
             ],
           ),
         ),
-        _progress(bottom: 109, focusable: true),
+        _progress(bottom: 103, focusable: true),
         Positioned(
           left: televisionInset,
           right: televisionInset,
           bottom: 27,
-          height: 66,
+          height: 60,
           child: Row(
+            spacing: 12,
             children: [
-              _capsule([
-                _round(
-                  _previous,
-                  Icons.skip_previous_rounded,
-                  tr('上一集'),
-                  () => _episode(-1),
-                ),
-                _round(
-                  _play,
-                  playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                  playing ? tr('暂停') : tr('播放'),
-                  _session.togglePlayback,
-                  strong: true,
-                ),
-                _round(
-                  _next,
-                  Icons.skip_next_rounded,
-                  tr('下一集'),
-                  () => _episode(1),
-                ),
-              ]),
+              _round(
+                _previous,
+                Icons.skip_previous_rounded,
+                tr('上一集'),
+                () => _episode(-1),
+              ),
+              _round(
+                _play,
+                playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                playing ? tr('暂停') : tr('播放'),
+                _session.togglePlayback,
+                strong: true,
+              ),
+              _round(
+                _next,
+                Icons.skip_next_rounded,
+                tr('下一集'),
+                () => _episode(1),
+              ),
               const Spacer(),
-              _capsule([
-                if (_session.danmakuSupported)
-                  _pill(
-                    _danmaku,
-                    _session.danmakuEnabled ? tr('弹幕 开') : tr('弹幕 关'),
-                    _session.danmakuEnabled ? tr('关闭弹幕') : tr('打开弹幕'),
-                    () => unawaited(_change(_session.toggleDanmaku)),
-                    color: _session.danmakuEnabled ? V3.switchOn : null,
-                  ),
-                CompositedTransformTarget(
-                  link: _links[_Menu.speed]!,
-                  child: _pill(
-                    _speed,
-                    speedLabel(_session.speed),
-                    tr('倍速'),
-                    () => _openMenu(_Menu.speed),
-                  ),
-                ),
-                CompositedTransformTarget(
-                  link: _links[_Menu.quality]!,
-                  child: _pill(
-                    _quality,
-                    _session.qualityLabel,
-                    tr('清晰度'),
-                    () => _openMenu(_Menu.quality),
-                  ),
-                ),
-                if (!_session.audio)
-                  CompositedTransformTarget(
-                    link: _links[_Menu.fit]!,
-                    child: _pill(
-                      _fit,
-                      tr('比例 {0}', [_session.videoFit.label]),
-                      tr('画面比例'),
-                      () => _openMenu(_Menu.fit),
-                    ),
-                  ),
+              if (_session.danmakuSupported)
                 _pill(
-                  _episodesButton,
-                  tr('选集'),
-                  tr('选集'),
-                  _openPanel,
-                  icon: Icons.format_list_bulleted_rounded,
+                  _danmaku,
+                  _session.danmakuEnabled ? tr('弹幕 开') : tr('弹幕 关'),
+                  _session.danmakuEnabled ? tr('关闭弹幕') : tr('打开弹幕'),
+                  () => unawaited(_change(_session.toggleDanmaku)),
+                  color: _session.danmakuEnabled ? colors.primary : null,
                 ),
-              ]),
+              CompositedTransformTarget(
+                link: _links[_Menu.skip]!,
+                child: _pill(
+                  _skip,
+                  _session.skipRange.enabled ? tr('跳过 开') : tr('片头尾'),
+                  tr('跳过片头片尾'),
+                  () => _openMenu(_Menu.skip),
+                  color: _session.skipRange.enabled ? colors.primary : null,
+                ),
+              ),
+              CompositedTransformTarget(
+                link: _links[_Menu.speed]!,
+                child: _pill(
+                  _speed,
+                  '${_session.speed}x',
+                  tr('倍速'),
+                  () => _openMenu(_Menu.speed),
+                ),
+              ),
+              CompositedTransformTarget(
+                link: _links[_Menu.quality]!,
+                child: _pill(
+                  _quality,
+                  _session.qualityLabel,
+                  tr('清晰度'),
+                  () => _openMenu(_Menu.quality),
+                ),
+              ),
+              if (!_session.audio)
+                CompositedTransformTarget(
+                  link: _links[_Menu.fit]!,
+                  child: _pill(
+                    _fit,
+                    tr('比例 {0}', [_session.videoFit.label]),
+                    tr('画面比例'),
+                    () => _openMenu(_Menu.fit),
+                  ),
+                ),
             ],
           ),
         ),
@@ -919,20 +819,6 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     );
   }
 
-  /// 双玻璃胶囊控制条（左播放控制、右弹幕/倍速/清晰度/比例/选集）。
-  Widget _capsule(List<Widget> children) => V3Glass(
-    radius: V3.radiusPill,
-    color: V3.glass,
-    child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        spacing: 12,
-        children: children,
-      ),
-    ),
-  );
-
   static const _statusStyle = TextStyle(
     color: Colors.white,
     fontSize: 24,
@@ -940,6 +826,33 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     height: 1.3,
     fontFeatures: [FontFeature.tabularFigures()],
     shadows: [Shadow(color: Color(0x99000000), blurRadius: 3)],
+  );
+
+  Widget _noticeBubble() => IgnorePointer(
+    child: Align(
+      alignment: const Alignment(0, -.45),
+      child: Container(
+        height: 48,
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: .68),
+          borderRadius: BorderRadius.circular(24),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              _notice,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
   );
 
   Widget _bubble() {
@@ -999,6 +912,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       );
 
   Widget _progressRow({required bool focused, required bool focusable}) {
+    final colors = Theme.of(context).colorScheme;
     final state = _session.player.state;
     final duration = state.duration;
     final total = duration.inMilliseconds;
@@ -1025,6 +939,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       builder: (context, constraints) {
         final width = constraints.maxWidth;
         final x = width * played;
+        final skip = skipTrackFractions(_session.skipRange, duration);
+        final marker = colors.primaryFixedDim.withValues(alpha: .72);
         final bar = Stack(
           clipBehavior: Clip.none,
           alignment: Alignment.centerLeft,
@@ -1048,10 +964,34 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
               width: x,
               height: thickness,
               decoration: BoxDecoration(
-                color: V3.pillWhite,
+                color: colors.primary,
                 borderRadius: BorderRadius.circular(thickness / 2),
               ),
             ),
+            if (skip.intro > 0)
+              Positioned(
+                left: 0,
+                width: width * skip.intro,
+                child: Container(
+                  height: thickness,
+                  decoration: BoxDecoration(
+                    color: marker,
+                    borderRadius: BorderRadius.circular(thickness / 2),
+                  ),
+                ),
+              ),
+            if (skip.outro > 0)
+              Positioned(
+                right: 0,
+                width: width * skip.outro,
+                child: Container(
+                  height: thickness,
+                  decoration: BoxDecoration(
+                    color: marker,
+                    borderRadius: BorderRadius.circular(thickness / 2),
+                  ),
+                ),
+              ),
             if (knob > 0)
               Positioned(
                 left: x - knob / 2,
@@ -1064,7 +1004,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                     boxShadow: focused
                         ? [
                             BoxShadow(
-                              color: Colors.white.withValues(alpha: .45),
+                              color: colors.primary.withValues(alpha: .45),
                               spreadRadius: 5,
                             ),
                           ]
@@ -1202,10 +1142,11 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   }
 
   Decoration _look(bool focused, bool enabled, ShapeBorder shape, double rest) {
+    final colors = Theme.of(context).colorScheme;
     return ShapeDecoration(
       shape: shape,
       color: focused
-          ? V3.pillWhite
+          ? colors.primary
           : Colors.white.withValues(alpha: enabled ? rest : .06),
       shadows: focused
           ? const [
@@ -1220,7 +1161,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   }
 
   Color _ink(bool focused, bool enabled, [Color? color]) {
-    if (focused) return V3.onPillWhite;
+    if (focused) return Theme.of(context).colorScheme.onPrimary;
     if (!enabled) return Colors.white.withValues(alpha: .3);
     return color ?? Colors.white;
   }
@@ -1261,7 +1202,6 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     String label,
     VoidCallback onPressed, {
     Color? color,
-    IconData? icon,
   }) {
     const shape = StadiumBorder();
     return _control(
@@ -1275,41 +1215,35 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         padding: const EdgeInsets.symmetric(horizontal: 18),
         alignment: Alignment.center,
         decoration: _look(focused, enabled, shape, .14),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          spacing: 6,
-          children: [
-            if (icon != null)
-              Icon(icon, size: 19, color: _ink(focused, enabled, color)),
-            Text(
-              text,
-              style: TextStyle(
-                color: _ink(focused, enabled, color),
-                fontSize: 17,
-                fontWeight: FontWeight.w700,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
-            ),
-          ],
+        child: Text(
+          text,
+          style: TextStyle(
+            color: _ink(focused, enabled, color),
+            fontSize: 17,
+            fontWeight: FontWeight.w700,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
         ),
       ),
     );
   }
 
   Widget _menuBody(_Menu menu) {
+    if (menu == _Menu.skip) return _skipMenuBody();
+    final colors = Theme.of(context).colorScheme;
     final values = _values(menu);
     final selected = _selected(menu);
     String label(Object value) => switch (menu) {
-      _Menu.speed => speedLabel(value as double),
+      _Menu.speed => '${value}x',
       _Menu.quality => value == 0 ? tr('自动') : '${value}P',
       _Menu.fit => (value as VideoFit).label,
+      _Menu.skip => '',
     };
     return Container(
       padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
-        color: V3.bgCard.withValues(alpha: .95),
-        borderRadius: BorderRadius.circular(V3.radiusCard),
-        border: Border.all(color: V3.glassCardBorder),
+        color: const Color(0xF018181A),
+        borderRadius: BorderRadius.circular(16),
         boxShadow: const [
           BoxShadow(
             color: Color(0x80000000),
@@ -1331,9 +1265,9 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                   final focused = _options[index].hasPrimaryFocus;
                   final current = value == selected;
                   final color = focused
-                      ? V3.onPillWhite
+                      ? colors.onPrimary
                       : current
-                      ? V3.textPrimary
+                      ? colors.primary
                       : Colors.white.withValues(alpha: .88);
                   return Semantics(
                     label: label(value),
@@ -1352,7 +1286,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                         height: 44,
                         padding: const EdgeInsets.fromLTRB(12, 0, 18, 0),
                         decoration: BoxDecoration(
-                          color: focused ? V3.pillWhite : null,
+                          color: focused ? colors.primary : null,
                           borderRadius: BorderRadius.circular(10),
                         ),
                         child: Row(
@@ -1374,8 +1308,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                                 color: color,
                                 fontSize: 17,
                                 fontWeight: current || focused
-                                    ? FontWeight.w600
-                                    : FontWeight.w600,
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
                                 fontFeatures: const [
                                   FontFeature.tabularFigures(),
                                 ],
@@ -1388,383 +1322,272 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                   );
                 },
               ),
-            if (menu == _Menu.speed)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
-                child: Text(
-                  tr('自定义 {0} · ←→ 调节', [speedLabel(_session.speed)]),
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: .72),
-                    fontSize: 14,
-                  ),
-                ),
-              ),
           ],
         ),
       ),
     );
   }
 
-  Widget _episodePanel() {
-    final episodes = _session.detail.episodes;
-    final named = episodesNamed(episodes);
-    final rows = ((_groupEnd - _groupStart) + 1) ~/ 2;
-    const cellHeight = 46.0;
-    const gap = 8.0;
-    return Positioned(
-      right: 32,
-      top: 84,
-      bottom: 118,
-      width: 356,
-      child: _MenuEnter(
-        key: const ValueKey('episodes'),
-        child: Focus(
-          focusNode: _panelFocus,
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
-            decoration: BoxDecoration(
-              color: V3.bgCard.withValues(alpha: .92),
-              borderRadius: BorderRadius.circular(V3.radiusCard),
-              border: Border.all(color: V3.glassCardBorder),
-              boxShadow: const [
-                BoxShadow(
-                  color: Color(0x80000000),
-                  blurRadius: 32,
-                  offset: Offset(0, 12),
-                ),
-              ],
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  spacing: 10,
+  Widget _skipMenuBody() {
+    final colors = Theme.of(context).colorScheme;
+    final items = _values(_Menu.skip).cast<_SkipItem>();
+    return PlaybackProgressBuilder(
+      player: _session.player,
+      listenBuffer: false,
+      minInterval: const Duration(milliseconds: 500),
+      builder: (context) {
+        final range = _session.skipRange;
+        final state = _session.player.state;
+        final duration = state.duration;
+        final currentIntro = _session.captureIntroSeconds();
+        final currentOutro = _session.captureOutroSeconds();
+        final trigger = outroTriggerSeconds(
+          introSeconds: range.introSeconds,
+          outroSeconds: range.outroSeconds,
+          durationSeconds: duration.inSeconds,
+        );
+        return Container(
+          width: 396,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: const Color(0xF018181A),
+            borderRadius: BorderRadius.circular(16),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x80000000),
+                blurRadius: 32,
+                offset: Offset(0, 12),
+              ),
+            ],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 8,
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: 6,
                   children: [
-                    Text(
-                      tr('选集'),
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 25,
-                        fontWeight: FontWeight.w700,
-                      ),
+                    Row(
+                      children: [
+                        Text(
+                          tr('跳过片头片尾'),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const Spacer(),
+                        Text(
+                          tr('仅对当前剧集生效'),
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: .56),
+                            fontSize: 13,
+                          ),
+                        ),
+                      ],
                     ),
-                    const Spacer(),
-                    if (_panelTop > 0)
-                      const Text(
-                        '▲',
-                        style: TextStyle(color: Colors.white54, fontSize: 10),
-                      ),
-                    Text(
-                      tr('共 {0} 集', [episodes.length]),
-                      style: TextStyle(
-                        color: Colors.white.withValues(alpha: .65),
-                        fontSize: 15,
-                      ),
+                    SkipTimelineBar(
+                      range: range,
+                      position: state.position,
+                      duration: duration,
                     ),
-                    if (_panelTop + _panelRows < rows)
-                      const Text(
-                        '▼',
-                        style: TextStyle(color: Colors.white54, fontSize: 10),
-                      ),
                   ],
                 ),
-                if (_grouped) ...[
-                  const SizedBox(height: 12),
-                  _groupChips(episodes),
-                ],
-                const SizedBox(height: 14),
-                Expanded(
-                  child: LayoutBuilder(
-                    builder: (context, constraints) {
-                      final visible = math.max(
-                        1,
-                        ((constraints.maxHeight + gap) / (cellHeight + gap))
-                            .floor(),
-                      );
-                      _panelRows = visible;
-                      var top = _panelTop
-                          .clamp(0, math.max(0, rows - visible))
-                          .toInt();
-                      final focusRow = (_panelIndex - _groupStart) ~/ 2;
-                      if (focusRow < top) top = focusRow;
-                      if (focusRow >= top + visible) {
-                        top = focusRow - visible + 1;
-                      }
-                      _panelTop = top;
-                      return Column(
-                        spacing: gap,
-                        children: [
-                          for (
-                            var row = top;
-                            row < math.min(rows, top + visible);
-                            row++
-                          )
-                            Row(
-                              spacing: 10,
+              ),
+              for (final (index, item) in items.indexed)
+                ListenableBuilder(
+                  listenable: _options[index],
+                  builder: (context, _) {
+                    final focused = _options[index].hasPrimaryFocus;
+                    final ink = focused
+                        ? colors.onPrimary
+                        : Colors.white.withValues(alpha: .92);
+                    final subInk = focused
+                        ? colors.onPrimary.withValues(alpha: .82)
+                        : Colors.white.withValues(alpha: .56);
+                    if (item == _SkipItem.clear) {
+                      return Semantics(
+                        label: tr('重置全部'),
+                        button: true,
+                        excludeSemantics: true,
+                        child: InkWell(
+                          focusNode: _options[index],
+                          onTap: () => _pick(_Menu.skip, item),
+                          borderRadius: BorderRadius.circular(10),
+                          focusColor: Colors.transparent,
+                          hoverColor: Colors.transparent,
+                          highlightColor: Colors.transparent,
+                          splashColor: Colors.transparent,
+                          child: Container(
+                            height: 44,
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            decoration: BoxDecoration(
+                              color: focused
+                                  ? colors.primary
+                                  : Colors.white.withValues(alpha: .06),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              spacing: 6,
                               children: [
-                                for (var column = 0; column < 2; column++)
-                                  Expanded(
-                                    child:
-                                        _groupStart + row * 2 + column <
-                                            _groupEnd
-                                        ? _episodeCell(
-                                            _groupStart + row * 2 + column,
-                                            named: named,
-                                            height: cellHeight,
-                                          )
-                                        : const SizedBox.shrink(),
+                                Icon(
+                                  Icons.restart_alt_rounded,
+                                  size: 18,
+                                  color: ink,
+                                ),
+                                Text(
+                                  tr('重置全部'),
+                                  style: TextStyle(
+                                    color: ink,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
                                   ),
+                                ),
                               ],
                             ),
-                        ],
+                          ),
+                        ),
                       );
-                    },
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Divider(height: 1, color: Colors.white.withValues(alpha: .1)),
-                const SizedBox(height: 12),
-                Row(
-                  spacing: 10,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(top: 5),
-                      child: Text(
-                        tr('片源'),
-                        style: TextStyle(
-                          color: Colors.white.withValues(alpha: .65),
-                          fontSize: 15,
+                    }
+                    final isIntro = item == _SkipItem.intro;
+                    final seconds = isIntro
+                        ? range.introSeconds
+                        : range.outroSeconds;
+                    final active = seconds > 0;
+                    final title = isIntro ? tr('跳过片头') : tr('跳过片尾');
+                    final subtitle = isIntro
+                        ? tr('确认设为 {0} · 左右微调', [formatSkipClock(currentIntro)])
+                        : currentOutro == null
+                        ? tr('左右微调')
+                        : trigger != null
+                        ? tr('确认设为 {0} · 播至 {1}', [
+                            formatSkipClock(currentOutro),
+                            formatSkipClock(trigger),
+                          ])
+                        : tr('确认设为 {0} · 左右微调', [
+                            formatSkipClock(currentOutro),
+                          ]);
+                    final accent = isIntro ? colors.primary : colors.tertiary;
+                    final valueColor = focused
+                        ? colors.onPrimary
+                        : active
+                        ? accent
+                        : Colors.white.withValues(alpha: .56);
+                    return Semantics(
+                      label: '$title ${active ? formatSkipClock(seconds) : tr('关闭')}',
+                      button: true,
+                      excludeSemantics: true,
+                      child: InkWell(
+                        focusNode: _options[index],
+                        onTap: () => _pick(_Menu.skip, item),
+                        borderRadius: BorderRadius.circular(10),
+                        focusColor: Colors.transparent,
+                        hoverColor: Colors.transparent,
+                        highlightColor: Colors.transparent,
+                        splashColor: Colors.transparent,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: focused
+                                ? colors.primary
+                                : Colors.white.withValues(alpha: .06),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Row(
+                            spacing: 10,
+                            children: [
+                              Icon(
+                                isIntro
+                                    ? Icons.first_page_rounded
+                                    : Icons.last_page_rounded,
+                                size: 22,
+                                color: focused
+                                    ? colors.onPrimary
+                                    : active
+                                    ? accent
+                                    : Colors.white.withValues(alpha: .6),
+                              ),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  spacing: 2,
+                                  children: [
+                                    Text(
+                                      title,
+                                      style: TextStyle(
+                                        color: ink,
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    Text(
+                                      subtitle,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: subInk,
+                                        fontSize: 12,
+                                        fontFeatures: const [
+                                          FontFeature.tabularFigures(),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                spacing: 2,
+                                children: [
+                                  Icon(
+                                    Icons.chevron_left_rounded,
+                                    size: 18,
+                                    color: seconds > 0
+                                        ? valueColor
+                                        : valueColor.withValues(alpha: .28),
+                                  ),
+                                  Text(
+                                    active
+                                        ? formatSkipClock(seconds)
+                                        : tr('关闭'),
+                                    style: TextStyle(
+                                      color: valueColor,
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w700,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                  Icon(
+                                    Icons.chevron_right_rounded,
+                                    size: 18,
+                                    color: seconds < dramaSkipMaxSeconds
+                                        ? valueColor
+                                        : valueColor.withValues(alpha: .28),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                    ),
-                    Expanded(
-                      child: _hasLines
-                          ? Wrap(
-                              spacing: V3.chipGapTv,
-                              runSpacing: V3.chipGapTv,
-                              children: [
-                                for (final (index, line)
-                                    in _session.detail.playLines.indexed)
-                                  _panelChip(
-                                    line.name,
-                                    selected: line.id == _session.detail.lineId,
-                                    focused:
-                                        _panelZone == 1 && _lineIndex == index,
-                                    onTap: () {
-                                      setState(() => _panelZone = 1);
-                                      _panelFocus.requestFocus();
-                                      _pickLine(index);
-                                    },
-                                  ),
-                              ],
-                            )
-                          : Align(
-                              alignment: Alignment.centerLeft,
-                              child: _panelChip(
-                                SourceSite.byId(
-                                  _session.detail.drama.source,
-                                ).name,
-                                selected: true,
-                                focused: false,
-                              ),
-                            ),
-                    ),
-                  ],
+                    );
+                  },
                 ),
-              ],
-            ),
+            ],
           ),
-        ),
-      ),
-    );
-  }
-
-  GlobalKey _groupKey(int group) {
-    while (_groupKeys.length <= group) {
-      _groupKeys.add(GlobalKey());
-    }
-    return _groupKeys[group];
-  }
-
-  /// 选集分组胶囊行（1-20 / 21-40…）：遥控上到此行左右切组，
-  /// 确认/下回网格；点按同样切换。选中组自动滚入可见区。
-  Widget _groupChips(List<Episode> episodes) {
-    if (_groupChipRevealed == _groupIndex) {
-      // 已滚入可见区，避免播放进度刷新时反复滚动胶囊行。
-    } else {
-      _groupChipRevealed = _groupIndex;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        final target = _groupKey(_groupIndex).currentContext;
-        if (!mounted || target == null) return;
-        Scrollable.maybeOf(
-          target,
-          axis: Axis.horizontal,
-        )?.position.ensureVisible(
-          target.findRenderObject()!,
-          alignment: .5,
-          duration: const Duration(milliseconds: 200),
         );
-      });
-    }
-    return SizedBox(
-      height: V3.chipRowHeightTv,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        itemCount: _groupCount,
-        separatorBuilder: (_, _) => const SizedBox(width: V3.chipGapTv),
-        itemBuilder: (context, group) => KeyedSubtree(
-          key: _groupKey(group),
-          child: _panelChip(
-            episodeGroupLabel(episodes, group),
-            selected: group == _groupIndex,
-            focused: _panelZone == 3 && _groupIndex == group,
-            onTap: () {
-              setState(() {
-                _panelZone = 3;
-                _selectGroup(group);
-              });
-              _panelFocus.requestFocus();
-            },
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// 片源/分组胶囊：选中白底黑字，未选玻璃胶囊，焦点放大+描边。
-  Widget _panelChip(
-    String text, {
-    required bool selected,
-    required bool focused,
-    VoidCallback? onTap,
-  }) => GestureDetector(
-    onTap: onTap,
-    child: AnimatedScale(
-      scale: focused ? V3.focusScale : 1,
-      duration: V3.short,
-      curve: V3.ease,
-      child: Container(
-        height: V3.chipHeightTv,
-        alignment: Alignment.center,
-        padding: const EdgeInsets.symmetric(horizontal: V3.chipPaddingHTv),
-        decoration: BoxDecoration(
-          color: selected ? V3.pillWhite : V3.glassCard,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: focused
-                ? selected
-                      ? V3.onPillWhite
-                      : Colors.white
-                : selected
-                ? Colors.transparent
-                : V3.glassCardBorder,
-            width: focused ? V3.focusStroke : 1,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              text,
-              style: TextStyle(
-                fontSize: V3.fontChipTv,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w600,
-                color: selected ? V3.onPillWhite : V3.textPrimary,
-              ),
-            ),
-          ],
-        ),
-      ),
-    ),
-  );
-
-  Widget _episodeCell(
-    int index, {
-    required bool named,
-    required double height,
-  }) {
-    final episode = _session.detail.episodes[index];
-    final current = index == _session.index;
-    final focused = _panelZone == 0 && _panelIndex == index;
-    final watched = index < _session.index;
-    return Semantics(
-      label: episode.label,
-      selected: current,
-      button: true,
-      excludeSemantics: true,
-      child: GestureDetector(
-        onTap: () => _pickEpisode(index),
-        child: AnimatedScale(
-          scale: focused ? 1.04 : 1,
-          duration: Motion.of(context, const Duration(milliseconds: 120)),
-          curve: Motion.enter,
-          child: Container(
-            height: height,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            decoration: BoxDecoration(
-              color: current ? V3.pillWhite : V3.glassCard,
-              borderRadius: BorderRadius.circular(14),
-              border: focused
-                  ? Border.all(
-                      color: current ? V3.onPillWhite : Colors.white,
-                      width: 2,
-                    )
-                  : current
-                  ? null
-                  : Border.all(color: V3.glassCardBorder),
-              boxShadow: focused
-                  ? const [
-                      BoxShadow(
-                        color: Color(0x73000000),
-                        blurRadius: 18,
-                        offset: Offset(0, 6),
-                      ),
-                    ]
-                  : null,
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              spacing: 5,
-              children: [
-                if (current)
-                  const Icon(
-                    Icons.play_arrow_rounded,
-                    size: 18,
-                    color: V3.onPillWhite,
-                  ),
-                Flexible(
-                  child: Text(
-                    named ? episode.label : '${episode.number}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: current
-                          ? V3.onPillWhite
-                          : watched
-                          ? Colors.white.withValues(alpha: .45)
-                          : Colors.white.withValues(alpha: .88),
-                      fontSize: named ? 15 : 17,
-                      fontWeight: current || focused
-                          ? FontWeight.w600
-                          : FontWeight.w600,
-                    ),
-                  ),
-                ),
-                if (episode.vip)
-                  const Text(
-                    'VIP',
-                    style: TextStyle(
-                      color: V3.rating,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ),
+      },
     );
   }
 

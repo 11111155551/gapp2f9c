@@ -7,8 +7,6 @@ import 'package:path/path.dart' as path;
 
 import '../../android_exo_player.dart';
 import '../../core_bridge.dart';
-import '../../current_playback.dart';
-import '../../ios_av_player.dart';
 import '../../ios_mpv_queue_player.dart';
 import '../../local_store.dart';
 import '../../models.dart';
@@ -34,10 +32,10 @@ void ensureMediaKitInitialized() {
   );
 }
 
-Player _mpvPlayer() {
+Player _mpvPlayer(PlaybackBufferMode bufferMode) {
   ensureMediaKitInitialized();
   final configuration = PlayerConfiguration(
-    bufferSize: 64 * 1024 * 1024,
+    bufferSize: bufferMode.mpvDemuxerMaxBytes,
     logLevel: Platform.isIOS && !kReleaseMode
         ? MPVLogLevel.v
         : MPVLogLevel.error,
@@ -50,7 +48,11 @@ Player _mpvPlayer() {
   );
 }
 
-Player _exoPlayer({required bool software, required bool lowMemory}) {
+Player _exoPlayer({
+  required bool software,
+  required bool lowMemory,
+  required PlaybackBufferMode bufferMode,
+}) {
   final configuration = const PlayerConfiguration();
   return Player(
     configuration: configuration,
@@ -58,21 +60,8 @@ Player _exoPlayer({required bool software, required bool lowMemory}) {
       configuration: configuration,
       software: software,
       lowMemory: lowMemory,
+      bufferMode: bufferMode,
     ),
-  );
-}
-
-Player _avPlayer() {
-  ensureMediaKitInitialized();
-  final configuration = PlayerConfiguration(
-    bufferSize: 64 * 1024 * 1024,
-    logLevel: Platform.isIOS && !kReleaseMode
-        ? MPVLogLevel.v
-        : MPVLogLevel.error,
-  );
-  return Player(
-    configuration: configuration,
-    platformPlayer: IOSAvPlayer(configuration: configuration),
   );
 }
 
@@ -86,26 +75,21 @@ class PlaybackHandle {
     bool autoplay = true,
     bool preopen = true,
     bool television = false,
-    bool preview = false,
   }) {
     final preferences = store.playbackPreferences;
+    _bufferMode = preferences.bufferMode;
     final decoder = preferences.televisionDecoder;
     final useExoPlayer =
         Platform.isAndroid &&
         preferences.androidEngine == AndroidPlayerEngine.exoplayer;
-    final useAvPlayer =
-        Platform.isIOS && preferences.playerEngine == PlayerEngine.avplayer;
     final Player main;
     final Player? standby;
     if (useExoPlayer) {
       main = _exoPlayer(
         software: decoder == TelevisionDecoder.software,
         lowMemory: television,
+        bufferMode: preferences.bufferMode,
       );
-      standby = null;
-    } else if (useAvPlayer) {
-      // 系统 AVPlayer 备选内核：暂不预开备用内核，失败由 nativeFallback 回退 mpv。
-      main = _avPlayer();
       standby = null;
     } else {
       main = _mpv(decoder);
@@ -117,28 +101,23 @@ class PlaybackHandle {
       detail: detail,
       player: main,
       standby: standby,
-      nativeFallback: (useExoPlayer || useAvPlayer) ? () => _mpv(decoder) : null,
+      nativeFallback: useExoPlayer ? () => _mpv(decoder) : null,
       index: index,
       position: position,
       autoplay: autoplay,
-      preview: preview,
     );
-    // 预开（autoplay=false）与刷一刷预览句柄不抢占
-    // CurrentPlayback：停靠会话仍是外部指令的目标。
-    // 预开句柄等用户真正点播 start() 时再注册。
-    session.onEngaged = () => CurrentPlayback.register(session);
-    if (autoplay && !preview) CurrentPlayback.register(session);
   }
 
   PlaybackHandle.forSession(this.session);
 
   late final PlaybackSession session;
+  PlaybackBufferMode _bufferMode = PlaybackBufferMode.standard;
   final _videos = <Player, VideoController>{};
 
   VideoController? video(Player player) => _videos[player];
 
   Player _mpv(TelevisionDecoder decoder) {
-    final player = _mpvPlayer();
+    final player = _mpvPlayer(_bufferMode);
     final configuration =
         Platform.isAndroid && decoder == TelevisionDecoder.hardwareDirect
         ? const VideoControllerConfiguration(
@@ -155,8 +134,5 @@ class PlaybackHandle {
     return player;
   }
 
-  void dispose() {
-    CurrentPlayback.unregister(session);
-    session.dispose();
-  }
+  void dispose() => session.dispose();
 }

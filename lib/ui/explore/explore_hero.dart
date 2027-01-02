@@ -8,14 +8,12 @@ import '../app_scope.dart';
 import '../shell/app_shell.dart';
 import '../widgets/cover_backdrop.dart';
 import '../widgets/cover_image.dart';
-import '../theme/motion.dart';
 import '../widgets/drama_grid.dart';
 import '../widgets/focus_ring.dart';
-import '../v3/v3_tokens.dart';
-import '../widgets/pill_button.dart';
+import '../widgets/stringers/stringers_motion.dart';
 import '../widgets/translated_text.dart';
 
-const _shade = V3.bgPrimary; // 暖黑氛围底，与首页一致
+const _shade = Color(0xFF161214);
 
 typedef _HeroMetrics = ({
   double design,
@@ -73,10 +71,10 @@ class ExploreHero extends StatelessWidget {
       switch (AppScope.formFactorOf(context)) {
         FormFactor.phone => (
           design: 358,
-          height: 196,
+          height: 176,
           radius: 20,
-          padding: const EdgeInsets.all(16),
-          cover: const Size(109, 164),
+          padding: const EdgeInsets.all(14),
+          cover: const Size(99, 148),
           coverRadius: 12,
           gap: 16,
           width: null,
@@ -87,14 +85,14 @@ class ExploreHero extends StatelessWidget {
         ),
         FormFactor.window => (
           design: 1312,
-          height: 260,
-          radius: 24,
-          padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 22),
-          cover: const Size(144, 216),
-          coverRadius: 14,
-          gap: 28,
-          width: 620,
-          title: 30,
+          height: 232,
+          radius: 16,
+          padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 20),
+          cover: const Size(128, 192),
+          coverRadius: 10,
+          gap: 24,
+          width: 520,
+          title: 28,
           meta: 14,
           button: 40,
           detail: true,
@@ -102,10 +100,10 @@ class ExploreHero extends StatelessWidget {
         FormFactor.pad => (
           design: 914,
           height: 224,
-          radius: 24,
+          radius: 16,
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
           cover: const Size(123, 184),
-          coverRadius: 14,
+          coverRadius: 10,
           gap: 24,
           width: 440,
           title: 26,
@@ -116,10 +114,10 @@ class ExploreHero extends StatelessWidget {
         FormFactor.television => (
           design: 844,
           height: 196,
-          radius: 20,
+          radius: 16,
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18),
           cover: const Size(107, 160),
-          coverRadius: 12,
+          coverRadius: 10,
           gap: 22,
           width: 420,
           title: 26,
@@ -143,7 +141,7 @@ class ExploreHero extends StatelessWidget {
                 _shade.withValues(alpha: 0.7),
                 _shade.withValues(alpha: 0.2),
               ]
-            : [_shade.withValues(alpha: 0.88), _shade.withValues(alpha: 0.55)],
+            : [_shade.withValues(alpha: 0.80), _shade.withValues(alpha: 0.42)],
       ),
     );
     final body = _ExploreHeroBody(hero: this, base: base, backdrop: backdrop);
@@ -177,211 +175,13 @@ class ExploreHero extends StatelessWidget {
     ),
   );
 
-  /// 手机端全幅影像页：剧照铺满，标题压在图片下方三分之一，页脚渐隐到页面底色。
-  /// 背景与文案各自淡入淡出，底部按钮固定，轮播换图时不跟着闪。
-  Widget _phoneHero(BuildContext context, double k) {
-    final surface = Theme.of(context).colorScheme.surface;
-    final muted = Colors.white.withValues(alpha: 0.62);
-    final mq = MediaQuery.of(context);
-    // 高度收敛到屏高约 55%（封顶 480），不再占满第一屏；
-    // 解码宽度按物理屏宽走高清，零模糊全幅展示不能用背景的 96px 低清图。
-    final height = (mq.size.height * 0.55).clamp(340.0, 480.0);
-    final decodeWidth = (mq.size.width * mq.devicePixelRatio).round().clamp(
-      720,
-      1440,
-    );
-    final fade = Motion.of(context, Duration(milliseconds: 700));
-    return Semantics(
-      container: true,
-      label: kicker,
-      child: SizedBox(
-        height: height,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            AnimatedSwitcher(
-              duration: fade,
-              switchInCurve: Curves.easeOut,
-              switchOutCurve: Curves.easeIn,
-              layoutBuilder: (current, previous) => Stack(
-                fit: StackFit.expand,
-                children: [...previous, ?current],
-              ),
-              child: KeyedSubtree(
-                key: ValueKey(('hero-bg', drama.id)),
-                child: CoverBackdrop(
-                  drama: drama,
-                  sigma: 0,
-                  opacity: 1,
-                  decodeWidth: decodeWidth,
-                  // 竖版封面裁进横幅时焦点上移，保住人脸。
-                  alignment: const Alignment(0, -0.45),
-                  overlay: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    stops: const [0, 0.32, 0.58, 0.84, 1],
-                    colors: [
-                      Colors.black.withValues(alpha: 0.08),
-                      Colors.black.withValues(alpha: 0.14),
-                      Colors.black.withValues(alpha: 0.42),
-                      Colors.black.withValues(alpha: 0.70),
-                      surface,
-                    ],
-                  ),
-                ),
-              ),
-            ),
-            Padding(
-              padding: EdgeInsets.fromLTRB(20 * k, 0, 20 * k, 24 * k),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.end,
-                crossAxisAlignment: CrossAxisAlignment.center,
-                spacing: 9 * k,
-                children: [
-                  AnimatedSwitcher(
-                    duration: Motion.of(context, Motion.medium),
-                    switchInCurve: Motion.enter,
-                    switchOutCurve: Curves.easeIn,
-                    layoutBuilder: (current, previous) => Stack(
-                      alignment: Alignment.bottomCenter,
-                      children: [...previous, ?current],
-                    ),
-                    child: KeyedSubtree(
-                      key: ValueKey(('hero-info', drama.id)),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        spacing: 4 * k,
-                        children: [
-                          Text(
-                            kicker,
-                            textAlign: TextAlign.center,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13 * k,
-                              fontWeight: FontWeight.w500,
-                              letterSpacing: 0.8,
-                              height: 1.2,
-                              color: muted,
-                            ),
-                          ),
-                          TranslatedText(
-                            drama.title,
-                            builder: (translation) => Column(
-                              crossAxisAlignment: CrossAxisAlignment.center,
-                              spacing: 4 * k,
-                              children: [
-                                Text(
-                                  drama.title,
-                                  textAlign: TextAlign.center,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 27 * k,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: -0.6,
-                                    height: 1.16,
-                                    color: Colors.white,
-                                  ),
-                                ),
-                                Text(
-                                  translation,
-                                  textAlign: TextAlign.center,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 13 * k,
-                                    fontWeight: FontWeight.w500,
-                                    height: 1.3,
-                                    color: muted,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            placeholder: Text(
-                              drama.title,
-                              textAlign: TextAlign.center,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 27 * k,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: -0.6,
-                                height: 1.16,
-                                color: Colors.white,
-                              ),
-                            ),
-                          ),
-                          Text(
-                            meta,
-                            textAlign: TextAlign.center,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 14 * k,
-                              fontWeight: FontWeight.w500,
-                              height: 1.3,
-                              color: muted,
-                            ),
-                          ),
-                          if (progress case final progress?)
-                            Padding(
-                              padding: EdgeInsets.only(top: 2 * k),
-                              child: SizedBox(
-                                width: 180 * k,
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(2),
-                                  child: LinearProgressIndicator(
-                                    value: progress.clamp(0.0, 1.0),
-                                    minHeight: 3,
-                                    color: Colors.white,
-                                    backgroundColor: Colors.white.withValues(
-                                      alpha: 0.22,
-                                    ),
-                                    stopIndicatorColor: Colors.transparent,
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  SizedBox(height: 6 * k),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    spacing: 10 * k,
-                    children: [
-                      PillButton(
-                        label: action,
-                        icon: Icons.play_arrow_rounded,
-                        onPressed: onPlay,
-                      ),
-                      PillButton(
-                        label: tr('详情'),
-                        style: PillStyle.secondary,
-                        onPressed: onDetail,
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _hero(
     BuildContext context,
     _HeroMetrics metrics,
     double k,
     Widget backdrop,
   ) {
-    if (AppScope.formFactorOf(context) == FormFactor.phone) {
-      return _phoneHero(context, k);
-    }
+    final colors = Theme.of(context).colorScheme;
     final television = AppScope.of(context).television;
     final muted = Colors.white.withValues(alpha: 0.78);
     final buttonSize = Size(0, metrics.button);
@@ -432,7 +232,7 @@ class ExploreHero extends StatelessWidget {
             child: LinearProgressIndicator(
               value: progress.clamp(0.0, 1.0),
               minHeight: 4,
-              color: V3.pillWhite,
+              color: colors.primaryFixedDim,
               backgroundColor: Colors.white.withValues(alpha: 0.25),
               borderRadius: BorderRadius.circular(2),
               stopIndicatorColor: Colors.transparent,
@@ -450,10 +250,11 @@ class ExploreHero extends StatelessWidget {
                     autofocus: television && ShellForeground.of(context),
                     onPressed: onPlay,
                     style: FilledButton.styleFrom(
-                      // 立即观看 = 白色大胶囊黑字，点击真实播放。
-                      backgroundColor: V3.pillWhite,
-                      foregroundColor: V3.onPillWhite,
-                      shape: const StadiumBorder(),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      backgroundColor: colors.primaryFixedDim,
+                      foregroundColor: colors.onPrimaryFixed,
                       minimumSize: buttonSize,
                       padding: EdgeInsets.fromLTRB(14 * k, 0, 20 * k, 0),
                       iconSize: 18 * k,
@@ -472,10 +273,11 @@ class ExploreHero extends StatelessWidget {
                     child: FilledButton(
                       onPressed: onDetail,
                       style: FilledButton.styleFrom(
-                        backgroundColor: V3.glassCard,
-                        foregroundColor: V3.textPrimary,
-                        side: const BorderSide(color: V3.glassCardBorder),
-                        shape: const StadiumBorder(),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        backgroundColor: Colors.white.withValues(alpha: 0.16),
+                        foregroundColor: Colors.white,
                         minimumSize: buttonSize,
                         padding: EdgeInsets.symmetric(horizontal: 20 * k),
                         textStyle: TextStyle(fontSize: metrics.meta),
@@ -492,7 +294,7 @@ class ExploreHero extends StatelessWidget {
     return Semantics(
       container: true,
       label: kicker,
-      child: ClipRRect(
+      child: ClipRSuperellipse(
         borderRadius: BorderRadius.circular(metrics.radius),
         child: SizedBox(
           height: metrics.height,
@@ -512,21 +314,24 @@ class ExploreHero extends StatelessWidget {
                         borderRadius: BorderRadius.circular(
                           metrics.coverRadius,
                         ),
-                        boxShadow: const [
-                          BoxShadow(
-                            color: Color(0x59000000),
-                            blurRadius: 20,
-                            offset: Offset(0, 8),
-                          ),
-                        ],
                       ),
-                      child: SizedBox.fromSize(
-                        size: metrics.cover,
-                        child: DramaCover(
-                          drama: drama,
-                          radius: metrics.coverRadius,
-                          details: false,
-                          exploreBlur: true,
+                      // v3: only the top continue-watching hero cover gets
+                      // PosterEntrance + tilt + GlareSweep reflection.
+                      child: PosterEntrance(
+                        child: Transform.rotate(
+                          angle: -0.02,
+                          child: SizedBox.fromSize(
+                            size: metrics.cover,
+                            child: GlareSweep(
+                              radius: metrics.coverRadius,
+                              child: DramaCover(
+                                drama: drama,
+                                radius: metrics.coverRadius,
+                                details: false,
+                                exploreBlur: true,
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                     ),

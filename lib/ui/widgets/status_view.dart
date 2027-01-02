@@ -1,11 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../app_language.dart';
-import '../theme/app_skin.dart';
-import '../v3/v3_tokens.dart';
 import 'focus_ring.dart';
-import 'group_card.dart';
-import 'pill_button.dart';
 import 'motion/motion_widgets.dart';
 
 class StatusView extends StatelessWidget {
@@ -16,8 +12,6 @@ class StatusView extends StatelessWidget {
     this.icon = Icons.movie_filter_outlined,
     this.action,
     this.onAction,
-    this.secondaryAction,
-    this.onSecondaryAction,
     this.autofocus = false,
   }) : loading = false;
 
@@ -27,8 +21,6 @@ class StatusView extends StatelessWidget {
       icon = null,
       action = null,
       onAction = null,
-      secondaryAction = null,
-      onSecondaryAction = null,
       autofocus = false,
       loading = true;
 
@@ -37,8 +29,6 @@ class StatusView extends StatelessWidget {
   final IconData? icon;
   final String? action;
   final VoidCallback? onAction;
-  final String? secondaryAction;
-  final VoidCallback? onSecondaryAction;
   final bool autofocus;
   final bool loading;
 
@@ -54,41 +44,22 @@ class StatusView extends StatelessWidget {
             FadeSwitcher(
               scale: true,
               child: loading
-                  ? CircularProgressIndicator(
-                      key: const ValueKey(true),
-                      color: glassDarkOf(context)
-                          ? V3.textPrimary
-                          : theme.colorScheme.onSurface,
-                    )
-                  : Container(
+                  ? const CircularProgressIndicator(key: ValueKey(true))
+                  : Icon(
+                      icon,
                       key: const ValueKey(false),
-                      width: 84,
-                      height: 84,
-                      decoration: BoxDecoration(
-                        color: glassDarkOf(context)
-                            ? V3.glassCard
-                            : appSkinOf(context).chipFill,
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: glassDarkOf(context)
-                              ? V3.glassCardBorder
-                              : appSkinOf(context).border,
-                        ),
-                      ),
-                      child: Icon(
-                        icon,
-                        size: 40,
-                        color: glassDarkOf(context)
-                            ? V3.textSecondary
-                            : theme.colorScheme.onSurfaceVariant,
-                      ),
+                      size: 44,
+                      color: theme.colorScheme.onSurfaceVariant,
                     ),
             ),
             const SizedBox(height: 20),
             Text(
               title,
               textAlign: TextAlign.center,
-              style: theme.textTheme.titleMedium,
+              style: theme.textTheme.titleLarge?.copyWith(
+                fontSize: 17,
+                fontWeight: FontWeight.w700,
+              ),
             ),
             if (message case final message?) ...[
               const SizedBox(height: 8),
@@ -100,32 +71,15 @@ class StatusView extends StatelessWidget {
                 ),
               ),
             ],
-            if (action != null || secondaryAction != null) ...[
+            if (action case final action?) ...[
               const SizedBox(height: 24),
-              Wrap(
-                spacing: 12,
-                runSpacing: 12,
-                alignment: WrapAlignment.center,
-                children: [
-                  if (action case final action?)
-                    FocusRing(
-                      radius: 999,
-                      child: PillButton(
-                        label: action,
-                        autofocus: autofocus,
-                        onPressed: onAction,
-                      ),
-                    ),
-                  if (secondaryAction case final secondary?) 
-                    FocusRing(
-                      radius: 999,
-                      child: PillButton(
-                        label: secondary,
-                        autofocus: false,
-                        onPressed: onSecondaryAction,
-                      ),
-                    ),
-                ],
+              FocusRing(
+                radius: 10,
+                child: FilledButton(
+                  autofocus: autofocus,
+                  onPressed: onAction,
+                  child: Text(action),
+                ),
               ),
             ],
           ],

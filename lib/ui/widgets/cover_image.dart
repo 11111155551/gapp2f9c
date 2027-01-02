@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
 
@@ -10,9 +11,6 @@ import '../../models.dart';
 import '../app_scope.dart';
 import '../cover_blur.dart';
 import '../theme/motion.dart';
-import '../v3/squircle.dart';
-import '../v3/v3_tokens.dart';
-import 'group_card.dart';
 
 const vipGold = Color(0xFFF6C86B);
 const onVipGold = Color(0xFF40300D);
@@ -43,7 +41,7 @@ class DramaCover extends StatelessWidget {
   const DramaCover({
     super.key,
     required this.drama,
-    this.radius = V3.radiusPoster,
+    this.radius = 8,
     this.details = true,
     this.rank,
     this.showScore = false,
@@ -63,16 +61,12 @@ class DramaCover extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final placeholder = ColoredBox(
-      color: glassDarkOf(context)
-          ? V3.bgTertiary
-          : colors.surfaceContainerHighest,
+      color: colors.surfaceContainerHighest,
       child: Center(
         child: Icon(
           Icons.movie_creation_outlined,
           size: 36,
-          color: glassDarkOf(context)
-              ? V3.textTertiary
-              : colors.onSurfaceVariant,
+          color: colors.onSurfaceVariant,
         ),
       ),
     );
@@ -106,37 +100,30 @@ class DramaCover extends StatelessWidget {
         ),
       );
     }
-    // 海报统一 Squircle 超椭圆圆角（ArcaneTV 形状语言借鉴）。
-    return SquircleClip(
-      radius: radius,
+    return ClipRSuperellipse(
+      borderRadius: BorderRadius.circular(radius),
       child: Stack(
         fit: StackFit.expand,
         children: [
           image,
-          if (details)
-            const IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.center,
-                    end: Alignment.bottomCenter,
-                    colors: [Colors.transparent, Color(0xC7000000)],
-                  ),
-                ),
-              ),
-            ),
           if (details && (drama.badge.isNotEmpty || drama.episodes > 0))
             Positioned(
               left: 9,
+              right: 9,
               bottom: 9,
               child: Text(
                 drama.badge.isNotEmpty
                     ? drama.badge
                     : tr('共 {0} 集', [drama.episodes]),
+                // 模块角标可能是多行（第1季/共2季/共80集），
+                // 行距给足不重叠，最多两行省略。
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
                   color: Colors.white,
-                  fontSize: V3.fontCardSub,
-                  height: V3.cardSubLineHeight,
+                  fontSize: 12,
+                  height: 1.35,
+                  shadows: [Shadow(color: Color(0x99000000), blurRadius: 6)],
                 ),
               ),
             ),
@@ -147,9 +134,10 @@ class DramaCover extends StatelessWidget {
               child: Text(
                 drama.score,
                 style: const TextStyle(
-                  color: V3.rating,
+                  color: Color(0xFFFFC542),
                   fontSize: 13,
                   fontWeight: FontWeight.w700,
+                  shadows: [Shadow(color: Color(0x99000000), blurRadius: 6)],
                 ),
               ),
             ),
@@ -183,18 +171,16 @@ class RankBadge extends StatelessWidget {
       alignment: Alignment.center,
       decoration: BoxDecoration(
         color: !top
-            ? V3.circleButton
+            ? const Color(0x8C000000)
             : theme.brightness == Brightness.dark
-            ? V3.pillWhite
+            ? theme.colorScheme.inversePrimary
             : theme.colorScheme.primary,
         borderRadius: const BorderRadius.only(bottomRight: Radius.circular(10)),
       ),
       child: Text(
         '$rank',
         style: TextStyle(
-          color: top && theme.brightness == Brightness.dark
-              ? V3.onPillWhite
-              : Colors.white,
+          color: Colors.white,
           fontSize: top ? 15 : 13,
           fontWeight: FontWeight.w800,
           height: 1,
@@ -212,7 +198,6 @@ class CoverImage extends StatefulWidget {
     required this.placeholder,
     this.retryable = true,
     this.decodeWidth = defaultDecodeWidth,
-    this.alignment = Alignment.center,
   });
   static const defaultDecodeWidth = 380;
   final Drama drama;
@@ -220,9 +205,6 @@ class CoverImage extends StatefulWidget {
   final Widget placeholder;
   final bool retryable;
   final int decodeWidth;
-
-  /// 裁切焦点；竖版封面放进横版卡时上移，避免切掉人脸。
-  final Alignment alignment;
 
   @override
   State<CoverImage> createState() => _CoverImageState();
@@ -245,6 +227,8 @@ class _CoverImageState extends State<CoverImage>
   bool _retryQueued = false;
   bool _cacheRecovered = false;
   CoverAsset? _failedAsset;
+  Timer? _autoRetryTimer;
+  int _autoRetries = 0;
 
   @override
   void initState() {
@@ -283,11 +267,27 @@ class _CoverImageState extends State<CoverImage>
         oldWidget.drama.cover != widget.drama.cover) {
       _failed = _retryOnFailure = _cacheRecovered = false;
       _failedAsset = null;
+      _autoRetries = 0;
+      _autoRetryTimer?.cancel();
+      _autoRetryTimer = null;
       _revision = widget.repository.catalogUpdates.coverRevision(
         widget.drama.id,
       );
       _load();
+    } else if (_failed && _autoRetryTimer == null && _autoRetries < 8) {
+      // 滚动回来/重新进入页面时占位卡自动重新请求，不一直占位。
+      _scheduleAutoRetry(const Duration(milliseconds: 800));
     }
+  }
+
+  void _scheduleAutoRetry(Duration delay) {
+    if (_autoRetryTimer != null || _autoRetries >= 8) return;
+    _autoRetryTimer = Timer(delay, () {
+      _autoRetryTimer = null;
+      if (!mounted || !_failed) return;
+      _autoRetries++;
+      _retry(_failedAsset);
+    });
   }
 
   void _resetFade() {
@@ -329,6 +329,7 @@ class _CoverImageState extends State<CoverImage>
 
   @override
   void dispose() {
+    _autoRetryTimer?.cancel();
     _request?.cancel();
     _resetFade();
     widget.repository.catalogUpdates.removeDramaListener(
@@ -426,6 +427,17 @@ class _CoverImageState extends State<CoverImage>
     _failed = true;
     _failedAsset = asset;
     if (_retryOnFailure) _queueRetry();
+    // 失败自动重试（退避）：网络抖动/并发超时/上游刚补封面时
+    // 不用用户手动刷新，占位卡自己恢复。
+    const delays = [
+      Duration(seconds: 2),
+      Duration(seconds: 5),
+      Duration(seconds: 12),
+      Duration(seconds: 30),
+    ];
+    if (_autoRetries < delays.length) {
+      _scheduleAutoRetry(delays[_autoRetries]);
+    }
     if (!widget.retryable) return widget.placeholder;
     return Stack(
       fit: StackFit.expand,
@@ -451,6 +463,12 @@ class _CoverImageState extends State<CoverImage>
     int? frame,
     bool wasSynchronouslyLoaded,
   ) {
+    if (frame != null && _failed) {
+      _failed = false;
+      _autoRetries = 0;
+      _autoRetryTimer?.cancel();
+      _autoRetryTimer = null;
+    }
     if (wasSynchronouslyLoaded || _fadeComplete) return child;
     if (frame == null) {
       _asyncDecoding = true;
@@ -485,7 +503,9 @@ class _CoverImageState extends State<CoverImage>
       return Image.memory(
         bytes,
         fit: BoxFit.cover,
-        alignment: widget.alignment,
+        // 网格封面缩放采样降一档：滚动 raster 更便宜，卡面尺寸下
+        // 与 medium 观感无差（漫画封面已用 low）。
+        filterQuality: FilterQuality.low,
         cacheWidth: widget.decodeWidth,
         opacity: opacity,
         excludeFromSemantics: true,
@@ -496,7 +516,7 @@ class _CoverImageState extends State<CoverImage>
     return Image.file(
       File(asset.path!),
       fit: BoxFit.cover,
-      alignment: widget.alignment,
+      filterQuality: FilterQuality.low,
       cacheWidth: widget.decodeWidth,
       opacity: opacity,
       excludeFromSemantics: true,

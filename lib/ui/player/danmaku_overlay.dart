@@ -24,60 +24,6 @@ class DanmakuFlight {
   final double width;
 }
 
-List<DanmakuFlight> planDanmaku(
-  List<DanmakuItem> items, {
-  required double width,
-  required int rows,
-  required double Function(List<DanmakuSegment> segments) measure,
-  int lifetimeMs = danmakuLifetimeMs,
-}) {
-  if (!width.isFinite || width <= 0 || rows < 1) return const [];
-  final lanes = List<DanmakuFlight?>.filled(
-    rows.clamp(1, danmakuMaxRows),
-    null,
-  );
-  final sorted = items.toList()..sort((a, b) => a.timeMs.compareTo(b.timeMs));
-  final seen = <String>{};
-  final flights = <DanmakuFlight>[];
-  var activeStart = 0;
-  for (final item in sorted) {
-    if (item.id.isEmpty ||
-        item.text.trim().isEmpty ||
-        item.timeMs < 0 ||
-        !seen.add(item.id)) {
-      continue;
-    }
-    while (activeStart < flights.length &&
-        item.timeMs - flights[activeStart].item.timeMs >= lifetimeMs) {
-      activeStart++;
-    }
-    if (flights.length - activeStart >= 24) {
-      continue;
-    }
-    final trimmed = truncateDanmakuSegments(
-      parseDanmakuSegments(item.text),
-      100,
-    );
-    if (trimmed.isEmpty) continue;
-    final segments = item.count > 1
-        ? [...trimmed, DanmakuSegment.text(' ×${item.count}')]
-        : trimmed;
-    final size = measure(segments).ceilToDouble() + 8;
-    final lane = lanes.indexWhere((previous) {
-      if (previous == null) return true;
-      final gap = item.timeMs - previous.item.timeMs;
-      if (gap >= lifetimeMs) return true;
-      return (width + previous.width) * gap / lifetimeMs - previous.width >=
-              24 &&
-          width - (width + size) * (lifetimeMs - gap) / lifetimeMs >= 24;
-    });
-    if (lane < 0) continue;
-    final flight = DanmakuFlight(item, segments, lane, size);
-    lanes[lane] = flight;
-    flights.add(flight);
-  }
-  return flights;
-}
 
 TextStyle danmakuTextStyle({
   required double fontSize,

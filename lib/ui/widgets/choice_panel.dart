@@ -3,23 +3,18 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../app_language.dart';
+import '../../page_animation.dart';
 import '../app_scope.dart';
-import '../theme/app_skin.dart';
-import '../v3/v3_tokens.dart';
-import 'bar_button.dart';
+import '../shell/page_transition.dart';
+import '../theme/motion.dart';
 import 'focus_ring.dart';
-import 'group_card.dart';
-import 'pill_button.dart';
 import 'translated_text.dart';
 
 class ChoiceOption<T> {
-  const ChoiceOption(this.value, this.label, {this.translate, this.group});
+  const ChoiceOption(this.value, this.label, {this.translate});
   final T value;
   final String label;
   final String? translate;
-
-  /// 文件夹标签分组（如模块/Python/JS）；多组时面板顶部出标签页。
-  final String? group;
 }
 
 class ChoiceGrid {
@@ -61,8 +56,6 @@ Future<T?> showChoicePanel<T>({
   required T? selected,
   required ChoiceGrid grid,
   ChoiceAction? action,
-  List<ChoiceAction> actions = const [],
-  List<String> fixedGroups = const [],
 }) {
   final form = AppScope.formFactorOf(context);
   final twoLine = options.any((option) => option.translate != null);
@@ -79,20 +72,26 @@ Future<T?> showChoicePanel<T>({
     twoLine: twoLine,
     columns: twoLine ? math.max(2, columns - 1) : columns,
     action: action,
-    actions: actions,
-    fixedGroups: fixedGroups,
   );
   switch (form) {
     case FormFactor.phone:
       return showModalBottomSheet<T>(
         context: context,
+        useRootNavigator: true,
+        sheetAnimationStyle:
+            Motion.reduced(context) ||
+                PageAnimationScope.of(context) == PageAnimation.none
+            ? AnimationStyle.noAnimation
+            : const AnimationStyle(
+                duration: Motion.long,
+                curve: Curves.easeInOutCubic,
+                reverseCurve: Curves.easeInOutCubic,
+              ),
         isScrollControlled: true,
         showDragHandle: true,
         useSafeArea: true,
         constraints: const BoxConstraints(maxHeight: 640),
-        backgroundColor: glassDarkOf(context)
-            ? V3.bgCard
-            : appSkinOf(context).cardStrong,
+        backgroundColor: Theme.of(context).colorScheme.surfaceContainerLow,
         builder: panel,
       );
     case FormFactor.pad || FormFactor.window:
@@ -113,10 +112,8 @@ Future<T?> showChoicePanel<T>({
         pageBuilder: (context, _, _) => Align(
           alignment: Alignment.centerRight,
           child: Material(
-            color: glassDarkOf(context)
-                ? V3.bgCard
-                : appSkinOf(context).cardStrong,
-            elevation: 8,
+            color: Theme.of(context).colorScheme.surfaceContainerLow,
+            elevation: 2,
             child: SizedBox(
               width: grid.televisionWidth,
               height: double.infinity,
@@ -125,9 +122,10 @@ Future<T?> showChoicePanel<T>({
           ),
         ),
         transitionBuilder: (_, animation, _, child) => SlideTransition(
-          position: Tween(begin: const Offset(1, 0), end: Offset.zero).animate(
-            CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
-          ),
+          position: Tween(
+            begin: const Offset(1, 0),
+            end: Offset.zero,
+          ).animate(animation.drive(CurveTween(curve: Curves.easeOutCubic))),
           child: child,
         ),
       );
@@ -155,7 +153,7 @@ Future<T?> showAnchoredPanel<T>({
   );
 }
 
-class _ChoicePanel<T> extends StatefulWidget {
+class _ChoicePanel<T> extends StatelessWidget {
   const _ChoicePanel({
     required this.form,
     required this.title,
@@ -164,8 +162,6 @@ class _ChoicePanel<T> extends StatefulWidget {
     required this.twoLine,
     required this.columns,
     required this.action,
-    this.actions = const [],
-    this.fixedGroups = const [],
   });
   final FormFactor form;
   final String title;
@@ -174,76 +170,13 @@ class _ChoicePanel<T> extends StatefulWidget {
   final bool twoLine;
   final int columns;
   final ChoiceAction? action;
-  final List<ChoiceAction> actions;
-
-  /// 固定文件夹标签（如模块/Python/JS）：常显，空夹也显示，
-  /// 不因当前只有一组站源就整排标签消失。
-  final List<String> fixedGroups;
-
-  @override
-  State<_ChoicePanel<T>> createState() => _ChoicePanelState<T>();
-}
-
-class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
-  String? _group;
-  final _controller = ScrollController();
-  bool _didScroll = false;
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  double get _spacing =>
-      widget.form == FormFactor.television ? V3.chipGapTv : V3.chipGap;
-
-  double get _itemExtent => switch ((widget.form, widget.twoLine)) {
-    (FormFactor.phone, false) => 36,
-    (FormFactor.phone, true) => 50,
-    (FormFactor.pad || FormFactor.window, false) => 34,
-    (FormFactor.pad || FormFactor.window, true) => 48,
-    (FormFactor.television, false) => 42,
-    (FormFactor.television, true) => 56,
-  };
-
-  List<ChoiceOption<T>> get _visibleOptions => _group == null
-      ? widget.options
-      : [for (final option in widget.options) if (option.group == _group) option];
-
-  /// 打开面板（或切换分组）后把列表滚到当前选中项，让它居中可见，
-  /// 不用手动翻到末尾去找。
-  void _scrollToSelected() {
-    if (!_controller.hasClients) return;
-    final index = _visibleOptions.indexWhere(
-      (option) => option.value == widget.selected,
-    );
-    if (index < 0) return;
-    final row = index ~/ widget.columns;
-    final step = _itemExtent + _spacing;
-    final viewport = _controller.position.viewportDimension;
-    final target = row * step + _itemExtent / 2 - viewport / 2;
-    final max = _controller.position.maxScrollExtent;
-    _controller.jumpTo(target.clamp(0.0, max));
-  }
 
   @override
   Widget build(BuildContext context) {
-    final form = widget.form;
-    final title = widget.title;
-    final selected = widget.selected;
-    final columns = widget.columns;
-    final action = widget.action;
-    final groups = <String>{
-      ...widget.fixedGroups,
-      for (final option in widget.options)
-        if (option.group != null) option.group!,
-    }.toList();
-    final options = _visibleOptions;
     final text = Theme.of(context).textTheme;
     final colors = Theme.of(context).colorScheme;
     final television = form == FormFactor.television;
-    final spacing = _spacing;
+    final spacing = television ? 12.0 : 8.0;
     final header = Row(
       children: [
         Expanded(
@@ -252,10 +185,13 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
             children: [
               Text(
                 title,
-                style: text.titleLarge?.copyWith(
-                  fontWeight: FontWeight.w800,
-                  fontSize: television ? 25 : 20,
-                ),
+                style: (television ? text.headlineSmall : text.titleLarge)
+                    ?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      fontSize: television || form == FormFactor.phone
+                          ? null
+                          : 17,
+                    ),
               ),
               Text(
                 tr('{0} 个', [options.length]),
@@ -266,17 +202,13 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
           ),
         ),
         if (form == FormFactor.phone)
-          BarButton(
-            icon: Icons.close_rounded,
+          IconButton(
             tooltip: tr('关闭'),
             onPressed: () => Navigator.pop(context),
+            icon: const Icon(Icons.close_rounded),
           ),
       ],
     );
-    if (!_didScroll) {
-      _didScroll = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToSelected());
-    }
     return Padding(
       padding: switch (form) {
         FormFactor.phone => const EdgeInsets.fromLTRB(16, 0, 4, 20),
@@ -289,30 +221,6 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           header,
-          if (groups.length > 1 || widget.fixedGroups.isNotEmpty) ...[
-            SizedBox(height: television ? 16 : 10),
-            Wrap(
-              spacing: V3.chipGap,
-              runSpacing: V3.chipGap,
-              children: [
-                for (final group in [null, ...groups])
-                  FocusRing(
-                    radius: 999,
-                    child: PillButton(
-                      label: group ?? tr('全部'),
-                      style: _group == group
-                          ? PillStyle.primary
-                          : PillStyle.secondary,
-                      dense: true,
-                      onPressed: () => setState(() {
-                        _group = group;
-                        _didScroll = false;
-                      }),
-                    ),
-                  ),
-              ],
-            ),
-          ],
           SizedBox(height: television ? 20 : 12),
           Flexible(
             child: Padding(
@@ -320,7 +228,6 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
                 right: form == FormFactor.phone ? 12 : 0,
               ),
               child: GridView.builder(
-                controller: _controller,
                 shrinkWrap: true,
                 padding: EdgeInsets.all(television ? 12 : 6),
                 itemCount: options.length,
@@ -328,7 +235,14 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
                   crossAxisCount: columns,
                   mainAxisSpacing: spacing,
                   crossAxisSpacing: spacing,
-                  mainAxisExtent: _itemExtent,
+                  mainAxisExtent: switch ((form, twoLine)) {
+                    (FormFactor.phone, false) => 44,
+                    (FormFactor.phone, true) => 58,
+                    (FormFactor.pad || FormFactor.window, false) => 36,
+                    (FormFactor.pad || FormFactor.window, true) => 50,
+                    (FormFactor.television, false) => 48,
+                    (FormFactor.television, true) => 64,
+                  },
                 ),
                 itemBuilder: (context, index) => _ChoiceCell<T>(
                   option: options[index],
@@ -338,38 +252,19 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
               ),
             ),
           ),
-          if (options.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 18),
-              child: Text(
-                tr('这个文件夹里还没有站源'),
-                style: text.bodyMedium?.copyWith(
-                  color: colors.onSurfaceVariant,
-                ),
-              ),
-            ),
-          if (action != null || widget.actions.isNotEmpty)
+          if (action case final action?)
             Padding(
               padding: const EdgeInsets.only(top: 8),
-              child: Wrap(
-                spacing: V3.chipGap,
-                runSpacing: V3.chipGap,
-                children: [
-                  for (final entry in [?action, ...widget.actions])
-                    FocusRing(
-                      radius: 999,
-                      child: PillButton(
-                        label: entry.label,
-                        icon: entry.icon,
-                        style: PillStyle.secondary,
-                        dense: true,
-                        onPressed: () {
-                          Navigator.pop(context);
-                          entry.onPressed();
-                        },
-                      ),
-                    ),
-                ],
+              child: FocusRing(
+                radius: 999,
+                child: TextButton.icon(
+                  onPressed: () {
+                    Navigator.pop(context);
+                    action.onPressed();
+                  },
+                  icon: Icon(action.icon),
+                  label: Text(action.label),
+                ),
               ),
             ),
         ],
@@ -391,8 +286,6 @@ class _ChoiceCell<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final skin = appSkinOf(context);
-    final dark = glassDarkOf(context);
     final radius = switch (form) {
       FormFactor.phone => 12.0,
       FormFactor.pad || FormFactor.window => 10.0,
@@ -401,14 +294,12 @@ class _ChoiceCell<T> extends StatelessWidget {
     return FocusRing(
       radius: radius,
       child: Material(
-        color: selected
-            ? (dark ? V3.pillWhite : skin.primaryText.withValues(alpha: 0.84))
-            : (dark ? V3.glassCard : Colors.transparent),
+        color: selected ? colors.secondaryContainer : Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(radius),
-          side: BorderSide(
-            color: dark ? V3.glassCardBorder : colors.outlineVariant,
-          ),
+          side: selected
+              ? BorderSide.none
+              : BorderSide(color: colors.outlineVariant),
         ),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
@@ -428,12 +319,12 @@ class _ChoiceCell<T> extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: form == FormFactor.television ? 14 : 13,
+                        fontSize: form == FormFactor.television ? 15 : 14,
                         fontWeight: selected
-                            ? FontWeight.w600
-                            : FontWeight.w600,
+                            ? FontWeight.w700
+                            : FontWeight.w500,
                         color: selected
-                            ? (dark ? V3.onPillWhite : skin.background)
+                            ? colors.onSecondaryContainer
                             : colors.onSurface,
                       ),
                     ),
@@ -444,7 +335,7 @@ class _ChoiceCell<T> extends StatelessWidget {
                         style: TextStyle(
                           fontSize: form == FormFactor.television ? 13 : 11,
                           color: selected
-                              ? (dark ? V3.onPillWhite : skin.background)
+                              ? colors.onSecondaryContainer
                               : colors.onSurfaceVariant,
                         ),
                       ),
@@ -485,15 +376,12 @@ class _AnchoredRoute<T> extends PopupRoute<T> {
   Widget buildPage(BuildContext context, _, _) {
     final activeTheme = theme ?? Theme.of(context);
     final colors = activeTheme.colorScheme;
-    final dark = activeTheme.brightness == Brightness.dark;
     final panel = Material(
-      color: dark ? V3.bgCard : colors.surfaceContainerHigh,
-      elevation: 6,
+      color: colors.surfaceContainerHigh,
+      elevation: 2,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(V3.radiusCard),
-        side: BorderSide(
-          color: dark ? V3.glassCardBorder : colors.outlineVariant,
-        ),
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: colors.outlineVariant),
       ),
       clipBehavior: Clip.antiAlias,
       child: Builder(builder: builder),
@@ -511,7 +399,7 @@ class _AnchoredRoute<T> extends PopupRoute<T> {
     _,
     Widget child,
   ) => FadeTransition(
-    opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut),
+    opacity: animation.drive(CurveTween(curve: Curves.easeOut)),
     child: child,
   );
 }

@@ -8,14 +8,13 @@ import '../../app_language.dart';
 import '../../media_controls.dart';
 import '../../playback_preferences.dart';
 import '../../playback_session.dart';
-import '../../playback_skip.dart';
 import '../app_scope.dart';
 import '../theme/app_theme.dart';
 import '../theme/motion.dart';
-import '../v3/v3_tokens.dart';
 import 'cast_page.dart';
-import 'custom_speed_slider.dart';
 import 'danmaku_settings.dart';
+import 'skip_settings.dart';
+import 'playback_speed_slider.dart';
 
 (Color, ThemeData)? _darkPlayerTheme;
 (Color, ThemeData)? _darkTvPlayerTheme;
@@ -43,18 +42,17 @@ Future<void> showPlayerSheet(
   bool dark = true,
   bool fitContent = false,
   Color? barrierColor,
-  double heightFactor = 0.6,
 }) {
   final theme = dark ? playerTheme(context) : Theme.of(context);
-  final height = MediaQuery.sizeOf(context).height * heightFactor;
+  final height = MediaQuery.sizeOf(context).height * .6;
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
+    // 只留下面自定义手柄：主题 bottomSheetTheme 已开
+    // showDragHandle，不关会叠出两个横杠。
+    showDragHandle: false,
     barrierColor: barrierColor,
-    backgroundColor: V3.bgCard,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(V3.radiusSheet)),
-    ),
+    backgroundColor: theme.colorScheme.surfaceContainerLow,
     constraints: fitContent
         ? BoxConstraints(maxHeight: height)
         : BoxConstraints.tightFor(height: height),
@@ -99,7 +97,7 @@ class SheetHeader extends StatelessWidget {
   );
 }
 
-const sheetTitle = TextStyle(fontSize: 20, fontWeight: FontWeight.w800);
+const sheetTitle = TextStyle(fontSize: 20, fontWeight: FontWeight.w700);
 
 class DanmakuSettingsSheet extends StatelessWidget {
   const DanmakuSettingsSheet({
@@ -151,8 +149,8 @@ Future<void> showDanmakuSettingsDrawer(
         child: Theme(
           data: theme,
           child: Material(
-            color: V3.bgCard.withValues(alpha: .94),
-            elevation: 8,
+            color: theme.colorScheme.surfaceContainerLow.withValues(alpha: .94),
+            elevation: 2,
             child: SizedBox(
               width: math.min(360.0, MediaQuery.sizeOf(context).width),
               height: double.infinity,
@@ -190,28 +188,16 @@ Future<void> showDanmakuSettingsDrawer(
   );
 }
 
-/// 播放设置定位段：竖屏倍速/清晰度/比例方卡点开直接落到对应段，
-/// 与横屏点倍速/清晰度/比例出对应面板的口径一致，不再都落到顶部。
-enum PlaybackSettingsSection { speed, quality, fit, danmaku }
-
 class PlaybackSettings extends StatelessWidget {
   const PlaybackSettings({
     super.key,
     required this.session,
     required this.onFailure,
     this.onMiniWindow,
-    this.section,
-    this.showMiniWindow = true,
-    this.showCast = true,
   });
   final PlaybackSession session;
   final VoidCallback onFailure;
   final VoidCallback? onMiniWindow;
-  final PlaybackSettingsSection? section;
-
-  /// 入口表面已有小窗/投屏钮时传 false，设置表不再重复这两行。
-  final bool showMiniWindow;
-  final bool showCast;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -232,9 +218,6 @@ class PlaybackSettings extends StatelessWidget {
           session: session,
           onFailure: onFailure,
           onMiniWindow: onMiniWindow,
-          section: section,
-          showMiniWindow: showMiniWindow,
-          showCast: showCast,
           onCast: () {
             final navigator = Navigator.of(context);
             navigator.pop();
@@ -246,60 +229,18 @@ class PlaybackSettings extends StatelessWidget {
   );
 }
 
-class PlaybackSettingsList extends StatefulWidget {
+class PlaybackSettingsList extends StatelessWidget {
   const PlaybackSettingsList({
     super.key,
     required this.session,
     required this.onFailure,
     this.onMiniWindow,
     required this.onCast,
-    this.section,
-    this.showMiniWindow = true,
-    this.showCast = true,
   });
   final PlaybackSession session;
   final VoidCallback onFailure;
   final VoidCallback? onMiniWindow;
   final VoidCallback onCast;
-  final PlaybackSettingsSection? section;
-
-  /// 入口表面已有小窗/投屏钮时传 false，设置表不再重复这两行。
-  final bool showMiniWindow;
-  final bool showCast;
-
-  @override
-  State<PlaybackSettingsList> createState() => _PlaybackSettingsListState();
-}
-
-class _PlaybackSettingsListState extends State<PlaybackSettingsList> {
-  final _keys = {
-    for (final section in PlaybackSettingsSection.values) section: GlobalKey(),
-  };
-
-  PlaybackSession get session => widget.session;
-  VoidCallback get onFailure => widget.onFailure;
-  VoidCallback? get onMiniWindow => widget.onMiniWindow;
-  VoidCallback get onCast => widget.onCast;
-
-  @override
-  void initState() {
-    super.initState();
-    final section = widget.section;
-    if (section == null || section == PlaybackSettingsSection.speed) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final target = _keys[section]?.currentContext;
-      if (target != null) {
-        unawaited(
-          Scrollable.ensureVisible(
-            target,
-            duration: Motion.of(context, Motion.medium),
-            curve: Motion.standard,
-          ),
-        );
-      }
-    });
-  }
 
   Future<void> _change(Future<void> Function() change) async {
     try {
@@ -318,73 +259,38 @@ class _PlaybackSettingsListState extends State<PlaybackSettingsList> {
       return ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: [
-          Text(
-            tr('倍速'),
-            key: _keys[PlaybackSettingsSection.speed],
-            style: label,
+          PlaybackSpeedSlider(
+            title: tr('倍速'),
+            speed: session.speed,
+            onCommit: (speed) => _change(() => session.setSpeed(speed)),
           ),
           const SizedBox(height: 10),
-          Wrap(
-            spacing: 9,
-            runSpacing: 9,
-            children: [
-              for (final speed in playbackSpeeds)
+          _PlaybackGroup(
+            icon: Icons.high_quality_outlined,
+            title: tr('清晰度'),
+            choices: [
+              if (session.local)
                 _Choice(
-                  label: speedLabel(speed),
-                  selected: speed == session.speed,
-                  onSelected: () => _change(() => session.setSpeed(speed)),
-                ),
+                  label: session.qualityLabel,
+                  selected: true,
+                  onSelected: null,
+                )
+              else
+                for (final quality in {...session.qualities, 0})
+                  _Choice(
+                    label: quality == 0 ? tr('自动') : '${quality}P',
+                    selected: quality == session.quality,
+                    onSelected: session.ready
+                        ? () => _change(() => session.setQuality(quality))
+                        : null,
+                  ),
             ],
           ),
-          CustomSpeedSlider(
-            speed: session.speed,
-            onSelected: (speed) => _change(() => session.setSpeed(speed)),
-          ),
-          const SizedBox(height: 18),
-          Text(
-            tr('清晰度'),
-            key: _keys[PlaybackSettingsSection.quality],
-            style: label,
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 9,
-            runSpacing: 9,
-            children: session.local
-                ? [
-                    _Choice(
-                      label: session.qualityLabel,
-                      selected: true,
-                      onSelected: null,
-                    ),
-                  ]
-                : [
-                    for (final quality in [...session.qualities, 0])
-                      _Choice(
-                        label: quality == 0
-                            ? (session.quality == 0
-                                  ? session.qualityLabel
-                                  : tr('自动'))
-                            : '${quality}P',
-                        selected: quality == session.quality,
-                        onSelected: session.ready
-                            ? () => _change(() => session.setQuality(quality))
-                            : null,
-                      ),
-                  ],
-          ),
-          if (!session.audio) ...[
-            const SizedBox(height: 18),
-            Text(
-              tr('画面比例'),
-              key: _keys[PlaybackSettingsSection.fit],
-              style: label,
-            ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 9,
-              runSpacing: 9,
-              children: [
+          if (!session.audio)
+            _PlaybackGroup(
+              icon: Icons.aspect_ratio_rounded,
+              title: tr('画面比例'),
+              choices: [
                 for (final fit in VideoFit.values)
                   _Choice(
                     label: fit.label,
@@ -393,14 +299,10 @@ class _PlaybackSettingsListState extends State<PlaybackSettingsList> {
                   ),
               ],
             ),
-          ],
-          const SizedBox(height: 18),
-          Text(sleepTimerLabel(session), style: label),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 9,
-            runSpacing: 9,
-            children: [
+          _PlaybackGroup(
+            icon: Icons.bedtime_outlined,
+            title: sleepTimerLabel(session),
+            choices: [
               for (final choice in sleepChoices)
                 _Choice(
                   label: choice.label,
@@ -409,57 +311,54 @@ class _PlaybackSettingsListState extends State<PlaybackSettingsList> {
                 ),
             ],
           ),
-          if (!session.audio) ...[
-            const SizedBox(height: 18),
-            Text(
-              session.skipRemembered
-                  ? tr('片头 / 片尾跳过 · 本剧记忆')
-                  : tr('片头 / 片尾跳过 · 跟随全局默认'),
-              style: label,
+          const Divider(height: 1),
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            childrenPadding: const EdgeInsets.only(top: 4, bottom: 8),
+            shape: const Border(),
+            collapsedShape: const Border(),
+            leading: Icon(
+              Icons.double_arrow_rounded,
+              color: session.skipRange.enabled ? colors.primary : null,
             ),
-            const SizedBox(height: 10),
-            _SkipRow(
-              label: tr('片头'),
-              seconds: session.skipRule.introSeconds,
-              onChanged: (seconds) =>
-                  _change(() => session.setSkipSeconds(introSeconds: seconds)),
-            ),
-            const SizedBox(height: 8),
-            _SkipRow(
-              label: tr('片尾'),
-              seconds: session.skipRule.outroSeconds,
-              onChanged: (seconds) =>
-                  _change(() => session.setSkipSeconds(outroSeconds: seconds)),
-            ),
-            if (session.skipRemembered)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton(
-                  onPressed: () => _change(session.clearSkipMemory),
-                  child: Text(tr('清除本剧记忆，跟随全局默认')),
-                ),
+            title: Text(tr('跳过片头片尾')),
+            subtitle: Align(
+              alignment: Alignment.centerLeft,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: session.skipRange.enabled
+                    ? Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colors.primary.withValues(alpha: .16),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          skipRangeSummary(session.skipRange),
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: colors.primary,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      )
+                    : Text(
+                        tr('未设置'),
+                        style: TextStyle(fontSize: 12, color: label.color),
+                      ),
               ),
-          ],
-          if (!session.danmakuSupported) ...[
-            const SizedBox(height: 8),
-            // 入口不消失：明确说是本集不支持，而不是开关坏了。
-            SwitchListTile(
-              key: _keys[PlaybackSettingsSection.danmaku],
-              contentPadding: EdgeInsets.zero,
-              title: Text(tr('弹幕')),
-              subtitle: Text(
-                tr('本集暂不支持弹幕'),
-                style: TextStyle(fontSize: 12, color: label.color),
-              ),
-              value: session.danmakuEnabled,
-              onChanged: null,
             ),
-          ],
+            children: [
+              SkipSettingsPanel(session: session, onFailure: onFailure),
+            ],
+          ),
           if (session.danmakuSupported) ...[
             const SizedBox(height: 8),
             SwitchListTile(
-              key: _keys[PlaybackSettingsSection.danmaku],
-              activeThumbColor: V3.switchOn,
               contentPadding: EdgeInsets.zero,
               title: Text(tr('弹幕')),
               value: session.danmakuEnabled,
@@ -487,54 +386,42 @@ class _PlaybackSettingsListState extends State<PlaybackSettingsList> {
           ],
           if (MediaControls.backgroundToggleSupported ||
               !AppScope.of(context).television) ...[
+            if (!session.danmakuSupported) const SizedBox(height: 8),
             if (MediaControls.backgroundToggleSupported)
               SwitchListTile(
-                activeThumbColor: V3.switchOn,
                 contentPadding: EdgeInsets.zero,
                 title: Text(tr('后台播放')),
                 subtitle: Text(
-                  session.listenOnly
-                      ? tr('听剧模式下始终后台播放')
-                      : Platform.isAndroid || Platform.isIOS
+                  Platform.isAndroid || Platform.isIOS
                       ? tr('离开应用或锁屏后继续播放')
                       : tr('最小化后继续播放'),
                   style: TextStyle(fontSize: 12, color: label.color),
                 ),
                 value: session.backgroundPlayback,
-                // 听剧把生效值顶成开，此时开关关不掉也存不进，
-                // 直接禁用并说明，避免假开关。
-                onChanged: session.listenOnly
-                    ? null
-                    : (value) =>
-                          _change(() => session.setBackgroundPlayback(value)),
+                onChanged: (value) =>
+                    _change(() => session.setBackgroundPlayback(value)),
               ),
             if (!AppScope.of(context).television)
               SwitchListTile(
-                activeThumbColor: V3.switchOn,
                 contentPadding: EdgeInsets.zero,
                 title: Text(tr('退出播放页后继续播放')),
                 subtitle: Text(
-                  session.listenOnly
-                      ? tr('听剧模式下退出后始终继续播放')
-                      : tr('播放中返回主界面时继续播放'),
+                  tr('播放中返回主界面时继续播放'),
                   style: TextStyle(fontSize: 12, color: label.color),
                 ),
                 value: session.keepPlayingOnExit,
-                onChanged: session.listenOnly
-                    ? null
-                    : (value) =>
-                          _change(() => session.setKeepPlayingOnExit(value)),
+                onChanged: (value) =>
+                    _change(() => session.setKeepPlayingOnExit(value)),
               ),
           ],
-          if (widget.showMiniWindow)
-            if (onMiniWindow case final onMiniWindow?)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.picture_in_picture_alt_rounded),
-                title: Text(tr('小窗播放')),
-                onTap: onMiniWindow,
-              ),
-          if (widget.showCast && castSupported)
+          if (onMiniWindow case final onMiniWindow?)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.picture_in_picture_alt_rounded),
+              title: Text(tr('小窗播放')),
+              onTap: onMiniWindow,
+            ),
+          if (castSupported)
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.cast_rounded),
@@ -582,53 +469,64 @@ String sleepTimerLabel(PlaybackSession session) {
   return tr('定时停止 · {0} 暂停', [time]);
 }
 
-/// 片头/片尾秒数：预设档位 + 5 秒步进自定义。
-class _SkipRow extends StatelessWidget {
-  const _SkipRow({
-    required this.label,
-    required this.seconds,
-    required this.onChanged,
+class _PlaybackGroup extends StatelessWidget {
+  const _PlaybackGroup({
+    required this.icon,
+    required this.title,
+    required this.choices,
   });
-  final String label;
-  final int seconds;
-  final ValueChanged<int> onChanged;
+
+  final IconData icon;
+  final String title;
+  final List<_Choice> choices;
 
   @override
-  Widget build(BuildContext context) => Row(
-    children: [
-      SizedBox(width: 36, child: Text(label)),
-      Expanded(
-        child: Wrap(
-          spacing: 9,
-          runSpacing: 9,
-          children: [
-            for (final preset in skipPresetSeconds)
-              _Choice(
-                label: preset == 0 ? tr('关') : '${preset}s',
-                selected: preset == seconds,
-                onSelected: () => onChanged(preset),
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 9,
+        children: [
+          Row(
+            spacing: 8,
+            children: [
+              Icon(icon, size: 19, color: colors.primary),
+              Expanded(
+                child: Semantics(
+                  header: true,
+                  child: Text(title, style: theme.textTheme.titleSmall),
+                ),
               ),
-            if (!skipPresetSeconds.contains(seconds))
-              _Choice(label: '${seconds}s', selected: true, onSelected: null),
-          ],
-        ),
+            ],
+          ),
+          LayoutBuilder(
+            builder: (context, box) {
+              const gap = 8.0;
+              final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+              final minimum = (englishActive ? 86.0 : 64.0) * scale;
+              final capacity = ((box.maxWidth + gap) / (minimum + gap))
+                  .floor()
+                  .clamp(1, 4);
+              final rows = (choices.length / capacity).ceil();
+              final columns = (choices.length / rows).ceil();
+              final width = (box.maxWidth - gap * (columns - 1)) / columns;
+              return Wrap(
+                spacing: gap,
+                runSpacing: gap,
+                children: [
+                  for (final choice in choices)
+                    SizedBox(width: width, child: choice),
+                ],
+              );
+            },
+          ),
+        ],
       ),
-      IconButton(
-        icon: const Icon(Icons.remove_rounded),
-        tooltip: tr('减少 {0} 秒', [skipStepSeconds]),
-        onPressed: seconds <= 0
-            ? null
-            : () => onChanged(clampSkipSeconds(seconds - skipStepSeconds)),
-      ),
-      IconButton(
-        icon: const Icon(Icons.add_rounded),
-        tooltip: tr('增加 {0} 秒', [skipStepSeconds]),
-        onPressed: seconds >= skipSecondsMax
-            ? null
-            : () => onChanged(clampSkipSeconds(seconds + skipStepSeconds)),
-      ),
-    ],
-  );
+    );
+  }
 }
 
 class _Choice extends StatelessWidget {
@@ -642,19 +540,40 @@ class _Choice extends StatelessWidget {
   final VoidCallback? onSelected;
 
   @override
-  Widget build(BuildContext context) => ChoiceChip(
-    label: Text(label),
-    selected: selected,
-    showCheckmark: false,
-    shape: const StadiumBorder(),
-    // 选中白胶囊黑字，未选玻璃胶囊（倍速/清晰度/比例/定时统一）。
-    selectedColor: V3.pillWhite,
-    backgroundColor: V3.glassCard,
-    side: BorderSide(color: selected ? Colors.transparent : V3.glassCardBorder),
-    labelStyle: TextStyle(
-      color: selected ? V3.onPillWhite : V3.textPrimary,
-      fontWeight: selected ? FontWeight.w600 : FontWeight.w600,
-    ),
-    onSelected: onSelected == null ? null : (_) => onSelected!(),
-  );
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final foreground = selected ? colors.onPrimary : colors.onSurface;
+    return Semantics(
+      selected: selected,
+      button: true,
+      enabled: onSelected != null,
+      child: Material(
+        color: selected ? colors.primary : colors.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
+        animationDuration: Duration.zero,
+        child: InkWell(
+          onTap: onSelected,
+          overlayColor: AppTheme.overlay(foreground),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 42),
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 7),
+            alignment: Alignment.center,
+            child: Text(
+              label,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.labelLarge?.copyWith(
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                fontFeatures: const [FontFeature.tabularFigures()],
+                color: onSelected == null && !selected
+                    ? colors.onSurfaceVariant
+                    : foreground,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

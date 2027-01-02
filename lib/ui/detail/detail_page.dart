@@ -1,44 +1,34 @@
 import 'dart:async';
-import 'dart:io' show Platform;
 import 'dart:math' as math;
-import 'dart:ui' show lerpDouble;
 
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../app_language.dart';
-import '../../background_playback.dart';
 import '../../drama_details.dart';
-import '../../follow_notifications.dart';
 import '../../local_profiles.dart';
 import '../../local_store.dart';
 import '../../models.dart';
-import '../../reserve/reservation_book.dart';
 import '../app_scope.dart';
-import '../../module_auth.dart';
-import '../settings/login_verify_view.dart';
-import '../search/search_page.dart';
-import '../theme/app_skin.dart';
 import '../downloads/download_picker_page.dart';
+import '../explore/source_actions.dart' show openSearch;
 import '../player/docked_playback_bar.dart';
-import '../player/mini_player.dart' show playerVisible;
 import '../player/playback_handle.dart';
 import '../player/playback_page.dart';
-import '../player/player_video.dart';
 import '../shell/app_shell.dart';
+import '../widgets/choice_panel.dart';
+
 import '../widgets/cover_backdrop.dart';
 import '../widgets/cover_image.dart';
 import '../widgets/focus_ring.dart';
-import '../widgets/pill_button.dart';
-import '../widgets/play_line_chips.dart';
 import '../widgets/follow_button.dart';
 import '../theme/motion.dart';
+import '../theme/app_theme.dart';
 import '../widgets/motion/motion_widgets.dart';
+import '../widgets/page_header.dart' show statusBarInset;
 import '../widgets/pull_refresh.dart';
-import '../widgets/source_switch_sheet.dart';
 import '../widgets/status_view.dart';
-import '../v3/squircle.dart';
-import '../v3/v3_tokens.dart';
 import '../widgets/translated_text.dart';
 import 'season_strip.dart';
 import 'television_detail.dart';
@@ -103,26 +93,27 @@ class _Metrics {
 const _phone = _Metrics(
   cover: Size(120, 180),
   coverRadius: 12,
-  title: 22,
+  title: 20,
   meta: 13,
   tag: 12,
   note: 12,
   body: 14,
   bodyHeight: 1.6,
-  button: 46,
-  buttonText: 15,
-  buttonIcon: 20,
-  section: 20,
-  summary: 14,
-  chip: 30,
-  chipRadius: 999,
-  chipText: 12,
-  chipPadding: 13,
-  cell: 48,
-  cellRadius: 14,
-  cellText: 15,
-  cellGap: 8,
-  columns: 6,
+  button: 52,
+  buttonText: 16,
+  buttonIcon: 24,
+  section: 17,
+  summary: 13,
+  chip: 32,
+  chipRadius: 8,
+  chipText: 13,
+  chipPadding: 14,
+  cell: 54,
+  cellRadius: 12,
+  cellText: 16,
+  cellGap: 10,
+  columns: 5,
+  follow: 48,
 );
 
 const _desktop = _Metrics(
@@ -134,20 +125,21 @@ const _desktop = _Metrics(
   note: 13,
   body: 14,
   bodyHeight: 1.7,
-  button: 44,
-  buttonText: 14,
-  buttonIcon: 20,
-  section: 20,
+  button: 48,
+  buttonText: 15,
+  buttonIcon: 22,
+  section: 18,
   summary: 13,
-  chip: 30,
-  chipRadius: 999,
-  chipText: 12,
-  chipPadding: 13,
+  chip: 32,
+  chipRadius: 8,
+  chipText: 13,
+  chipPadding: 14,
   cell: 52,
   cellRadius: 12,
   cellText: 16,
   cellGap: 10,
-  cellWidth: 72,
+  cellWidth: 86,
+  follow: 48,
 );
 
 const _pad = _Metrics(
@@ -159,22 +151,41 @@ const _pad = _Metrics(
   note: 13,
   body: 15,
   bodyHeight: 1.6,
-  button: 48,
-  buttonText: 15,
-  buttonIcon: 20,
-  section: 20,
+  button: 56,
+  buttonText: 16,
+  buttonIcon: 24,
+  section: 18,
   summary: 13,
-  chip: 34,
-  chipRadius: 999,
-  chipText: 13,
-  chipPadding: 14,
+  chip: 40,
+  chipRadius: 10,
+  chipText: 14,
+  chipPadding: 16,
   cell: 56,
   cellRadius: 12,
   cellText: 17,
   cellGap: 12,
   cellWidth: 76,
-  follow: 40,
+  follow: 44,
 );
+
+Future<void> openDramaDetail(
+  BuildContext context,
+  LocalStore store,
+  Drama drama, {
+  bool autoplay = false,
+}) {
+  Widget page(BuildContext context) =>
+      DetailPage(store: store, drama: drama, autoplay: autoplay);
+
+  if (AppScope.formFactorOf(context) == FormFactor.window &&
+      !store.desktopSidebar) {
+    return Navigator.of(
+      context,
+      rootNavigator: true,
+    ).push<void>(MaterialPageRoute(builder: page));
+  }
+  return openPage<void>(context, page);
+}
 
 class DetailPage extends StatefulWidget {
   const DetailPage({
@@ -182,20 +193,43 @@ class DetailPage extends StatefulWidget {
     required this.store,
     required this.drama,
     this.autoplay = false,
-    this.initialEpisode,
   });
   final LocalStore store;
   final Drama drama;
   final bool autoplay;
 
-  /// autoplay 时直接播指定集（集号，从 1 开始）；为空按观看进度续播。
-  final int? initialEpisode;
-
   @override
   State<DetailPage> createState() => _DetailPageState();
 }
 
-class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
+class _DetailPageState extends State<DetailPage>
+    with SingleTickerProviderStateMixin {
+  // 上滑头顶跟手隐藏、下滑回来、回顶自动显示（同漫画/动漫详情）。
+  late final _topHidden = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 180),
+  );
+
+  bool _onDetailScroll(ScrollNotification n) {
+    if (n.metrics.axis != Axis.vertical) return false;
+    if (n.metrics.pixels <= 0) {
+      // 同值不赋值：AnimationController.value 无条件通知，
+      // 已隐藏/已显示时每帧赋值会让顶栏 AnimatedBuilder
+      // 跟着滚动逐帧重建。
+      if (_topHidden.value != 0) _topHidden.value = 0;
+    } else if (n is ScrollUpdateNotification && n.scrollDelta != null) {
+      _topHidden.stop();
+      final next = (_topHidden.value + n.scrollDelta! / 56).clamp(0.0, 1.0);
+      if (next != _topHidden.value) _topHidden.value = next;
+    } else if (n is ScrollEndNotification) {
+      _topHidden.animateTo(
+        _topHidden.value > .5 ? 1 : 0,
+        curve: Curves.easeOutCubic,
+      );
+    }
+    return false;
+  }
+
   DramaDetails? _details;
   PlaybackHandle? _handle;
   bool _watching = false;
@@ -208,92 +242,52 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
   String? _groupPagerDrama;
   int? _groupTarget;
   bool _groupDragging = false;
+  final _groupPreview = ValueNotifier<int?>(null);
   final _groupScroll = ScrollController();
   final _televisionDetail = GlobalKey<TelevisionDetailState>();
   bool _entered = false;
+  Widget? _builtPage;
+  bool _rebuildAfterTransition = false;
   bool _preopenScheduled = false;
-  bool _playWhenReady = false;
   Object? _exceedsKey;
   bool _exceedsCached = false;
   PlaybackHandle? _watched;
-
-  /// 悬浮窗播放句柄：点集数/播放按钮弹窗播放，不跳播放页。
-  PlaybackHandle? _float;
-  Offset? _floatOffset;
-  Timer? _floatTapTimer;
-
-  /// 打开播放的同步闸：VIP 确认等 await 期间连点不能压两个播放页/
-  /// 开两个会话。_watching 只在压页后才置位，挡不住 await 窗口。
-  bool _opening = false;
-  BackgroundPlaybackController? _backgroundPlayback;
-  bool _television = false;
-  bool _vipPromptOpen = false;
-  bool _followBusy = false;
-
-  /// VIP 确认按剧记忆（进程内）：同剧只问一次，重启应用后重新问。
-  static final _vipConfirmed = <String>{};
   late final bool _direct =
       !AppScope.of(context).television &&
       widget.store.playbackPreferences.directPlay;
   late bool _autoplayPending = widget.autoplay || _direct;
   late bool _curtain = widget.autoplay || _direct;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    // 悬浮窗没有播放页的生命周期接管：切后台按后台播放设置
-    // 暂停/续播，不能绕过设置一直出声。
-    _float?.session.setForeground(playerVisible(state));
-  }
+  Timer? _curtainTimer;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _backgroundPlayback = AppScope.of(context).backgroundPlayback;
-    _television = AppScope.of(context).television;
     _details ??= DramaDetails(
       AppScope.of(context).repository,
       widget.store,
       widget.drama,
     )..addListener(_detailsChanged);
+    // 幕布最多盖 8 秒：详情请求慢/挂起时先落幕显示详情页
+    // （加载态+选集骨架，失败有提示和重试），不再无限转圈。
+    // 自动播放不取消：数据回来仍会起播（用户点的是继续观看）。
+    if (_curtain) {
+      _curtainTimer = Timer(const Duration(seconds: 8), () {
+        if (mounted && _curtain) setState(() => _curtain = false);
+      });
+    }
   }
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _floatTapTimer?.cancel();
-    final floating = _float;
-    _float = null;
-    floating?.session.removeListener(_floatChanged);
-    if (floating != null) {
-      final session = floating.session;
-      final canDock =
-          !_television &&
-          session.keepPlayingOnExit &&
-          session.usable &&
-          !widget.store.locked &&
-          !session.paused &&
-          session.error == null &&
-          _backgroundPlayback != null;
-      if (canDock) {
-        _backgroundPlayback!.dock(floating, deferNotify: true);
-      } else {
-        floating.dispose();
-      }
-    }
+    _curtainTimer?.cancel();
     _handle?.dispose();
     _details?.dispose();
     _groupPager?.dispose();
+    _groupPreview.dispose();
     _groupScroll.dispose();
+    _topHidden.dispose();
     super.dispose();
   }
-
-  bool get _v3 => widget.store.v3Ui;
 
   bool get _canDownload =>
       AppScope.of(context).repository.supportsDownloads &&
@@ -303,7 +297,8 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
 
   Future<void> _refresh() async {
     final details = _details!;
-    await details.load();
+    // 手动刷新连系列多季一起刷，各季集数同步更新。
+    await details.load(refreshSeasons: true);
     if (!mounted || details.error == null || details.episodes.isEmpty) return;
     ScaffoldMessenger.of(
       context,
@@ -326,8 +321,6 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
       details.episodes,
       warning: details.warning,
       seasons: details.seasons,
-      playLines: details.playLines,
-      lineId: details.lineId,
     );
   }
 
@@ -348,64 +341,12 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
     television: AppScope.of(context).television,
   );
 
-  /// 取预开句柄前核对它绑的还是当前详情：下拉刷新后集数/
-  /// 线路可能已变，旧句柄 start(index) 会按旧选集播错集
-  /// （悬浮窗已有同款过期检查，预开句柄此前漏了）。
-  PlaybackHandle? _takePreopen() {
-    final handle = _handle;
-    _handle = null;
-    if (handle == null) return null;
-    final details = _details!;
-    final session = handle.session;
-    if (session.detail.drama.id != details.drama.id ||
-        session.detail.episodes.length != details.episodes.length ||
-        session.detail.lineId != details.lineId ||
-        // 集数相同但集号已变（刷新换了分集表）同样过期。
-        session.detail.episodes.indexed.any(
-          (entry) => entry.$2.number != details.episodes[entry.$1].number,
-        )) {
-      handle.dispose();
-      return null;
-    }
-    return handle;
-  }
-
   void _detailsChanged() {
-    if (!mounted) return;
     final seasons = _details!.seasons;
     _handle?.session.syncSeasons(seasons);
     _watched?.session.syncSeasons(seasons);
-    _float?.session.syncSeasons(seasons);
     _preopen();
-    if (_playWhenReady && !_details!.loading) {
-      _playWhenReady = false;
-      _autoplayPending = false;
-      if (_ready && _details!.allowed) {
-        // TV 没有悬浮窗层，加载中点的播放意图仍走跳页，
-        // 不能开一个看不见的悬浮会话。
-        unawaited(
-          _television || Platform.isIOS
-              ? _play(_initialIndex, resume: widget.initialEpisode == null)
-              : _playFloating(
-                  _initialIndex,
-                  resume: widget.initialEpisode == null,
-                ),
-        );
-        return;
-      }
-    }
     unawaited(_autoplay());
-  }
-
-  int get _initialIndex {
-    final target = widget.initialEpisode;
-    if (target != null) {
-      final index = _details!.episodes.indexWhere(
-        (episode) => episode.number == target,
-      );
-      if (index >= 0) return index;
-    }
-    return _details!.resumeIndex;
   }
 
   Future<void> _autoplay() async {
@@ -415,23 +356,7 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
     if (_ready && details.allowed) {
       if (_direct) await _awaitVideoSize();
       if (!mounted) return;
-      // 入口统一：历史/继续播放/首页播放键等 autoplay 入口与手动
-      // 点集数同落点——手机/宽屏进悬浮窗，TV 无悬浮层跳播放页，
-      // directPlay 按设置跳页并退出详情。此前 autoplay 一律跳页，
-      // 同一部剧从历史进和从详情点集数是两个播放面、两套返回层级。
-      if (!_direct && !_television && !Platform.isIOS) {
-        await _playFloating(
-          _initialIndex,
-          resume: widget.initialEpisode == null,
-        );
-        if (!mounted) return;
-        if (_curtain) setState(() => _curtain = false);
-        return;
-      }
-      final watched = await _play(
-        _initialIndex,
-        resume: widget.initialEpisode == null,
-      );
+      final watched = await _play(details.resumeIndex, resume: true);
       if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
       if (_direct && watched) {
         Navigator.pop(context);
@@ -482,14 +407,15 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
   void _preopen() {
     final details = _details!;
     if (_handle != null ||
-        _float != null ||
         _watching ||
         !mounted ||
         !_ready ||
         !details.allowed ||
-        // 已有停靠会话在播时不再预开第二个会话：单会话原则，
-        // 点播放时由 _playFloating/_play 决定取停靠还是停掉它。
-        (AppScope.of(context).backgroundPlayback?.active ?? false)) {
+        (AppScope.of(context).backgroundPlayback?.matchesDrama(
+              details.drama.id,
+              episodeCount: details.episodes.length,
+            ) ??
+            false)) {
       return;
     }
     final routeAnimation = ModalRoute.of(context)?.animation;
@@ -508,343 +434,40 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
       routeAnimation.addStatusListener(onStatus);
       return;
     }
-    final index = _initialIndex;
+    final index = details.resumeIndex;
     _handle = _open(
       index,
-      position: _startAt(index, resume: widget.initialEpisode == null),
+      position: _startAt(index, resume: true),
       autoplay: false,
     );
   }
 
-  Future<bool> _confirmVip(int index) async {
-    final details = _details!;
-    if (index < 0 || index >= details.episodes.length) return false;
-    final episode = details.episodes[index];
-    if (!episode.vip || !SourceSite.byId(details.drama.source).vipPrompt) {
-      return true;
-    }
-    if (_vipConfirmed.contains(details.drama.id)) return true;
-    if (_vipPromptOpen) return false;
-    _vipPromptOpen = true;
-    try {
-      final confirmed =
-          await showDialog<bool>(
-            context: context,
-            builder: (context) => AlertDialog(
-              title: Text(tr('这是一集 VIP 内容')),
-              content: Text(tr('站源可能只提供试看或限制播放。')),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(context, false),
-                  child: Text(tr('取消')),
-                ),
-                FilledButton(
-                  onPressed: () => Navigator.pop(context, true),
-                  child: Text(tr('尝试播放')),
-                ),
-              ],
-            ),
-          ) ==
-          true;
-      if (confirmed) _vipConfirmed.add(details.drama.id);
-      return confirmed;
-    } finally {
-      _vipPromptOpen = false;
-    }
-  }
-
-  /// 悬浮窗当前集在详情列表中的下标：详情高亮/播放按钮跟随
-  /// 正在播的会话，不等历史记录落盘（切集后 30 秒内旧集高亮、
-  /// 点「继续播放」把窗拽回旧集，就是这么乱的）。
-  int? get _floatIndex {
-    final session = _float?.session;
-    final details = _details;
-    if (session == null || details == null) return null;
-    if (session.detail.drama.id != details.drama.id) return null;
-    final index = session.index;
-    if (index < 0 || index >= details.episodes.length) return null;
-    if (index >= session.detail.episodes.length ||
-        session.detail.episodes[index].number !=
-            details.episodes[index].number) {
-      return null;
-    }
-    return index;
-  }
-
-  int? _currentIndex(DramaDetails details) =>
-      _floatIndex ?? details.currentIndex;
-
-  /// 悬浮窗句柄统一出入口：监听会话变化刷新详情（集号/高亮），
-  /// 会话内换季时详情跟随切季，窗不关、播不停。
-  void _setFloat(PlaybackHandle? handle) {
-    final previous = _float;
-    if (identical(previous, handle)) return;
-    previous?.session.removeListener(_floatChanged);
-    _float = handle;
-    handle?.session.addListener(_floatChanged);
-  }
-
-  int? _floatShownIndex;
-  bool? _floatShownPaused;
-  bool? _floatShownWide;
-
-  void _floatChanged() {
-    if (!mounted) return;
-    // 会话通知很频繁（缓冲/进度），只在集号/暂停态/横竖变化时刷详情
-    // （横竖决定悬浮窗尺寸，尺寸在外层算，不刷窗不变形）。
-    final index = _floatIndex;
-    final paused = _float?.session.paused;
-    final session0 = _float?.session;
-    final wide = session0 != null && session0.aspectKnown
-        ? session0.aspectRatio >= 1
-        : null;
-    final seasonMismatch =
-        _float != null &&
-        _details != null &&
-        _float!.session.detail.drama.id != _details!.drama.id;
-    if (!seasonMismatch &&
-        index == _floatShownIndex &&
-        paused == _floatShownPaused &&
-        wide == _floatShownWide) {
-      return;
-    }
-    _floatShownIndex = index;
-    _floatShownPaused = paused;
-    _floatShownWide = wide;
-    final session = _float?.session;
-    final details = _details;
-    if (session != null &&
-        details != null &&
-        session.detail.drama.id != details.drama.id) {
-      final season = details.seasons
-          .where((season) => season.drama.id == session.detail.drama.id)
-          .firstOrNull;
-      if (season != null) {
-        // 只切详情浏览内容，不走 _selectSeason（那会关窗）。
-        unawaited(details.selectSeason(season));
-      }
-    }
-    setState(() {});
-  }
-
-  /// 点集数弹悬浮窗播放，不跳页；窗已开时直接在窗内换集，
-  /// 点正在播的那一集只续播、不从头重播。
-  /// 这是手机/宽屏详情唯一的播放落点；全屏从窗进、返回回窗。
-  /// iOS 例外：不提供悬浮窗，点了直接进播放页（默认播放器）。
-  Future<void> _playFloating(int index, {bool resume = false}) async {
-    final details = _details!;
-    if (_watching || _opening || !details.allowed) return;
-    if (Platform.isIOS) {
-      await _play(index, resume: resume);
-      return;
-    }
-    _opening = true;
-    try {
-      if (!await _confirmVip(index)) return;
-      if (!mounted ||
-          _watching ||
-          !details.allowed ||
-          index < 0 ||
-          index >= details.episodes.length) {
-        return;
-      }
-      final episode = details.episodes[index];
-      final position = _startAt(index, resume: resume);
-      var existing = _float;
-      if (existing != null &&
-          (existing.session.detail.drama.id != details.drama.id ||
-              existing.session.detail.episodes.length !=
-                  details.episodes.length ||
-              existing.session.detail.lineId != details.lineId)) {
-        // 刷新后集数/线路已变：旧会话的选集对不上新列表，
-        // start 越界会静默无-op，关掉按新列表重开。
-        _closeFloating();
-        existing = null;
-      }
-      if (existing != null) {
-        // 新播放意图优先：停靠会话与悬浮窗不能同时出声。
-        AppScope.of(context).backgroundPlayback?.stop();
-        existing.session.syncSeasons(details.seasons);
-        if (index == existing.session.index) {
-          // 报错态点当前集要能重试：paused 在报错时可能为假，
-          // 此前点了没任何反应，只能去窗内找重试钮。
-          if (existing.session.error != null) {
-            unawaited(existing.session.retry());
-          } else if (existing.session.paused) {
-            existing.session.setPlaying(true);
-          }
-        } else {
-          existing.session.start(index, position: position);
-        }
-        details.selectGroup(index ~/ episodeGroupSize);
-        return;
-      }
-      final background = AppScope.of(context).backgroundPlayback;
-      final docked = background?.takeMatching(
-        details.drama.id,
-        episodeCount: details.episodes.length,
-        index: index,
-        episodeNumber: episode.number,
-      );
-      final PlaybackHandle handle;
-      if (docked != null) {
-        _handle?.dispose();
-        _handle = null;
-        handle = docked;
-        handle.session.syncSeasons(details.seasons);
-        if (index != handle.session.index || !resume) {
-          handle.session.start(index, position: position);
-        } else if (handle.session.error != null) {
-          unawaited(handle.session.retry());
-        } else if (handle.session.paused) {
-          handle.session.setPlaying(true);
-        }
-      } else {
-        background?.stop();
-        handle = _takePreopen() ?? _open(index, position: position);
-        handle.session.syncSeasons(details.seasons);
-        handle.session.start(index, position: position);
-      }
-      handle.session.setDocked(false);
-      handle.session.setForeground(
-        playerVisible(WidgetsBinding.instance.lifecycleState),
-      );
-      setState(() {
-        _setFloat(handle);
-        _floatOffset = null;
-      });
-      details.selectGroup(index ~/ episodeGroupSize);
-    } finally {
-      _opening = false;
-    }
-  }
-
-  void _closeFloating() {
-    _floatTapTimer?.cancel();
-    _floatTapTimer = null;
-    final floating = _float;
-    if (floating == null) return;
-    setState(() {
-      _setFloat(null);
-      _floatOffset = null;
-    });
-    floating.dispose();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _preopen();
-    });
-  }
-
-  /// 悬浮窗点按：单击暂停/续播，双击进全屏（与小屏播放页一致）。
-  /// 手动判双击而不用 onDoubleTap，避免顶/底栏按钮被双击手势拖慢；
-  /// 顶/底栏区域的点按不参与双击判定，立即暂停/续播。
-  void _floatTap(TapUpDetails details, double height) {
-    final session = _float?.session;
-    if (session == null) return;
-    final y = details.localPosition.dy;
-    if (y < 48 || y > height - 48) {
-      _floatTapTimer?.cancel();
-      _floatTapTimer = null;
-      session.togglePlayback();
-      return;
-    }
-    if (_floatTapTimer?.isActive ?? false) {
-      _floatTapTimer!.cancel();
-      _floatTapTimer = null;
-      unawaited(_floatToFullscreen());
-      return;
-    }
-    _floatTapTimer = Timer(const Duration(milliseconds: 300), () {
-      _floatTapTimer = null;
-      if (mounted) _float?.session.togglePlayback();
-    });
-  }
-
-  /// 悬浮窗进全屏：同一句柄压播放页；返回时若播放页把句柄停靠了
-  /// （退出继续播放），取回来继续在悬浮窗里播。
-  Future<void> _floatToFullscreen() async {
-    _floatTapTimer?.cancel();
-    _floatTapTimer = null;
-    final handle = _float;
-    if (handle == null) return;
-    final details = _details!;
-    setState(() {
-      _setFloat(null);
-      _floatOffset = null;
-    });
-    _watching = true;
-    _watched = handle;
-    final route = MaterialPageRoute<void>(
-      // 双击/点全屏一次直达横屏全屏，不先落竖屏小窗再手动切；
-      // 退出时句柄交回本页，继续在悬浮窗里播（下方 takeMatching 取回）。
-      builder: (_) => PlaybackPage(
-        store: widget.store,
-        handle: handle,
-        startFullscreen: true,
-        returnHandleOnExit: true,
-      ),
-    );
-    await Navigator.of(context, rootNavigator: true).push(route);
-    _watching = false;
-    _watched = null;
-    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
-    await _syncDetailsToSession(handle);
-    if (!mounted) return;
-    final background = AppScope.of(context).backgroundPlayback;
-    var docked = background?.takeMatching(
-      details.drama.id,
-      episodeCount: details.episodes.length,
-      index: handle.session.index,
-      episodeNumber: details.episodes.isEmpty
-          ? null
-          : details
-                .episodes[handle.session.index.clamp(
-                  0,
-                  details.episodes.length - 1,
-                )]
-                .number,
-    );
-    // 全屏里换过线路/季时集数对不上 takeMatching，但停靠的就是
-    // 刚退出的同一句柄：无条件取回悬浮窗，别让它停靠着、
-    // 详情再预开第二个会话两边各播各的。
-    docked ??= background?.take();
-    if (docked != null) {
-      docked.session.setDocked(false);
-      docked.session.setForeground(
-        playerVisible(WidgetsBinding.instance.lifecycleState),
-      );
-      setState(() => _setFloat(docked));
-      final index = _floatIndex;
-      if (index != null) details.selectGroup(index ~/ episodeGroupSize);
-    } else {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _preopen();
-      });
-    }
-  }
-
   Future<bool> _play(int index, {bool resume = false}) async {
-    if (_watching || _opening) return false;
-    _opening = true;
-    try {
-      return await _playGated(index, resume: resume);
-    } finally {
-      _opening = false;
-    }
-  }
-
-  Future<bool> _playGated(int index, {bool resume = false}) async {
     final details = _details!;
-    if (!await _confirmVip(index)) return false;
-    if (!mounted ||
-        _watching ||
-        !details.allowed ||
-        index < 0 ||
-        index >= details.episodes.length) {
+    final episode = details.episodes[index];
+    if (episode.vip &&
+        SourceSite.byId(details.drama.source).vipPrompt &&
+        await showDialog<bool>(
+              context: context,
+              builder: (context) => AlertDialog(
+                title: Text(tr('这是一集 VIP 内容')),
+                content: Text(tr('站源可能只提供试看或限制播放。')),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: Text(tr('取消')),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(context, true),
+                    child: Text(tr('尝试播放')),
+                  ),
+                ],
+              ),
+            ) !=
+            true) {
       return false;
     }
-    final episode = details.episodes[index];
-    // 跳页播放（自动播放/直达/TV）与悬浮窗不能同时占两个会话。
-    _closeFloating();
+    if (!mounted || !details.allowed) return false;
     final position = _startAt(index, resume: resume);
     final background = AppScope.of(context).backgroundPlayback;
     final docked = background?.takeMatching(
@@ -854,23 +477,27 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
       episodeNumber: episode.number,
     );
     final PlaybackHandle handle;
+    // 解析/引擎启动延后到播放页转场完成：此前 start 在 push 前
+    // 同步触发，解析与引擎准备和整幅滑入同帧抢主线程，转场
+    // 明显掉帧。先滑入封面/骨架，转场结束再启动；转场中途
+    // 返回（dismissed）则不启动。
+    void Function()? pendingStart;
     if (docked != null) {
       _handle?.dispose();
       _handle = null;
       handle = docked;
       handle.session.syncSeasons(details.seasons);
       if (index != handle.session.index || !resume) {
-        handle.session.start(index, position: position);
-      } else if (handle.session.error != null) {
-        unawaited(handle.session.retry());
+        pendingStart = () => handle.session.start(index, position: position);
       } else if (handle.session.paused) {
-        handle.session.setPlaying(true);
+        pendingStart = () => handle.session.setPlaying(true);
       }
     } else {
       background?.stop();
-      handle = _takePreopen() ?? _open(index, position: position);
+      handle = _handle ?? _open(index, position: position);
+      _handle = null;
       handle.session.syncSeasons(details.seasons);
-      handle.session.start(index, position: position);
+      pendingStart = () => handle.session.start(index, position: position);
     }
     _watching = true;
     _watched = handle;
@@ -878,6 +505,23 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
       builder: (_) => PlaybackPage(store: widget.store, handle: handle),
     );
     final closed = Navigator.of(context, rootNavigator: true).push(route);
+    if (pendingStart case final start?) {
+      final animation = route.animation!;
+      if (animation.isCompleted) {
+        start();
+      } else {
+        late final AnimationStatusListener onStatus;
+        onStatus = (status) {
+          if (status == AnimationStatus.completed) {
+            animation.removeStatusListener(onStatus);
+            start();
+          } else if (status == AnimationStatus.dismissed) {
+            animation.removeStatusListener(onStatus);
+          }
+        };
+        animation.addStatusListener(onStatus);
+      }
+    }
     if (_curtain && !_direct) _liftCurtainAfter(route.animation!);
     await closed;
     _watching = false;
@@ -885,34 +529,16 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
     if (!mounted || _curtain || ModalRoute.of(context)?.isCurrent != true) {
       return true;
     }
-    await _syncDetailsToSession(handle);
-    if (!mounted) return true;
-    if (AppScope.of(context).television) _focusWatched(details);
-    // 返回详情后重新预开下一集句柄，下一次点播放不用从零解析。
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _preopen();
-    });
-    return true;
-  }
-
-  /// 播放页返回后详情跟随会话：季和线都同步（此前只同步季，
-  /// 播放页换线后详情仍是旧线路，下次点集数判过期关窗重播）。
-  Future<void> _syncDetailsToSession(PlaybackHandle handle) async {
-    final details = _details!;
-    final session = handle.session;
-    if (session.detail.drama.id != details.drama.id) {
+    final played = handle.session.detail.drama.id;
+    if (played != details.drama.id) {
       final season = details.seasons
-          .where((season) => season.drama.id == session.detail.drama.id)
+          .where((season) => season.drama.id == played)
           .firstOrNull;
       if (season != null) await details.selectSeason(season);
-      if (!mounted) return;
+      if (!mounted) return true;
     }
-    if (session.detail.drama.id == details.drama.id &&
-        session.detail.lineId.isNotEmpty &&
-        session.detail.lineId != details.lineId &&
-        details.playLines.any((line) => line.id == session.detail.lineId)) {
-      details.selectLine(session.detail.lineId);
-    }
+    if (AppScope.of(context).television) _focusWatched(details);
+    return true;
   }
 
   void _focusWatched(DramaDetails details) {
@@ -923,63 +549,10 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
     });
   }
 
-  /// 压新页面时先暂停悬浮窗、返回再续播：悬浮会话留在栈底
-  /// 继续出声会与新页面播放双会话。用户自己暂停的不续播。
-  Future<T?> _coveredByPage<T>(Future<T?> Function() push) async {
-    final floating = _float;
-    final resume = floating != null && !floating.session.paused;
-    if (resume) floating.session.setPlaying(false);
-    try {
-      return await push();
-    } finally {
-      if (mounted && identical(_float, floating)) {
-        if (AppScope.of(context).backgroundPlayback?.active ?? false) {
-          // 覆盖页里播了别的并停靠：新会话优先，旧悬浮窗关闭，
-          // 不能回来续播与停靠条双出声。
-          _closeFloating();
-        } else if (resume && floating.session.paused) {
-          floating.session.setPlaying(true);
-        }
-      }
-    }
-  }
-
-  void _download() => unawaited(
-    _coveredByPage(
-      () => openPage<void>(
-        context,
-        (_) => DownloadPickerPage(store: widget.store, detail: _detail),
-      ),
-    ),
+  void _download() => openPage<void>(
+    context,
+    (_) => DownloadPickerPage(store: widget.store, detail: _detail),
   );
-
-  /// 换源播放：其他站源聚搜同名剧，选中后同集自动续播；
-  /// 新详情页压栈，返回可回原站源。
-  Future<void> _switchSource(Drama drama) async {
-    final details = _details;
-    final episode =
-        widget.store.watched(drama.id)?.episode ??
-        (details != null && details.episodes.isNotEmpty
-            ? details.episodes[details.resumeIndex].number
-            : null);
-    final picked = await showSourceSwitchSheet(
-      context,
-      store: widget.store,
-      current: drama,
-    );
-    if (picked == null || !mounted) return;
-    await _coveredByPage(
-      () => openPage<void>(
-        context,
-        (_) => DetailPage(
-          store: widget.store,
-          drama: picked,
-          autoplay: true,
-          initialEpisode: episode,
-        ),
-      ),
-    );
-  }
 
   void _manageOtherFollows(Drama drama) => showDialog<void>(
     context: context,
@@ -1019,6 +592,36 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _details!,
     builder: (context, _) {
+      // 转场期间数据通知（选集/季信息到达）不整页重建：整页
+      // build+栅格与滑入同帧是列表→详情跳切的主因。先复用
+      // 上一帧页面，转场完成后再补一次重建显示新数据。
+      final route = ModalRoute.of(context);
+      final routeAnimation = route?.animation;
+      // 本页滑入中或被播放页覆盖/露出中（secondaryAnimation）
+      // 都冻结：被覆盖时选集高亮/迷你条等通知整页重建，正是
+      // 转场叠字重影的来源。动画结束补一次重建。
+      final animating =
+          (routeAnimation?.isAnimating ?? false) ||
+          (route?.secondaryAnimation?.isAnimating ?? false);
+      if (_builtPage != null && routeAnimation != null && animating) {
+        if (!_rebuildAfterTransition) {
+          _rebuildAfterTransition = true;
+          late final AnimationStatusListener onStatus;
+          onStatus = (status) {
+            if ((routeAnimation.isAnimating) ||
+                (route?.secondaryAnimation?.isAnimating ?? false)) {
+              return;
+            }
+            routeAnimation.removeStatusListener(onStatus);
+            route?.secondaryAnimation?.removeStatusListener(onStatus);
+            _rebuildAfterTransition = false;
+            if (mounted) setState(() => _builtPage = null);
+          };
+          routeAnimation.addStatusListener(onStatus);
+          route?.secondaryAnimation?.addStatusListener(onStatus);
+        }
+        return _builtPage!;
+      }
       final details = _details!;
       _renewKeys(details.drama.id);
       if (!details.allowed) {
@@ -1033,194 +636,93 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
       }
       if (_curtain) return _transition(widget.drama);
       final form = AppScope.formFactorOf(context);
-      if (form == FormFactor.television) return _televisionPage(details);
-      if (form == FormFactor.phone || !AppScope.roomyOf(context)) {
-        return _withFloating(details, _phonePage(details));
+      if (form == FormFactor.television) {
+        return _builtPage = _televisionPage(details);
       }
-      return _withFloating(
-        details,
-        _widePage(details, desktop: form == FormFactor.window),
-      );
+      if (form == FormFactor.phone || !AppScope.roomyOf(context)) {
+        return _builtPage = _phonePage(details);
+      }
+      return _builtPage = form == FormFactor.window
+          ? _desktopPage(details)
+          : _padPage(details);
     },
   );
 
   PreferredSizeWidget _appBar(DramaDetails details, double height) {
-    final theme = Theme.of(context);
-    // 顶栏永不铺实心色：剧照从下面的渐变接上来，滚动态只叠一层很淡的深色薄雾，
-    // 保证返回/刷新图标有对比度，又不出现「贴一张白纸」的硬边。
-    return AppBar(
-      toolbarHeight: height,
-      leading: _v3
-          ? Padding(
-              padding: EdgeInsets.only(
-                left: 12 + MediaQuery.viewPaddingOf(context).left,
+    // 顶栏避开状态栏：统一 statusBarInset（viewPadding+保底），
+    // padding.top 被壳层消费为 0 时返回/刷新也不压时间电量；
+    // 背景仍整屏模糊渐变连续铺到顶，无横线无双色。
+    final inset = statusBarInset(context);
+    return PreferredSize(
+      preferredSize: Size.fromHeight(height + inset),
+      child: MediaQuery.removePadding(
+        context: context,
+        removeTop: true,
+        child: Padding(
+          padding: EdgeInsets.only(top: inset),
+          child: AppBar(
+            toolbarHeight: height,
+            // 详情背景同漫画：顶栏透明，整屏封面模糊背景延伸到顶栏后面。
+            backgroundColor: Colors.transparent,
+            surfaceTintColor: Colors.transparent,
+            shadowColor: Colors.transparent,
+            elevation: 0,
+            scrolledUnderElevation: 0,
+            shape: const Border(),
+            actions: [
+              // 详情页顶部收藏（右上书签，同动漫/漫画详情）：
+              // 与下方追剧按钮共用 store 状态，点哪边都同步，
+              // 持久化进收藏列表。此前顶栏只有刷新，用户在
+              // 详情页顶部找不到/点不动收藏。
+              FollowIcon(
+                store: widget.store,
+                drama: details.drama,
+                color: Theme.of(context).colorScheme.onSurface,
+                activeColor: Theme.of(context).colorScheme.primary,
+                addIcon: false,
               ),
-              child: IconButton(
-                tooltip: tr('返回'),
-                onPressed: () => Navigator.maybePop(context),
-                // 参考图左上是「‹」圆钮，不是箭头。
-                icon: const Icon(
-                  Icons.chevron_left_rounded,
-                  color: Colors.white,
-                  size: 26,
-                ),
-                style: IconButton.styleFrom(
-                  backgroundColor: V3.circleButton,
-                  shape: const CircleBorder(
-                    side: BorderSide(color: V3.glassCardBorder),
-                  ),
-                  fixedSize: const Size.square(40),
-                ),
+              IconButton(
+                tooltip: tr('更新剧集信息'),
+                onPressed: details.loading ? null : _refresh,
+                icon: const Icon(Icons.refresh_rounded),
               ),
-            )
-          : null,
-      leadingWidth: _v3 ? 64 + MediaQuery.viewPaddingOf(context).left : null,
-      backgroundColor: Colors.transparent,
-      surfaceTintColor: Colors.transparent,
-      elevation: 0,
-      scrolledUnderElevation: 0,
-      flexibleSpace: IgnorePointer(
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              stops: const [0, 1],
-              colors: [
-                Colors.black.withValues(
-                  alpha: theme.brightness == Brightness.dark ? 0.28 : 0.16,
-                ),
-                Colors.black.withValues(alpha: 0),
-              ],
-            ),
+              const SizedBox(width: 4),
+            ],
           ),
         ),
       ),
-      actions: [
-        if (_v3)
-          // 参考图右上是「…」圆钮：更新剧集信息/为其他用户追剧收进菜单，
-          // 入口行因此能保持追剧/评分/相关（查全季按季数出现）。
-          PopupMenuButton<String>(
-            tooltip: tr('更多'),
-            color: V3.bgCard,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-            ),
-            onSelected: (value) {
-              if (value == 'refresh') unawaited(_refresh());
-              if (value == 'other') _manageOtherFollows(details.drama);
-              if (value == 'switch') unawaited(_switchSource(details.drama));
-            },
-            itemBuilder: (_) => [
-              PopupMenuItem(
-                value: 'refresh',
-                enabled: !details.loading,
-                child: Row(
-                  spacing: 10,
-                  children: [
-                    const Icon(Icons.refresh_rounded, size: 19),
-                    Text(tr('更新剧集信息')),
-                  ],
-                ),
-              ),
-              PopupMenuItem(
-                value: 'switch',
-                child: Row(
-                  spacing: 10,
-                  children: [
-                    const Icon(Icons.swap_horiz_rounded, size: 19),
-                    Text(tr('换源播放')),
-                  ],
-                ),
-              ),
-              // 下载选集只留播放行右侧圆钮，菜单里不再重复。
-              if (widget.store.canManageOtherFollows)
-                PopupMenuItem(
-                  value: 'other',
-                  child: Row(
-                    spacing: 10,
-                    children: [
-                      const Icon(Icons.group_add_outlined, size: 19),
-                      Text(tr('为其他用户追剧')),
-                    ],
-                  ),
-                ),
-            ],
-            child: Container(
-              width: 40,
-              height: 40,
-              decoration: const BoxDecoration(
-                color: V3.circleButton,
-                shape: BoxShape.circle,
-                border: Border.fromBorderSide(
-                  BorderSide(color: V3.glassCardBorder),
-                ),
-              ),
-              child: const Icon(
-                Icons.more_horiz_rounded,
-                color: Colors.white,
-                size: 22,
-              ),
-            ),
-          )
-        else ...[
-          IconButton(
-            tooltip: tr('换源播放'),
-            onPressed: () => unawaited(_switchSource(details.drama)),
-            icon: const Icon(Icons.swap_horiz_rounded),
-          ),
-          IconButton(
-            tooltip: tr('更新剧集信息'),
-            onPressed: details.loading ? null : _refresh,
-            icon: const Icon(Icons.refresh_rounded),
-          ),
-        ],
-        SizedBox(
-          width: (_v3 ? 12 : 4) + MediaQuery.viewPaddingOf(context).right,
-        ),
-      ],
     );
   }
 
-  Widget _withBackdrop(Drama drama, double height, Widget child) {
-    // 悬浮窗播放时删掉后面的详情背景图：视频画面与整幅剧照叠在一起
-    // 是重复画面。只留页面底色，布局高度不变；关窗后剧照恢复。
-    if (_float != null) return child;
-    final theme = Theme.of(context);
-    final surface = _v3 ? V3.bgPrimary : theme.colorScheme.surface;
+  Widget _withBackdrop(Drama drama, double height, Widget child) => child;
+
+  /// 详情背景同漫画：整屏铺满模糊封面+底色渐变，渐变在屏高 68%
+  /// 处融成纯底色，背景连贯无截断横线；小图模糊+缓存不卡。
+  Widget _pageWithBackdrop(Drama drama, Widget child) {
+    final surface = Theme.of(context).colorScheme.surface;
     return Stack(
       children: [
-        Positioned(
-          left: 0,
-          right: 0,
-          top: 0,
-          height: height,
-          child: CoverBackdrop(
-            drama: drama,
-            // V3 深色柔美：剧照整幅清晰展示、渐隐到底色 #111318；
-            // 经典模式保留弱化模糊背景。
-            sigma: _v3 ? 0 : 36,
-            opacity: _v3
-                ? 1
-                : theme.brightness == Brightness.dark
-                ? 0.55
-                : 0.45,
-            decodeWidth: _v3
-                ? (MediaQuery.sizeOf(context).width >= 840 ? 1440 : 900)
-                : 96,
-            alignment: const Alignment(0, -0.45),
-            overlay: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              stops: _v3 ? const [0, 0.38, 0.72, 1] : const [0, 0.92],
-              colors: _v3
-                  ? [
-                      Colors.black.withValues(alpha: 0.3),
-                      Colors.black.withValues(alpha: 0.3),
-                      Colors.black.withValues(alpha: 0.72),
-                      surface,
-                    ]
-                  : [surface.withValues(alpha: 0), surface],
+        Positioned.fill(
+          child: IgnorePointer(
+            child: RepaintBoundary(
+              child: CoverBackdrop(
+                drama: drama,
+                sigma: 24,
+                opacity: 1,
+                transparentPlaceholder: true,
+                overlay: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    surface.withValues(alpha: .30),
+                    surface.withValues(alpha: .62),
+                    surface.withValues(alpha: .92),
+                    surface,
+                    surface,
+                  ],
+                  stops: const [0, .28, .5, .68, 1],
+                ),
+              ),
             ),
           ),
         ),
@@ -1229,10 +731,6 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
     );
   }
 
-  /// V3 详情信息层：直接压在剧照渐变/底色上，不再套玻璃面板，
-  /// 少一层合成、转场更顺，信息层级靠字号与留白。
-  Widget _glassWrap(Widget child) => child;
-
   Widget _enter(int index, Widget child) => EnterOnce(
     id: 'section-$index',
     played: _played,
@@ -1240,444 +738,165 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
     child: child,
   );
 
-  /// 悬浮窗覆盖在详情页上：点集数弹出播放，可拖动、全屏、关闭，
-  /// 详情内容照常滚动，不跳播放页（参考图圆角悬浮窗版式）。
-  Widget _withFloating(DramaDetails details, Widget page) {
-    final handle = _float;
-    if (handle == null) return page;
-    // 返回键层级：先关悬浮窗，再退详情页（顶栏返回同走 maybePop）。
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _closeFloating();
-      },
-      child: LayoutBuilder(
-        builder: (context, constraints) => Stack(
-          fit: StackFit.expand,
-          children: [
-            page,
-            _floatingWindow(
-              details,
-              handle,
-              Size(constraints.maxWidth, constraints.maxHeight),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _floatingWindow(
-    DramaDetails details,
-    PlaybackHandle handle,
-    Size size,
-  ) {
-    final media = MediaQuery.of(context);
-    // 窗口尺寸同时受可用宽高限制：横屏矮屏时只按宽度算会高过屏幕，
-    // 拖到边就拖出去了。16:9 整窗必须完整落在安全区内。
-    final availableWidth =
-        size.width - media.padding.left - media.padding.right - 16;
-    final availableHeight =
-        size.height - media.padding.top - media.padding.bottom - 16;
-    // 窗随视频宽高比：竖屏剧竖窗、横屏剧横窗。此前写死 16:9，
-    // 竖屏剧在窗里只占中间一条，与播放页竖屏面不一致。
-    // 尺寸未测出先按 16:9，测出后 ListenableBuilder 重建自动改窗。
-    final session0 = handle.session;
-    final double aspect = session0.aspectKnown
-        ? session0.aspectRatio.clamp(9 / 16, 21 / 9).toDouble()
-        : 16 / 9;
-    final maxWidth = math.min(availableWidth, aspect < 1 ? 320.0 : 560.0);
-    final maxHeight = math.min(
-      math.max(0.0, availableHeight),
-      aspect < 1 ? size.height * 0.62 : availableHeight,
-    );
-    var width = math.max(0.0, math.min(maxWidth, maxHeight * aspect));
-    var height = width / aspect;
-    if (height > maxHeight) {
-      height = math.max(0.0, maxHeight);
-      width = height * aspect;
-    }
-    // 横屏挖孔/刘海在左右：拖动范围避开安全区，不钻到孔下。
-    final minX = media.padding.left + 8;
-    Offset clampOffset(Offset offset) => Offset(
-      offset.dx.clamp(
-        minX,
-        math.max(minX, size.width - width - media.padding.right - 8),
-      ),
-      offset.dy.clamp(
-        media.padding.top + 8,
-        math.max(
-          media.padding.top + 8,
-          size.height - height - media.padding.bottom - 8,
-        ),
-      ),
-    );
-    final offset = clampOffset(
-      _floatOffset ??
-          Offset(
-            (size.width - width) / 2,
-            media.padding.top + kToolbarHeight + 8,
-          ),
-    );
-    final session = handle.session;
-    return Positioned(
-      left: offset.dx,
-      top: offset.dy,
-      width: width,
-      height: height,
-      child: TweenAnimationBuilder<double>(
-        key: ValueKey(handle),
-        tween: Tween(begin: 0, end: 1),
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
-        builder: (context, value, child) => Opacity(
-          opacity: value,
-          child: Transform.translate(
-            offset: Offset(0, -14 * (1 - value)),
-            child: Transform.scale(scale: 0.94 + 0.06 * value, child: child),
-          ),
-        ),
-        // 拖拽/点按手势只挂视频层，顶/底栏按钮在手势层之外：
-        // 点全屏/关闭时手指稍有滑动也不会被拖拽手势抢走切不回去。
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: Colors.black,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x73000000),
-                blurRadius: 28,
-                offset: Offset(0, 12),
-              ),
-            ],
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(18),
-            child: ListenableBuilder(
-              listenable: session,
-              builder: (context, _) => Stack(
-                fit: StackFit.expand,
-                children: [
-                  Positioned.fill(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTapUp: (details) => _floatTap(details, height),
-                      onPanStart: (_) {
-                        _floatTapTimer?.cancel();
-                        _floatTapTimer = null;
-                      },
-                      onPanUpdate: (drag) => setState(
-                        () => _floatOffset = clampOffset(
-                          (_floatOffset ?? offset) + drag.delta,
-                        ),
-                      ),
-                      onPanEnd: (_) => setState(
-                        () =>
-                            _floatOffset = clampOffset(_floatOffset ?? offset),
-                      ),
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          PlayerVideo(
-                            key: ValueKey(session.player),
-                            handle: handle,
-                            player: session.player,
-                          ),
-                          if (session.loading ||
-                              session.ready && session.stalled)
-                            const Center(
-                              child: SizedBox.square(
-                                dimension: 30,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 3,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ),
-                          if (session.error == null &&
-                              session.paused &&
-                              !session.loading)
-                            const Center(
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  color: Color(0x66000000),
-                                  shape: BoxShape.circle,
-                                ),
-                                child: Padding(
-                                  padding: EdgeInsets.all(12),
-                                  child: Icon(
-                                    Icons.play_arrow_rounded,
-                                    color: Colors.white,
-                                    size: 34,
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  if (session.error != null)
-                    Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            tr('暂时无法播放'),
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 14,
-                            ),
-                          ),
-                          TextButton(
-                            onPressed: () => unawaited(session.retry()),
-                            child: Text(tr('重试')),
-                          ),
-                        ],
-                      ),
-                    ),
-                  // 顶栏：集号 + 全屏/关闭。
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    top: 0,
-                    child: DecoratedBox(
-                      decoration: const BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [Color(0x99000000), Colors.transparent],
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: Text(
-                              tr('第 {0} 集', [session.episode.number]),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 14,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          _floatIcon(
-                            Icons.fullscreen_rounded,
-                            tr('全屏'),
-                            () => unawaited(_floatToFullscreen()),
-                          ),
-                          _floatIcon(
-                            Icons.close_rounded,
-                            tr('关闭悬浮窗'),
-                            _closeFloating,
-                          ),
-                          const SizedBox(width: 4),
-                        ],
-                      ),
-                    ),
-                  ),
-                  // 底栏：播放/暂停 + 进度。
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 0,
-                    child: DecoratedBox(
-                      decoration: const BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.bottomCenter,
-                          end: Alignment.topCenter,
-                          colors: [Color(0x99000000), Colors.transparent],
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          _floatIcon(
-                            session.paused
-                                ? Icons.play_arrow_rounded
-                                : Icons.pause_rounded,
-                            session.paused ? tr('播放') : tr('暂停'),
-                            session.togglePlayback,
-                          ),
-                          Expanded(child: _floatProgress(handle)),
-                          const SizedBox(width: 12),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _floatIcon(IconData icon, String label, VoidCallback onPressed) =>
-      IconButton(
-        onPressed: onPressed,
-        icon: Icon(icon),
-        iconSize: 21,
-        tooltip: label,
-        color: Colors.white,
-        style: IconButton.styleFrom(
-          fixedSize: const Size.square(44),
-          padding: EdgeInsets.zero,
-        ),
-      );
-
-  Widget _floatProgress(PlaybackHandle handle) {
-    final player = handle.session.player;
-    String clock(Duration value) {
-      final seconds = value.inSeconds;
-      final minutes = seconds ~/ 60;
-      final rest = (seconds % 60).toString().padLeft(2, '0');
-      return minutes >= 60
-          ? '${minutes ~/ 60}:${(minutes % 60).toString().padLeft(2, '0')}:$rest'
-          : '$minutes:$rest';
-    }
-
-    return StreamBuilder<Duration>(
-      stream: player.stream.position,
-      initialData: player.state.position,
-      builder: (context, snapshot) {
-        final position = snapshot.data ?? Duration.zero;
-        final duration = player.state.duration;
-        final value = duration > Duration.zero
-            ? (position.inMilliseconds / duration.inMilliseconds).clamp(
-                0.0,
-                1.0,
-              )
-            : 0.0;
-        return Row(
-          children: [
-            Expanded(
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(2),
-                child: LinearProgressIndicator(
-                  value: value,
-                  minHeight: 3,
-                  color: Colors.white,
-                  backgroundColor: Colors.white.withValues(alpha: 0.28),
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Text(
-              '${clock(position)} / ${clock(duration)}',
-              style: const TextStyle(color: Colors.white, fontSize: 12),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
   Widget _phonePage(DramaDetails details) {
     const m = _phone;
     final padding = MediaQuery.paddingOf(context);
-    final top = padding.top + kToolbarHeight;
+    final top = statusBarInset(context);
     final left = padding.left;
     final right = padding.right;
     final drama = details.drama;
     return Scaffold(
-      backgroundColor: _v3 ? V3.bgPrimary : null,
       extendBodyBehindAppBar: true,
-      appBar: _appBar(details, kToolbarHeight),
-      body: PullRefresh(
-        edgeOffset: top,
-        onRefresh: _refresh,
-        child: CustomScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          slivers: [
-            SliverToBoxAdapter(
-              child: _withBackdrop(
-                drama,
-                top + (_v3 ? 510 : 250),
-                Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    (_v3 ? 16 : 20) + left,
-                    top + 4,
-                    (_v3 ? 16 : 20) + right,
-                    0,
-                  ),
-                  child: _glassWrap(
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (_v3) ...[
-                          // 全幅封面压标题：留出剧照展示区，标题/元信息压在
-                          // 底部渐变上（短剧之家详情页版式）。
-                          SizedBox(
-                            height: (MediaQuery.sizeOf(context).height * 0.16)
-                                .clamp(72.0, 150.0),
-                          ),
-                          _enter(
-                            0,
-                            _headline(details, m, spacing: 7, titleSize: 29),
-                          ),
-                        ] else
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            spacing: 16,
-                            children: [
-                              _cover(drama, m),
-                              Expanded(
-                                child: Padding(
-                                  padding: const EdgeInsets.only(top: 6),
-                                  child: _enter(
-                                    0,
-                                    _followingHeadline(details, m, 6),
-                                  ),
+      // 详情整页同一个背景：实体底色盖住自定义背景，上下一致。
+      extendBody: true,
+      // 脚手架透明：封面未淡入前透出全局自定义背景，不垫白底闪白。
+      backgroundColor: Colors.transparent,
+      body: _pageWithBackdrop(
+        drama,
+        Stack(
+          children: [
+            // 滚动内容裁剪在状态栏下沿：初始标题在顶栏下方
+            // 完整显示，上滑到时间下面自动隐藏，不压时间电量；
+            // 背景整屏不变、无横线（同漫画/动漫详情）。
+            Positioned(
+              top: top,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: ClipRect(
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: _onDetailScroll,
+                  child: PullRefresh(
+                    edgeOffset: 0,
+                    onRefresh: _refresh,
+                    child: CustomScrollView(
+                      dragStartBehavior: AppScope.dragStartOf(context),
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      slivers: [
+                        SliverToBoxAdapter(
+                          child: _withBackdrop(
+                            drama,
+                            top + 250,
+                            Padding(
+                              padding: EdgeInsets.fromLTRB(
+                                20 + left,
+                                kToolbarHeight + 8,
+                                20 + right,
+                                0,
+                              ),
+                              child: AnimatedSize(
+                                duration: Motion.of(context, Motion.medium),
+                                curve: Motion.standard,
+                                alignment: Alignment.topCenter,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      spacing: 16,
+                                      children: [
+                                        _cover(drama, m),
+                                        Expanded(
+                                          child: _enter(
+                                            0,
+                                            _followingHeadline(details, m, 0),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    if (_stats(drama, m) case final stats?)
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 14),
+                                        child: _enter(1, stats),
+                                      ),
+                                    if (_tags(drama, m) case final tags?)
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 10),
+                                        child: _enter(2, tags),
+                                      ),
+                                    if (drama.description.isNotEmpty)
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 12),
+                                        child: _enter(
+                                          3,
+                                          _description(drama, m),
+                                        ),
+                                      ),
+                                    if (details.warning.isNotEmpty)
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 4),
+                                        child: _warning(details.warning, m),
+                                      ),
+                                  ],
                                 ),
                               ),
-                            ],
-                          ),
-                        // 参考图顺序：标题→元信息→简介两行→立即播放。
-                        // 评分/标签在 V3 挪到简介之后，不打断这条主线。
-                        if (_v3 && drama.description.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 8),
-                            child: _enter(3, _description(drama, m)),
-                          ),
-                        if (_stats(drama, m) case final stats?)
-                          Padding(
-                            padding: EdgeInsets.only(top: _v3 ? 12 : 14),
-                            child: _enter(1, stats),
-                          ),
-                        if (_tags(drama, m) case final tags?)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 10),
-                            child: _enter(2, tags),
-                          ),
-                        if (!_v3 && drama.description.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 12),
-                            child: _enter(3, _description(drama, m)),
-                          ),
-                        if (details.warning.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 4),
-                            child: _warning(details.warning, m),
-                          ),
-                        if (_v3) ...[
-                          Padding(
-                            padding: const EdgeInsets.only(top: 14),
-                            child: _playRow(details, m),
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.only(top: 12),
-                            child: _circleEntries(details),
-                          ),
-                          if (_nextSeasonCard(details) case final card?)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 18),
-                              child: card,
                             ),
+                          ),
+                        ),
+                        SliverToBoxAdapter(
+                          child: _seasonSlot(
+                            details,
+                            m,
+                            padding: EdgeInsets.fromLTRB(
+                              16 + left,
+                              14,
+                              16 + right,
+                              4,
+                            ),
+                            collapsed: false,
+                          ),
+                        ),
+                        if (details.episodes.isEmpty)
+                          SliverFillRemaining(
+                            hasScrollBody: false,
+                            child: _episodeStatus(details),
+                          )
+                        else ...[
+                          SliverToBoxAdapter(
+                            child: Padding(
+                              padding: EdgeInsets.fromLTRB(
+                                20 + left,
+                                8,
+                                8 + right,
+                                0,
+                              ),
+                              child: _episodeHeader(details, m),
+                            ),
+                          ),
+                          if (details.groupCount > 1)
+                            SliverToBoxAdapter(
+                              child: SizedBox(
+                                height: m.chip + 2,
+                                child: ListView.separated(
+                                  scrollDirection: Axis.horizontal,
+                                  padding: EdgeInsets.fromLTRB(
+                                    20 + left,
+                                    2,
+                                    20 + right,
+                                    0,
+                                  ),
+                                  itemCount: details.groupCount,
+                                  separatorBuilder: (_, _) =>
+                                      const SizedBox(width: 8),
+                                  itemBuilder: (context, group) =>
+                                      _groupChip(details, m, group),
+                                ),
+                              ),
+                            ),
+                          SliverPadding(
+                            // 底栏玻璃浮在内容上：末尾留出底栏高度，
+                            // 最后一排选集不被播放按钮盖住。
+                            padding: EdgeInsets.fromLTRB(
+                              left,
+                              12,
+                              right,
+                              118 + padding.bottom,
+                            ),
+                            sliver: SliverToBoxAdapter(
+                              child: _swipeGroups(details, m, gutter: 20),
+                            ),
+                          ),
                         ],
                       ],
                     ),
@@ -1685,75 +904,57 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
                 ),
               ),
             ),
-            // V3 手机参考图没有「系列多季」条带：换季走查全季面板，
-            // 下一季走上方预约玻璃卡。经典模式保留条带。
-            if (!_v3 && details.seasons.isNotEmpty)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(16 + left, 14, 16 + right, 4),
-                  child: _seasonRow(details, m),
-                ),
-              ),
-            if (details.episodes.isEmpty)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: _episodeStatus(details),
-              )
-            else ...[
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    (_v3 ? 16 : 20) + left,
-                    _v3 ? 20 : 8,
-                    (_v3 ? 16 : 8) + right,
-                    0,
-                  ),
-                  child: _episodeHeader(details, m),
-                ),
-              ),
-              if (details.playLines.length > 1)
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      (_v3 ? 16 : 20) + left,
-                      10,
-                      (_v3 ? 16 : 20) + right,
-                      0,
-                    ),
-                    child: _lineChips(details),
-                  ),
-                ),
-              if (details.groupCount > 1)
-                SliverToBoxAdapter(
-                  child: SizedBox(
-                    height: m.chip + 12,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      padding: EdgeInsets.fromLTRB(
-                        (_v3 ? 16 : 20) + left,
-                        10,
-                        (_v3 ? 16 : 20) + right,
-                        0,
+            // 顶栏浮层：上滑跟手隐藏（在状态栏下沿被裁掉，不压
+            // 时间电量）、下滑回来；右上收藏书签+刷新同漫画/动漫。
+            Positioned(
+              top: top,
+              left: 0,
+              right: 0,
+              child: AnimatedBuilder(
+                animation: _topHidden,
+                child: SizedBox(
+                  height: kToolbarHeight,
+                  child: Row(
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.arrow_back_rounded),
+                        onPressed: () => Navigator.of(context).pop(),
                       ),
-                      itemCount: details.groupCount,
-                      separatorBuilder: (_, _) => const SizedBox(width: 8),
-                      itemBuilder: (context, group) =>
-                          _groupChip(details, m, group),
-                    ),
+                      const Spacer(),
+                      FollowIcon(
+                        store: widget.store,
+                        drama: details.drama,
+                        color: Theme.of(context).colorScheme.onSurface,
+                        activeColor: Theme.of(context).colorScheme.primary,
+                        addIcon: false,
+                      ),
+                      IconButton(
+                        tooltip: tr('更新剧集信息'),
+                        onPressed: details.loading ? null : _refresh,
+                        icon: const Icon(Icons.refresh_rounded),
+                      ),
+                      const SizedBox(width: 4),
+                    ],
                   ),
                 ),
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(
-                  left,
-                  10,
-                  right,
-                  24 + padding.bottom,
-                ),
-                sliver: SliverToBoxAdapter(
-                  child: _swipeGroups(details, m, gutter: _v3 ? 16 : 20),
-                ),
+                builder: (context, child) {
+                  final v = _topHidden.value.clamp(0.0, 1.0);
+                  return ClipRect(
+                    child: Align(
+                      alignment: Alignment.topCenter,
+                      heightFactor: 1 - v,
+                      child: FractionalTranslation(
+                        translation: Offset(0, -v),
+                        child: ExcludeFocus(
+                          excluding: v >= 1,
+                          child: IgnorePointer(ignoring: v >= 1, child: child),
+                        ),
+                      ),
+                    ),
+                  );
+                },
               ),
-            ],
+            ),
           ],
         ),
       ),
@@ -1761,123 +962,307 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
         mainAxisSize: MainAxisSize.min,
         children: [
           DockedPlaybackBar(store: widget.store),
-          if (!_v3)
-            Material(
-              color: Theme.of(context).colorScheme.surfaceContainerLow,
-              child: SafeArea(
-                top: false,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
-                  child: Row(
-                    spacing: 12,
-                    children: [
-                      if (_canDownload)
-                        Semantics(
-                          button: true,
-                          label: tr('下载选集'),
-                          child: CircleAction(
-                            icon: Icons.download_rounded,
-                            onTap: _ready ? _download : null,
+          // 底栏不透明（像截图）：实体底色，选集不透上来。
+          Material(
+            color: Theme.of(context).colorScheme.surface,
+            child: SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
+                child: Row(
+                  spacing: 12,
+                  children: [
+                    if (_canDownload)
+                      FocusRing(
+                        radius: m.button / 2,
+                        child: IconButton.filledTonal(
+                          tooltip: tr('下载选集'),
+                          onPressed: _ready ? _download : null,
+                          style: IconButton.styleFrom(
+                            minimumSize: Size.square(m.button),
                           ),
+                          icon: const Icon(Icons.download_rounded),
                         ),
-                      Expanded(child: _playButton(details, m)),
-                    ],
-                  ),
+                      ),
+                    Expanded(child: _playButton(details, m)),
+                  ],
                 ),
               ),
             ),
+          ),
         ],
       ),
     );
   }
 
-  Widget _widePage(DramaDetails details, {required bool desktop}) {
-    final m = desktop ? _desktop : _pad;
+  List<Widget> _followActions(Drama drama, _Metrics m) => [
+    FollowPill(
+      store: widget.store,
+      drama: drama,
+      height: m.follow,
+      radius: m == _pad ? null : 12,
+    ),
+    if (widget.store.canManageOtherFollows)
+      FocusRing(
+        radius: m.follow / 2,
+        child: IconButton.filledTonal(
+          tooltip: tr('为其他用户追剧'),
+          onPressed: () => _manageOtherFollows(drama),
+          style: IconButton.styleFrom(
+            minimumSize: Size.square(m.follow),
+            fixedSize: Size.square(m.follow),
+          ),
+          icon: Icon(Icons.group_add_outlined, size: m.follow * 0.48),
+        ),
+      ),
+  ];
+
+  Widget _desktopPage(DramaDetails details) {
+    const m = _desktop;
+    final drama = details.drama;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final synopsis = drama.description.isEmpty
+        ? null
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 10,
+            children: [
+              Text(tr('简介'), style: theme.textTheme.titleMedium),
+              _description(drama, m),
+            ],
+          );
+    return Scaffold(
+      extendBodyBehindAppBar: true,
+      backgroundColor: Colors.transparent,
+      appBar: _appBar(details, 56),
+      body: _pageWithBackdrop(
+        drama,
+        LayoutBuilder(
+          builder: (context, box) {
+            final gutter = (box.maxWidth * .032).clamp(24.0, 64.0);
+            final cover = (box.maxWidth * .15).clamp(150.0, 236.0);
+            final separate = box.maxWidth >= 1180 && synopsis != null;
+            final info = Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              spacing: 12,
+              children: [
+                _headline(details, m, spacing: 6),
+                ?_stats(drama, m),
+                ?_tags(drama, m),
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: FilledButtonTheme(
+                    data: FilledButtonThemeData(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: colors.surfaceContainerHighest,
+                        foregroundColor: colors.onSurface,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                    ),
+                    child: Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        SizedBox(width: 206, child: _playButton(details, m)),
+                        ..._followActions(drama, m),
+                        if (_canDownload) _downloadButton(m),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            );
+            return _withBackdrop(
+              drama,
+              cover * 1.5 + 180,
+              Padding(
+                padding: EdgeInsets.only(top: statusBarInset(context) + 56),
+                child: ClipRect(
+                  child: SingleChildScrollView(
+                    padding: EdgeInsets.fromLTRB(gutter, 8, gutter, 40),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      spacing: 24,
+                      children: [
+                        Row(
+                          spacing: gutter * .75,
+                          children: [
+                            _cover(drama, m, width: cover),
+                            Expanded(child: _enter(0, info)),
+                            if (separate)
+                              SizedBox(
+                                width: box.maxWidth * .28,
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    color: colors.surfaceContainer.withValues(
+                                      alpha: .72,
+                                    ),
+                                    borderRadius: BorderRadius.circular(20),
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(22),
+                                    child: synopsis,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                        if (!separate && synopsis != null) synopsis,
+                        if (details.warning.isNotEmpty)
+                          _warning(details.warning, m),
+                        DecoratedBox(
+                          key: const ValueKey('desktop-episodes'),
+                          decoration: BoxDecoration(
+                            color: colors.surfaceContainer,
+                            border: Border.all(color: colors.outlineVariant),
+                            borderRadius: BorderRadius.circular(22),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              spacing: 14,
+                              children: [
+                                _seasonSlot(
+                                  details,
+                                  m,
+                                  padding: EdgeInsets.zero,
+                                  collapsed: true,
+                                ),
+                                if (details.episodes.isNotEmpty) ...[
+                                  _episodeHeader(details, m),
+                                  if (details.groupCount > 1)
+                                    _wideGroupBar(details, m),
+                                  _grid(details, m),
+                                ] else if (details.loading)
+                                  _loadingEpisodes(details.drama.episodes)
+                                else
+                                  _episodeError(details, false),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _loadingEpisodes(int count) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 16,
+      children: [
+        Row(
+          spacing: 10,
+          children: [
+            Text(tr('选集'), style: theme.textTheme.titleLarge),
+            const SizedBox.square(
+              dimension: 15,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+            Text(tr('正在加载'), style: theme.textTheme.bodyMedium),
+          ],
+        ),
+        ExcludeSemantics(
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final columns = _desktop.columnsFor(box.maxWidth);
+              final total = count > 0
+                  ? math.min(count, episodeGroupSize)
+                  : columns;
+              final gap = _desktop.cellGap;
+              return Wrap(
+                spacing: gap,
+                runSpacing: gap,
+                children: [
+                  for (var i = 0; i < total; i++)
+                    Container(
+                      width: (box.maxWidth + gap) / columns - gap,
+                      height: _desktop.cell,
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(
+                          _desktop.cellRadius,
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _padPage(DramaDetails details) {
+    const m = _pad;
     final padding = MediaQuery.paddingOf(context);
-    final top = padding.top + 64;
+    final top = statusBarInset(context) + 64;
     final left = padding.left;
     final right = padding.right;
     final bottom = padding.bottom;
-    // 横屏矮屏（手机横放/模拟器）左栏收窄，给选集区让宽度。
-    final short = MediaQuery.sizeOf(context).height < 540;
-    // 超宽屏内容限宽约 1680 居中，信息栏与选集区不被拉散。
-    final inset =
-        (short
-            ? 20.0
-            : desktop
-            ? 32.0
-            : 24.0) +
-        math.max(0.0, (MediaQuery.sizeOf(context).width - 1680) / 2);
-    final gap = short
-        ? 24.0
-        : desktop
-        ? 40.0
-        : 32.0;
-    final side = short
-        ? 300.0
-        : desktop
-        ? 420.0
-        : 380.0;
+    const inset = 24.0;
+    const gap = 32.0;
+    const side = 380.0;
     final drama = details.drama;
-    final info = _glassWrap(
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: desktop ? 20 : 18,
-            children: [
-              _cover(drama, m),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: _enter(0, _followingHeadline(details, m, 4)),
-                ),
+    final info = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 18,
+          children: [
+            _cover(drama, m),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: _enter(0, _followingHeadline(details, m, 4)),
               ),
+            ),
+          ],
+        ),
+        if (_stats(drama, m) case final stats?)
+          Padding(padding: EdgeInsets.only(top: 16), child: _enter(1, stats)),
+        if (_tags(drama, m) case final tags?)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: _enter(2, tags),
+          ),
+        Padding(
+          padding: EdgeInsets.only(top: 20),
+          child: Row(
+            spacing: 12,
+            children: [
+              Expanded(child: _playButton(details, m)),
+              if (_canDownload) _downloadButton(m),
             ],
           ),
-          if (_stats(drama, m) case final stats?)
-            Padding(
-              padding: EdgeInsets.only(top: desktop ? 18 : 16),
-              child: _enter(1, stats),
-            ),
-          if (_tags(drama, m) case final tags?)
-            Padding(
-              padding: const EdgeInsets.only(top: 10),
-              child: _enter(2, tags),
-            ),
+        ),
+        if (drama.description.isNotEmpty)
           Padding(
-            padding: EdgeInsets.only(top: desktop ? 22 : 20),
-            child: _v3
-                ? _playRow(details, m)
-                : Row(
-                    spacing: 12,
-                    children: [
-                      Expanded(child: _playButton(details, m)),
-                      if (_canDownload) _downloadButton(m),
-                    ],
-                  ),
+            padding: EdgeInsets.only(top: 20),
+            child: _enter(3, _description(drama, m)),
           ),
-          if (_v3) ...[
-            Padding(
-              padding: const EdgeInsets.only(top: 18),
-              child: _circleEntries(details),
-            ),
-            if (_nextSeasonCard(details) case final card?)
-              Padding(padding: const EdgeInsets.only(top: 14), child: card),
-          ],
-          if (drama.description.isNotEmpty)
-            Padding(
-              padding: EdgeInsets.only(top: desktop ? 22 : 20),
-              child: _enter(3, _description(drama, m)),
-            ),
-          if (details.warning.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: _warning(details.warning, m),
-            ),
-        ],
-      ),
+        if (details.warning.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: _warning(details.warning, m),
+          ),
+      ],
     );
     final episodeList = details.episodes.isEmpty
         ? SizedBox(
@@ -1889,15 +1274,7 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
             key: const ValueKey('episodes'),
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              SizedBox(
-                height: desktop ? 44 : 48,
-                child: _episodeHeader(details, m),
-              ),
-              if (details.playLines.length > 1)
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: _lineChips(details),
-                ),
+              SizedBox(height: 48, child: _episodeHeader(details, m)),
               if (details.groupCount > 1)
                 Padding(
                   padding: const EdgeInsets.only(top: 6),
@@ -1905,20 +1282,19 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
                 ),
               Padding(
                 padding: const EdgeInsets.only(top: 14),
-                child: desktop ? _grid(details, m) : _swipeGroups(details, m),
+                child: _swipeGroups(details, m),
               ),
             ],
           );
     final episodes = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // V3 宽屏换季走信息栏「查全季」面板，不再同时摆系列多季条带
-        // （与手机 V3 一致）；经典模式无四圆入口，保留条带。
-        if (!_v3 && details.seasons.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: _seasonRow(details, m),
-          ),
+        _seasonSlot(
+          details,
+          m,
+          padding: const EdgeInsets.only(bottom: 8),
+          collapsed: false,
+        ),
         FadeSwitcher(alignment: Alignment.topCenter, child: episodeList),
       ],
     );
@@ -1928,11 +1304,11 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
           return SingleChildScrollView(
             child: _withBackdrop(
               drama,
-              top + (_v3 ? 440 : 336),
+              top + 336,
               Padding(
                 padding: EdgeInsets.fromLTRB(
                   inset + left,
-                  top + 4,
+                  4,
                   inset + right,
                   40 + bottom,
                 ),
@@ -1947,19 +1323,14 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
         }
         return _withBackdrop(
           drama,
-          top + (_v3 ? 440 : 336),
+          top + 336,
           Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               SizedBox(
                 width: side + inset + left,
                 child: SingleChildScrollView(
-                  padding: EdgeInsets.fromLTRB(
-                    inset + left,
-                    top + 4,
-                    0,
-                    40 + bottom,
-                  ),
+                  padding: EdgeInsets.fromLTRB(inset + left, 4, 0, 40 + bottom),
                   child: info,
                 ),
               ),
@@ -1968,7 +1339,7 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
                 child: SingleChildScrollView(
                   padding: EdgeInsets.fromLTRB(
                     0,
-                    top + 4,
+                    4,
                     inset + right,
                     40 + bottom,
                   ),
@@ -1981,15 +1352,24 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
       },
     );
     return Scaffold(
-      backgroundColor: _v3 ? V3.bgPrimary : null,
       extendBodyBehindAppBar: true,
+      backgroundColor: Colors.transparent,
       appBar: _appBar(details, 64),
-      body: LayoutBuilder(
-        builder: (context, constraints) => _DetailSplitScope(
-          split:
-              constraints.maxWidth - left - right - inset * 2 >=
-              side + gap + 480,
-          child: body,
+      body: _pageWithBackdrop(
+        drama,
+        // 滚动区裁剪在顶栏下沿，上下滑不与顶栏重叠。
+        Padding(
+          padding: EdgeInsets.only(top: top),
+          child: ClipRect(
+            child: LayoutBuilder(
+              builder: (context, constraints) => _DetailSplitScope(
+                split:
+                    constraints.maxWidth - left - right - inset * 2 >=
+                    side + gap + 480,
+                child: body,
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -2013,7 +1393,6 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
             : null,
         onEpisode: _play,
         onSeason: (season) => unawaited(_selectSeason(season)),
-        onLine: _selectLine,
         onDescription: () => showDialog<void>(
           context: context,
           builder: (_) => _DescriptionDialog(drama: details.drama),
@@ -2025,92 +1404,55 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
     );
   }
 
-  /// 播放准备幕布。
-  ///
-  /// 与播放页的 `PlaybackLoading` 使用同一套暗底与剧照，避免「灰幕 → 黑屏」
-  /// 两次等待之间出现颜色闪现；幕布本身不再做全屏实时模糊，低端机省一次每帧重绘。
   Widget _transition(Drama drama) {
-    const shade = Color(0xFF05070A);
+    // 过渡页透明透出自定义背景，不垫白底，进页不闪白。
     return Scaffold(
-      backgroundColor: shade,
-      extendBodyBehindAppBar: true,
-      appBar: AppBar(backgroundColor: Colors.transparent),
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          CoverBackdrop(
-            drama: drama,
-            sigma: 18,
-            opacity: 0.9,
-            overlay: const LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              stops: [0, 0.55, 1],
-              colors: [Color(0x8C05070A), Color(0xD905070A), Color(0xFF05070A)],
-            ),
-          ),
-          Center(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 32),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _cover(drama, _phone),
-                  const SizedBox(height: 20),
-                  Text(
-                    drama.title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w700,
-                      color: Colors.white,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    tr('正在准备播放…'),
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: Colors.white.withValues(alpha: 0.55),
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-                  const SizedBox.square(
-                    dimension: 24,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2.5,
-                      color: Colors.white,
-                    ),
-                  ),
-                ],
+      backgroundColor: Colors.transparent,
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+        shadowColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        shape: const Border(),
+      ),
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _cover(drama, _phone),
+              const SizedBox(height: 20),
+              Text(
+                drama.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
-            ),
+              const SizedBox(height: 20),
+              const SizedBox.square(
+                dimension: 24,
+                child: CircularProgressIndicator(strokeWidth: 2.5),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
 
-  Widget _cover(Drama drama, _Metrics m) => DecoratedBox(
-    decoration: BoxDecoration(
-      borderRadius: BorderRadius.circular(
-        _v3 ? V3.radiusPoster : m.coverRadius,
-      ),
-      boxShadow: const [
-        BoxShadow(
-          color: Color(0x4D000000),
-          blurRadius: 26,
-          offset: Offset(0, 10),
-        ),
-      ],
-    ),
+  Widget _cover(Drama drama, _Metrics m, {double? width}) => RepaintBoundary(
     child: SizedBox.fromSize(
-      size: m.cover,
+      size: width == null ? m.cover : Size(width, width * 1.5),
       child: DramaCover(
         drama: drama,
-        radius: _v3 ? V3.radiusPoster : m.coverRadius,
+        radius: m.coverRadius,
+        details: m != _phone || drama.vip || drama.badge.isNotEmpty,
       ),
     ),
   );
@@ -2119,70 +1461,96 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
     DramaDetails details,
     _Metrics m, {
     double spacing = 8,
-    double? titleSize,
     List<Widget> trailing = const [],
   }) {
     final drama = details.drama;
     TextStyle sub(double size) => TextStyle(
       fontSize: size,
       height: 1.5,
-      color: _v3
-          ? V3.textSecondary
-          : Theme.of(context).colorScheme.onSurfaceVariant,
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
     );
-    final count = details.episodes.isNotEmpty
-        ? details.episodes.length
-        : drama.episodes;
-    final meta = _v3
-        ? [
-            if (drama.category.isNotEmpty) drama.category,
-            if (count > 0) tr('全 {0} 集', [count]),
-            if (drama.releaseStatus.isNotEmpty &&
-                drama.releaseStatus != 'unknown')
-              drama.releaseLabel,
-            SourceSite.byId(drama.source).name,
-          ]
-        : [
-            SourceSite.byId(drama.source).name,
-            if (drama.episodes > 0) tr('共 {0} 集', [drama.episodes]),
-            if (drama.releaseStatus.isNotEmpty &&
-                drama.releaseStatus != 'unknown')
-              drama.releaseLabel,
-          ];
+    final hasStatus =
+        drama.releaseStatus.isNotEmpty && drama.releaseStatus != 'unknown';
+    final meta = [
+      SourceSite.byId(drama.source).name,
+      if (drama.episodes > 0) tr('共 {0} 集', [drama.episodes]),
+      if (m == _desktop && drama.category.isNotEmpty) drama.category,
+      if (m != _phone && hasStatus) drama.releaseLabel,
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: spacing,
       children: [
-        Text(
-          drama.title,
-          maxLines: 3,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: titleSize ?? m.title,
-            fontWeight: _v3 ? FontWeight.w800 : FontWeight.w700,
-            letterSpacing: -0.4,
-            height: _v3 ? 1.22 : 1.26,
-            color: _v3 ? V3.textPrimary : null,
-            shadows: _v3
-                ? const [Shadow(color: Color(0x66000000), blurRadius: 12)]
-                : null,
-          ),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              drama.title,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: m.title,
+                fontWeight: FontWeight.w800,
+                height: 1.3,
+              ),
+            ),
+            TranslatedText(
+              drama.title,
+              builder: (translation) => Padding(
+                padding: EdgeInsets.only(top: spacing),
+                child: Text(
+                  translation,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: sub(m.meta),
+                ),
+              ),
+            ),
+          ],
         ),
-        TranslatedText(drama.title, maxLines: 3, style: sub(m.meta)),
-        Text(
-          meta.join(' · '),
-          // 参考图元信息是近白半粗小字（题材·全N集·已完结·红果）。
-          style: _v3
-              ? sub(m.meta).copyWith(
-                  fontWeight: FontWeight.w600,
-                  color: Colors.white.withValues(alpha: .92),
-                )
-              : sub(m.meta),
-        ),
-        if (!_v3 && drama.score.isNotEmpty)
-          Text(tr('评分 {0}', [drama.score]), style: sub(m.meta)),
-        if (!_v3 && drama.category.isNotEmpty)
-          Text(drama.category, style: sub(m.meta)),
+        if (m != _pad) ...[
+          if (m == _phone) Text(meta.join(' · '), style: sub(m.meta)),
+          if (m == _desktop ||
+              hasStatus ||
+              drama.score.isNotEmpty ||
+              drama.category.isNotEmpty)
+            Wrap(
+              spacing: m == _phone ? 10 : 14,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (drama.score.isNotEmpty)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    spacing: 4,
+                    children: [
+                      const Icon(
+                        Icons.star_rounded,
+                        size: 20,
+                        color: Color(0xFFF5AF2B),
+                      ),
+                      Text(
+                        drama.score,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ],
+                  ),
+                if (m == _desktop)
+                  Text(meta.join(' · '), style: sub(m.meta))
+                else ...[
+                  if (drama.category.isNotEmpty)
+                    Text(drama.category, style: sub(m.meta)),
+                  if (hasStatus) Text(drama.releaseLabel, style: sub(m.meta)),
+                ],
+              ],
+            ),
+        ] else ...[
+          Text(meta.join(' · '), style: sub(m.meta)),
+          if (drama.score.isNotEmpty)
+            Text(tr('评分 {0}', [drama.score]), style: sub(m.meta)),
+          if (drama.category.isNotEmpty)
+            Text(drama.category, style: sub(m.meta)),
+        ],
         if (drama.source == 'huangdou')
           Text(
             drama.vipStatus == null
@@ -2197,116 +1565,30 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _followingHeadline(DramaDetails details, _Metrics m, double top) => _v3
-      ? _headline(details, m)
-      : ConstrainedBox(
-          constraints: BoxConstraints(minHeight: m.cover.height - top),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              _headline(details, m),
-              Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: Wrap(
-                  spacing: 9,
-                  runSpacing: 9,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    FollowPill(
-                      store: widget.store,
-                      drama: details.drama,
-                      height: m.follow,
-                    ),
-                    if (widget.store.canManageOtherFollows)
-                      FocusRing(
-                        radius: m.follow / 2,
-                        child: IconButton.filledTonal(
-                          tooltip: tr('为其他用户追剧'),
-                          onPressed: () => _manageOtherFollows(details.drama),
-                          style: IconButton.styleFrom(
-                            minimumSize: Size.square(m.follow),
-                            fixedSize: Size.square(m.follow),
-                          ),
-                          icon: Icon(
-                            Icons.group_add_outlined,
-                            size: m.follow * 0.48,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        );
-
-  /// 播放量格式化：12345678 → 1234.6万，1.2亿同理；非数字原样。
-  String _formatViews(String raw) {
-    final value = int.tryParse(raw.replaceAll(',', ''));
-    if (value == null) return raw;
-    String trim(double v) =>
-        v.toStringAsFixed(1).replaceFirst(RegExp(r'\.0$'), '');
-    if (value >= 100000000) return '${trim(value / 100000000)}亿';
-    if (value >= 10000) return '${trim(value / 10000)}万';
-    return '$value';
-  }
-
-  Widget? _stats(Drama drama, _Metrics m) {
-    if (_v3 && drama.score.isNotEmpty) {
-      final rest = [
-        if (drama.onlineDate.isNotEmpty) tr('{0} 上线', [drama.onlineDate]),
-        if (drama.views.isNotEmpty && drama.views != '0')
-          tr('播放 {0}', [_formatViews(drama.views)]),
-      ].join(' · ');
-      return Row(
+  // 标题完整显示：不再用封面高 minHeight+spaceBetween，
+  // 标题比封面高时顶行被顶栏裁切只露下半（用户截图）。
+  Widget _followingHeadline(DramaDetails details, _Metrics m, double top) =>
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          DecoratedBox(
-            decoration: BoxDecoration(
-              color: V3.glassCard,
-              border: Border.all(color: V3.glassCardBorder),
-              borderRadius: BorderRadius.circular(999),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.star_rounded, size: 14, color: V3.rating),
-                  const SizedBox(width: 4),
-                  Text(
-                    drama.score,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: Colors.white,
-                    ),
-                  ),
-                ],
-              ),
+          _headline(details, m, spacing: m == _phone ? 6 : 8),
+          Padding(
+            padding: EdgeInsets.only(top: m == _phone ? 8 : 12),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [..._followActions(details.drama, m)],
             ),
           ),
-          if (rest.isNotEmpty) ...[
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                rest,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: m.note,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-          ],
         ],
       );
-    }
+
+  Widget? _stats(Drama drama, _Metrics m) {
     final stats = [
       if (drama.onlineDate.isNotEmpty) tr('{0} 上线', [drama.onlineDate]),
       if (drama.views.isNotEmpty && drama.views != '0')
-        tr('播放 {0}', [_formatViews(drama.views)]),
+        tr('播放 {0}', [drama.views]),
     ];
     if (stats.isEmpty) return null;
     return Text(
@@ -2319,81 +1601,68 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
   }
 
   Widget? _tags(Drama drama, _Metrics m) {
-    // 题材已在标题元信息里，标签行不再重复同一词。
-    final tags = [
-      for (final tag in drama.tags)
-        if (tag != drama.category) tag,
-    ];
-    if (tags.isEmpty) return null;
-    // 标签限一行横滑（最多 8 个），不再多行撑高把四圆入口挤出首屏。
-    return SizedBox(
-      height: 30,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        itemCount: tags.take(8).length,
-        separatorBuilder: (_, _) => const SizedBox(width: 6),
-        itemBuilder: (context, i) {
-          final tag = tags[i];
-          return DecoratedBox(
-            decoration: BoxDecoration(
-              color: _v3 ? V3.glassCard : appSkinOf(context).chipFill,
-              border: _v3 ? Border.all(color: V3.glassCardBorder) : null,
-              borderRadius: BorderRadius.circular(999),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 5, 12, 6),
-              child: TranslatedText(
-                tag,
-                builder: (translation) => Text(
-                  '$tag · $translation',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: m.tag),
-                ),
-                placeholder: Text(
+    if (drama.tags.isEmpty) return null;
+    final colors = Theme.of(context).colorScheme;
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        for (final tag in drama.tags.take(12))
+          Material(
+            color: colors.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(6),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () {
+                final source = widget.store.sources
+                    .where((e) => e.id == widget.store.source)
+                    .firstOrNull;
+                if (source != null) {
+                  unawaited(
+                    openSearch(context, widget.store, source, query: tag),
+                  );
+                }
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                child: TranslatedText(
                   tag,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: m.tag),
+                  builder: (translation) => Text(
+                    '$tag · $translation',
+                    style: TextStyle(fontSize: m.tag),
+                  ),
+                  placeholder: Text(tag, style: TextStyle(fontSize: m.tag)),
                 ),
               ),
             ),
-          );
-        },
-      ),
+          ),
+      ],
     );
   }
 
   Widget _description(Drama drama, _Metrics m) {
     final colors = Theme.of(context).colorScheme;
     final style = TextStyle(
-      // 参考图简介约 13.5sp/1.5 行高、两行省略。
-      fontSize: _v3 ? 13.5 : m.body,
-      height: _v3 ? 1.5 : m.bodyHeight,
-      color: _v3 ? V3.textSecondary : colors.onSurfaceVariant,
+      fontSize: m.body,
+      height: m.bodyHeight,
+      color: colors.onSurfaceVariant,
     );
-    final collapsedLines = _v3 ? 2 : 3;
     final translationStyle = style.copyWith(fontStyle: FontStyle.italic);
     return LayoutBuilder(
       builder: (context, constraints) {
         Widget build(String? translation) {
           final overflows =
-              _exceeds(
-                drama.description,
-                style,
-                collapsedLines,
-                constraints.maxWidth,
-              ) ||
+              _exceeds(drama.description, style, 3, constraints.maxWidth) ||
               (translation != null &&
                   _exceeds(
                     translation,
                     translationStyle,
-                    collapsedLines,
+                    3,
                     constraints.maxWidth,
                   ));
           final label = Text(_expanded ? tr('收起简介') : tr('展开简介'));
           void toggle() => setState(() => _expanded = !_expanded);
-          final body = Column(
+          return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               AnimatedSize(
@@ -2405,22 +1674,21 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
                   children: [
                     Text(
                       drama.description,
-                      maxLines: _expanded ? null : collapsedLines,
+                      maxLines: _expanded ? null : 3,
                       overflow: _expanded ? null : TextOverflow.ellipsis,
                       style: style,
                     ),
                     if (translation != null)
                       Text(
                         translation,
-                        maxLines: _expanded ? null : collapsedLines,
+                        maxLines: _expanded ? null : 3,
                         overflow: _expanded ? null : TextOverflow.ellipsis,
                         style: translationStyle,
                       ),
                   ],
                 ),
               ),
-              // V3 参考图只有两行省略号、没有「展开简介」按钮：点按简介展开。
-              if (overflows && !_v3)
+              if (overflows)
                 Align(
                   alignment: Alignment.centerRight,
                   child: TextButton(
@@ -2435,16 +1703,6 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
                   ),
                 ),
             ],
-          );
-          if (!_v3 || !overflows) return body;
-          return Semantics(
-            button: true,
-            label: _expanded ? tr('收起简介') : tr('展开简介'),
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: toggle,
-              child: body,
-            ),
           );
         }
 
@@ -2498,1038 +1756,57 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
   }
 
   Widget _playButton(DramaDetails details, _Metrics m) {
-    final loading = details.loading && details.episodes.isEmpty;
-    final floatIndex = _floatIndex;
-    final label = loading
-        ? tr('加载剧集…')
-        : floatIndex != null
-        ? tr('正在播放 · 第 {0} 集', [details.episodes[floatIndex].number])
-        : details.watch != null && details.episodes.isNotEmpty
+    final label = details.watch != null && details.episodes.isNotEmpty
         ? tr('继续播放 · 第 {0} 集', [details.episodes[details.resumeIndex].number])
         : tr('立即播放');
-    // 窗已开时按钮是全屏入口，不再按旧历史集号把窗拽回去重播。
-    void onPlay() {
-      if (_float != null) {
-        unawaited(_floatToFullscreen());
-      } else {
-        unawaited(_playFloating(details.resumeIndex, resume: true));
-      }
-    }
-
-    if (_v3) {
-      return FocusRing(
-        radius: V3.radiusButton,
-        child: Semantics(
-          button: true,
-          label: label,
-          child: DecoratedBox(
-            decoration: const ShapeDecoration(
-              // 主按钮：白色大胶囊黑字（短剧之家标志件）。
-              color: V3.pillWhite,
-              shape: SquircleBorder(radius: V3.radiusButton),
-              shadows: [
-                BoxShadow(
-                  color: Color(0x40000000),
-                  blurRadius: 20,
-                  offset: Offset(0, 8),
-                ),
-              ],
-            ),
-            child: Material(
-              color: Colors.transparent,
-              child: InkWell(
-                key: const ValueKey('detail-play'),
-                customBorder: const SquircleBorder(radius: V3.radiusButton),
-                // 加载中点击不丢意图：记下来，剧集就绪自动开播。
-                onTap: _ready
-                    ? onPlay
-                    : loading
-                    ? () => setState(() => _playWhenReady = true)
-                    : null,
-                child: SizedBox(
-                  height: 46,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      if (loading)
-                        const SizedBox.square(
-                          dimension: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2.2,
-                            color: V3.onPillWhite,
-                          ),
-                        )
-                      else
-                        const Icon(
-                          Icons.play_arrow_rounded,
-                          size: 21,
-                          color: V3.onPillWhite,
-                        ),
-                      const SizedBox(width: 6),
-                      Text(
-                        label,
-                        style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: V3.onPillWhite,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
+    return FocusRing(
+      radius: m.button / 2,
+      child: FilledButton.icon(
+        key: const ValueKey('detail-play'),
+        onPressed: _ready
+            ? () => _play(details.resumeIndex, resume: true)
+            : null,
+        style: FilledButton.styleFrom(
+          minimumSize: Size(0, m.button),
+          backgroundColor: m == _desktop
+              ? Theme.of(context).colorScheme.primary
+              : null,
+          foregroundColor: m == _desktop
+              ? Theme.of(context).colorScheme.onPrimary
+              : null,
+          iconSize: m.buttonIcon,
+          textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(
+            fontSize: m.buttonText,
+            fontWeight: FontWeight.w700,
           ),
         ),
-      );
-    }
-    return FocusRing(
-      radius: 999,
-      child: PillButton(
-        key: const ValueKey('detail-play'),
-        label: label,
-        icon: Icons.play_arrow_rounded,
-        expand: true,
-        onPressed: _ready
-            ? onPlay
-            : loading
-            ? () => setState(() => _playWhenReady = true)
-            : null,
+        icon: const Icon(Icons.play_arrow_rounded),
+        label: FadeSwitcher(
+          child: Text(
+            label,
+            key: ValueKey(label),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
       ),
     );
   }
 
   Widget _downloadButton(_Metrics m) => FocusRing(
-    radius: 999,
-    child: PillButton(
-      label: tr('下载选集'),
-      icon: Icons.download_rounded,
-      style: PillStyle.secondary,
+    radius: m.button / 2,
+    child: FilledButton.tonalIcon(
       onPressed: _ready ? _download : null,
-    ),
-  );
-
-  /// 白色「立即播放」大胶囊 + 闪电（下一集预加载开关）+ 下载圆钮。
-  /// 参考图：胶囊高约 46、下载圆钮同高、中间一枚小闪电。
-  Widget _playRow(DramaDetails details, _Metrics m) => Row(
-    spacing: 10,
-    children: [
-      Expanded(
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 360),
-            child: SizedBox(
-              width: double.infinity,
-              child: _playButton(details, m),
-            ),
-          ),
+      style: FilledButton.styleFrom(
+        minimumSize: Size(0, m.button),
+        iconSize: m.buttonIcon - 2,
+        textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(
+          fontSize: m.buttonText - 1,
+          fontWeight: FontWeight.w600,
         ),
       ),
-      ListenableBuilder(
-        listenable: widget.store,
-        builder: (context, _) {
-          final preload = widget.store.playbackPreferences.preload;
-          final preloadLabel = '${tr('下一集预加载')} ${preload ? tr('开') : tr('关')}';
-          return Semantics(
-            button: true,
-            label: preloadLabel,
-            child: Tooltip(
-              message: preloadLabel,
-              child: InkWell(
-                customBorder: const CircleBorder(),
-                onTap: () => unawaited(
-                  widget.store.setPlaybackPreferences(
-                    widget.store.playbackPreferences.copyWith(
-                      preload: !preload,
-                    ),
-                  ),
-                ),
-                child: SizedBox.square(
-                  dimension: V3.headerCircleSize,
-                  child: Icon(
-                    Icons.bolt_rounded,
-                    size: 18,
-                    color: preload
-                        ? V3.rating
-                        : Colors.white.withValues(alpha: .45),
-                  ),
-                ),
-              ),
-            ),
-          );
-        },
-      ),
-      if (_canDownload)
-        Semantics(
-          button: true,
-          label: tr('下载选集'),
-          child: Material(
-            color: V3.circleButton,
-            shape: const CircleBorder(
-              side: BorderSide(color: V3.glassCardBorder),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              customBorder: const CircleBorder(),
-              onTap: _ready ? _download : null,
-              child: SizedBox.square(
-                dimension: 40,
-                child: Icon(
-                  Icons.download_rounded,
-                  size: 19,
-                  color: _ready
-                      ? Colors.white
-                      : Colors.white.withValues(alpha: .4),
-                ),
-              ),
-            ),
-          ),
-        ),
-    ],
-  );
-
-  ReservationBook get _reservations => ReservationBook(
-    widget.store.preferences,
-    profileId: widget.store.profile.id,
-  );
-
-  /// 预约下一季：写本机预约账本 + 加入追剧，更新检查发现新季后本地通知。
-  /// 已预约再点则取消预约（追剧保留）。
-  Future<void> _toggleReserve(Drama drama, {DateTime? expectedDate}) async {
-    final book = _reservations;
-    if (book.isReserved(drama.id)) {
-      await book.cancel(drama.id);
-      await FollowNotifier.syncReservations(widget.store);
-      if (!mounted) return;
-      setState(() {});
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(tr('已取消预约（追剧保留）'))));
-      return;
-    }
-    // 无痕站源不落预约账本（剧名会进预约页与系统通知），
-    // 与不新增收藏一致；取消已有预约上面已放行。
-    if (widget.store.isIncognito(drama.source)) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(tr('无痕模式下不保存预约，关闭无痕后再预约'))));
-      return;
-    }
-    // 带上待上线季的预计上线日期，到日系统定时提醒才排得上。
-    await book.reserve(drama, note: tr('等下一季'), expectedDate: expectedDate);
-    await FollowNotifier.syncReservations(
-      widget.store,
-      requestPermission: true,
-    );
-    if (!widget.store.isFavorite(drama.id)) {
-      await widget.store.toggleFavorite(drama).catchError((Object _) {});
-    }
-    if (!mounted) return;
-    setState(() {});
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(tr('已预约「{0}」，更新后会提醒你', [drama.title]))),
-    );
-  }
-
-  /// 下一季预约玻璃卡：仅当季数据里真有待上线季时出现，不凭空造季。
-  Widget? _nextSeasonCard(DramaDetails details) {
-    final next = details.seasons.where((season) => season.upcoming).firstOrNull;
-    if (next == null) return null;
-    final reserved = _reservations.isReserved(details.drama.id);
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
-      decoration: BoxDecoration(
-        color: V3.glassCard,
-        border: Border.all(color: V3.glassCardBorder),
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Row(
-        spacing: 12,
-        children: [
-          const Icon(Icons.calendar_month_rounded, size: 22, color: V3.rating),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: 3,
-              children: [
-                Text(
-                  tr('第 {0} 季 · 待上线', [next.number]),
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                    color: V3.textPrimary,
-                  ),
-                ),
-                Text(
-                  tr('上线后第一时间提醒你'),
-                  style: const TextStyle(fontSize: 12, color: V3.textTertiary),
-                ),
-              ],
-            ),
-          ),
-          Material(
-            color: reserved ? V3.pillWhite : V3.glassCard,
-            shape: StadiumBorder(
-              side: BorderSide(
-                color: reserved ? Colors.transparent : V3.glassCardBorder,
-              ),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: () => unawaited(
-                _toggleReserve(
-                  details.drama,
-                  expectedDate: DateTime.tryParse(next.drama.onlineDate),
-                ),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 18,
-                  vertical: 9,
-                ),
-                child: Text(
-                  reserved ? tr('已预约') : tr('预约'),
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: reserved ? V3.onPillWhite : V3.textPrimary,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// 圆入口行：追剧 / 查全季 / 评分 / 相关，等分整行，圆钮约 44、
-  /// 下标签 12sp。追剧一点切换，查全季仅多季或有待上线季时出现
-  /// （单季无待上线季时点开只有自己一季，属无效入口，故隐藏，
-  /// 其余三圆仍等分整行），评分展示真实评分/热度/播放，
-  /// 相关拉同站同题材真实目录。
-  Widget _circleEntries(DramaDetails details) {
-    final seasons = details.seasons;
-    final showSeasons =
-        seasons.length > 1 || seasons.any((season) => season.upcoming);
-    return Row(
-      children: [
-        Expanded(
-          child: ListenableBuilder(
-            listenable: widget.store,
-            builder: (context, _) {
-              final followed = widget.store.isFavorite(details.drama.id);
-              return _circleEntry(
-                key: const ValueKey('follow-toggle'),
-                icon: followed ? Icons.check_rounded : Icons.add_rounded,
-                label: tr('追剧'),
-                active: followed,
-                onTap: () => unawaited(_toggleFollow(details)),
-              );
-            },
-          ),
-        ),
-        if (showSeasons)
-          Expanded(
-            child: _circleEntry(
-              icon: Icons.layers_outlined,
-              label: tr('查全季'),
-              onTap: () => unawaited(_openSeasonsSheet(details)),
-            ),
-          ),
-        Expanded(
-          child: _circleEntry(
-            icon: Icons.star_outline_rounded,
-            label: tr('评分'),
-            onTap: () => unawaited(_openRatingSheet(details)),
-          ),
-        ),
-        Expanded(
-          child: _circleEntry(
-            icon: Icons.grid_view_rounded,
-            label: tr('相关'),
-            onTap: () => unawaited(_openRelatedSheet(details)),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _circleEntry({
-    Key? key,
-    required IconData icon,
-    required String label,
-    required VoidCallback onTap,
-    bool active = false,
-  }) => Semantics(
-    key: key,
-    button: true,
-    label: label,
-    child: InkWell(
-      customBorder: const CircleBorder(),
-      onTap: onTap,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        spacing: 7,
-        children: [
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: active ? V3.pillWhite : V3.circleButton,
-              shape: BoxShape.circle,
-              border: Border.all(color: V3.glassCardBorder),
-            ),
-            child: Icon(
-              icon,
-              size: 20,
-              color: active ? V3.onPillWhite : Colors.white,
-            ),
-          ),
-          Text(
-            label,
-            style: const TextStyle(fontSize: 12, color: V3.textSecondary),
-          ),
-        ],
-      ),
-    ),
-  );
-
-  /// 底部面板共用外壳：深色圆角 28 + 拖拽柄。
-  Future<T?> _sheet<T>(Widget Function(BuildContext) builder) => _coveredByPage(
-    () => showModalBottomSheet<T>(
-      context: context,
-      backgroundColor: V3.bgCard,
-      showDragHandle: true,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      builder: builder,
-    ),
-  );
-
-  /// 追剧一点切换：底层只有收藏与否（想看/在看/已看由观看历史
-  /// 派生展示），不再弹三卡假选择；切换后用提示说明结果。
-  Future<void> _toggleFollow(DramaDetails details) async {
-    if (_followBusy) return;
-    _followBusy = true;
-    final drama = details.drama;
-    final wasFollowed = widget.store.isFavorite(drama.id);
-    try {
-      await widget.store.toggleFavorite(drama);
-    } catch (failure) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('$failure')));
-      }
-      return;
-    } finally {
-      _followBusy = false;
-    }
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(wasFollowed ? tr('已取消追剧') : tr('已加入追剧'))),
-    );
-  }
-
-  /// 评分面板：源站没有评论数据，不再挂「剧评」空面板；
-  /// 只展示真实评分/热度/播放，无数据时如实说明。
-  Future<void> _openRatingSheet(DramaDetails details) async {
-    final drama = details.drama;
-    await _sheet<void>(
-      (sheet) => SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 2, 20, 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: 10,
-            children: [
-              Text(
-                tr('评分'),
-                style: const TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w800,
-                  color: V3.textPrimary,
-                ),
-              ),
-              Text(
-                drama.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 14, color: V3.textSecondary),
-              ),
-              if (drama.score.isNotEmpty ||
-                  drama.heat.isNotEmpty ||
-                  (drama.views.isNotEmpty && drama.views != '0'))
-                Wrap(
-                  spacing: 9,
-                  runSpacing: 9,
-                  children: [
-                    if (drama.score.isNotEmpty)
-                      _infoPill(
-                        Icons.star_rounded,
-                        tr('评分 {0}', [drama.score]),
-                      ),
-                    if (drama.heat.isNotEmpty)
-                      _infoPill(
-                        Icons.local_fire_department_rounded,
-                        tr('热度 {0}', [drama.heat]),
-                      ),
-                    if (drama.views.isNotEmpty && drama.views != '0')
-                      _infoPill(
-                        Icons.play_arrow_rounded,
-                        tr('播放 {0}', [_formatViews(drama.views)]),
-                      ),
-                  ],
-                ),
-              if (drama.score.isEmpty &&
-                  drama.heat.isEmpty &&
-                  (drama.views.isEmpty || drama.views == '0')) ...[
-                const SizedBox(height: 12),
-                const Icon(
-                  Icons.star_outline_rounded,
-                  size: 36,
-                  color: V3.textTertiary,
-                ),
-                Text(
-                  tr('暂无评分数据'),
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                    color: V3.textSecondary,
-                  ),
-                ),
-                Text(
-                  tr('当前片源没有提供评分数据'),
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 12, color: V3.textTertiary),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _infoPill(IconData icon, String label) => DecoratedBox(
-    decoration: BoxDecoration(
-      color: V3.glassCard,
-      border: Border.all(color: V3.glassCardBorder),
-      borderRadius: BorderRadius.circular(999),
-    ),
-    child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        spacing: 5,
-        children: [
-          Icon(icon, size: 15, color: V3.rating),
-          Text(
-            label,
-            style: const TextStyle(fontSize: 13, color: V3.textPrimary),
-          ),
-        ],
-      ),
-    ),
-  );
-
-  /// 相关作品面板：同站同题材目录真实拉取，点选进详情。
-  Future<void> _openRelatedSheet(DramaDetails details) async {
-    final drama = details.drama;
-    final repository = AppScope.of(context).repository;
-    await _sheet<void>(
-      (sheet) => SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 2, 20, 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: 6,
-            children: [
-              Text(
-                tr('相关作品'),
-                style: const TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w800,
-                  color: V3.textPrimary,
-                ),
-              ),
-              FutureBuilder<CatalogPage>(
-                future: repository.catalog(
-                  drama.source,
-                  category: drama.category,
-                ),
-                builder: (context, snapshot) {
-                  if (snapshot.connectionState != ConnectionState.done) {
-                    return const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 36),
-                      child: Center(
-                        child: CircularProgressIndicator(strokeWidth: 2.4),
-                      ),
-                    );
-                  }
-                  final items = [
-                    for (final item in snapshot.data?.items ?? const <Drama>[])
-                      if (item.id != drama.id) item,
-                  ].take(12).toList();
-                  if (items.isEmpty) {
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 28),
-                      child: Text(
-                        tr('暂无相关作品'),
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          fontSize: 14,
-                          color: V3.textTertiary,
-                        ),
-                      ),
-                    );
-                  }
-                  return ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxHeight: MediaQuery.sizeOf(sheet).height * .55,
-                    ),
-                    child: ListView.separated(
-                      shrinkWrap: true,
-                      itemCount: items.length,
-                      separatorBuilder: (_, _) => const SizedBox(height: 4),
-                      itemBuilder: (context, index) {
-                        final item = items[index];
-                        return Material(
-                          color: Colors.transparent,
-                          borderRadius: BorderRadius.circular(16),
-                          clipBehavior: Clip.antiAlias,
-                          child: InkWell(
-                            onTap: () {
-                              Navigator.pop(sheet);
-                              unawaited(
-                                _coveredByPage(
-                                  () => openPage<void>(
-                                    this.context,
-                                    (_) => DetailPage(
-                                      store: widget.store,
-                                      drama: item,
-                                    ),
-                                  ),
-                                ),
-                              );
-                            },
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 7,
-                              ),
-                              child: Row(
-                                spacing: 12,
-                                children: [
-                                  SizedBox(
-                                    width: 42,
-                                    height: 58,
-                                    child: DramaCover(drama: item, radius: 8),
-                                  ),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      spacing: 4,
-                                      children: [
-                                        Text(
-                                          item.title,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            fontSize: 15,
-                                            fontWeight: FontWeight.w600,
-                                            color: V3.textPrimary,
-                                          ),
-                                        ),
-                                        Text(
-                                          [
-                                            if (item.category.isNotEmpty)
-                                              item.category,
-                                            if (item.episodes > 0)
-                                              tr('共 {0} 集', [item.episodes]),
-                                            SourceSite.byId(item.source).name,
-                                          ].join(' · '),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            fontSize: 12,
-                                            color: V3.textTertiary,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  const Icon(
-                                    Icons.chevron_right_rounded,
-                                    size: 20,
-                                    color: V3.textTertiary,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  );
-                },
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// 查全季面板：系列头（图标+剧名+全N季）+ 季卡列表（封面/季标/状态/
-  /// 当前勾选）+ 去搜索。预约只留页面上的待上线季卡，面板内不再重复。
-  Future<void> _openSeasonsSheet(DramaDetails details) async {
-    final seasons = details.seasons.isNotEmpty
-        ? details.seasons
-        : [DramaSeason(number: 1, drama: details.drama)];
-    final currentSeason =
-        seasons
-            .where((season) => season.drama.id == details.drama.id)
-            .firstOrNull ??
-        seasons.first;
-    final aired = seasons.where((season) => !season.upcoming).toList();
-    final latest = aired.isEmpty
-        ? currentSeason.number
-        : aired.map((season) => season.number).reduce(math.max);
-    final picked = await _sheet<DramaSeason>((sheet) {
-      return SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 2, 20, 18),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: 12,
-            children: [
-              Row(
-                spacing: 12,
-                children: [
-                  Container(
-                    width: 46,
-                    height: 46,
-                    decoration: BoxDecoration(
-                      color: V3.glassCard,
-                      border: Border.all(color: V3.glassCardBorder),
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: const Icon(
-                      Icons.layers_outlined,
-                      size: 22,
-                      color: V3.textPrimary,
-                    ),
-                  ),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      spacing: 4,
-                      children: [
-                        Row(
-                          spacing: 8,
-                          children: [
-                            Flexible(
-                              child: Text(
-                                details.drama.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w700,
-                                  color: V3.textPrimary,
-                                ),
-                              ),
-                            ),
-                            DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: V3.glassCard,
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 9,
-                                  vertical: 3,
-                                ),
-                                child: Text(
-                                  tr('全 {0} 季', [seasons.length]),
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: V3.textSecondary,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        Text(
-                          currentSeason.number >= latest
-                              ? tr('当前正在看第 {0} 季，已是最新一季', [
-                                  currentSeason.number,
-                                ])
-                              : tr('当前正在看第 {0} 季', [currentSeason.number]),
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: V3.textTertiary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const Divider(height: 1, color: V3.glassCardBorder),
-              ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: MediaQuery.sizeOf(sheet).height * .42,
-                ),
-                child: ListView.separated(
-                  shrinkWrap: true,
-                  itemCount: seasons.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 10),
-                  itemBuilder: (context, index) {
-                    final season = seasons[index];
-                    final current = season.drama.id == details.drama.id;
-                    final watched = widget.store.watched(season.drama.id);
-                    final status = current
-                        ? tr('正在查看')
-                        : season.upcoming
-                        ? tr('待上线')
-                        : watched != null && !watched.finished
-                        ? tr('看至第{0}集', [watched.episode])
-                        : '';
-                    return Material(
-                      color: V3.glassCard,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(16),
-                        side: const BorderSide(color: V3.glassCardBorder),
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: InkWell(
-                        onTap: current || season.upcoming
-                            ? null
-                            : () => Navigator.pop(sheet, season),
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(12, 12, 14, 12),
-                          child: Row(
-                            spacing: 12,
-                            children: [
-                              SizedBox(
-                                width: 42,
-                                height: 58,
-                                child: DramaCover(
-                                  drama: season.drama,
-                                  radius: 8,
-                                ),
-                              ),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  spacing: 5,
-                                  children: [
-                                    Row(
-                                      spacing: 8,
-                                      children: [
-                                        DecoratedBox(
-                                          decoration: BoxDecoration(
-                                            color: V3.pillWhite,
-                                            borderRadius: BorderRadius.circular(
-                                              999,
-                                            ),
-                                          ),
-                                          child: Padding(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 9,
-                                              vertical: 2,
-                                            ),
-                                            child: Text(
-                                              tr('第 {0} 季', [season.number]),
-                                              style: const TextStyle(
-                                                fontSize: 12,
-                                                fontWeight: FontWeight.w700,
-                                                color: V3.onPillWhite,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                        if (status.isNotEmpty)
-                                          Text(
-                                            status,
-                                            style: const TextStyle(
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.w600,
-                                              color: V3.textPrimary,
-                                            ),
-                                          ),
-                                      ],
-                                    ),
-                                    Text(
-                                      season.drama.title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.w600,
-                                        color: V3.textPrimary,
-                                      ),
-                                    ),
-                                    Text(
-                                      [
-                                        SourceSite.byId(
-                                          season.drama.source,
-                                        ).name,
-                                        if (season.drama.episodes > 0)
-                                          tr('共 {0} 集', [
-                                            season.drama.episodes,
-                                          ]),
-                                        if (season.onlineLabel
-                                            case final label?)
-                                          label,
-                                      ].join(' · '),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 12,
-                                        color: V3.textTertiary,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              if (current)
-                                const Icon(
-                                  Icons.check_circle_rounded,
-                                  size: 23,
-                                  color: Colors.white,
-                                ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-              TextButton.icon(
-                onPressed: () {
-                  Navigator.pop(sheet);
-                  unawaited(
-                    _coveredByPage(
-                      () => openPage<void>(
-                        context,
-                        (_) => SearchPage(
-                          store: widget.store,
-                          source: SourceSite.byId(details.drama.source),
-                          query: details.drama.title,
-                        ),
-                      ),
-                    ),
-                  );
-                },
-                icon: const Icon(Icons.search_rounded, size: 17),
-                label: Text(tr('没找到想看的季？去搜索')),
-                style: TextButton.styleFrom(
-                  foregroundColor: V3.textSecondary,
-                  textStyle: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    });
-    if (picked != null && mounted) await _selectSeason(picked);
-  }
-
-  /// 多线路 chips：选中白底黑字，未选玻璃胶囊；点选真实切换线路。
-  Widget _lineChips(DramaDetails details) {
-    if (!_v3) {
-      return PlayLineChips(
-        lines: details.playLines,
-        currentId: details.lineId,
-        onSelected: _selectLine,
-      );
-    }
-    return Row(
-      children: [
-        Text(
-          tr('线路'),
-          style: const TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-            color: V3.textSecondary,
-          ),
-        ),
-        const SizedBox(width: V3.chipGap),
-        Expanded(
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              spacing: V3.chipGap,
-              children: [
-                for (final line in details.playLines)
-                  _whiteChip(
-                    label: line.name,
-                    selected: line.id == details.lineId,
-                    onTap: () => _selectLine(line.id),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _whiteChip({
-    required String label,
-    required bool selected,
-    required VoidCallback onTap,
-  }) => FocusRing(
-    radius: V3.radiusChip,
-    child: Material(
-      color: selected ? V3.pillWhite : V3.glassCard,
-      shape: StadiumBorder(
-        side: BorderSide(
-          color: selected ? Colors.transparent : V3.glassCardBorder,
-        ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Container(
-          height: V3.chipHeight,
-          alignment: Alignment.center,
-          padding: const EdgeInsets.symmetric(horizontal: V3.chipPaddingH),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: V3.fontChip,
-              fontWeight: selected ? FontWeight.w600 : FontWeight.w600,
-              color: selected
-                  ? V3.onPillWhite
-                  : Colors.white.withValues(alpha: .85),
-            ),
-          ),
-        ),
-      ),
+      icon: const Icon(Icons.download_rounded),
+      label: Text(tr('下载选集')),
     ),
   );
 
@@ -3542,16 +1819,6 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
 
   Widget _episodeError(DramaDetails details, bool autofocus) {
     final unavailable = details.errorCode == 'source_unavailable';
-    // 模块说「请点去验证」时，页面上就必须真有一个能点的入口。
-    // 以前这里只有「重试」，撞上需要登录/人机验证的站就成了一句话死路。
-    final needsVerify = !unavailable && _needsBrowserVerify(details.error);
-    if (needsVerify) {
-      // 这一笔很重要：验证页只列它认识的模块，不记下来用户就得自己翻。
-      final source = details.drama.source;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        unawaited(ModuleAuthStore.noteVerifyNeeded(source));
-      });
-    }
     return StatusView(
       key: const ValueKey('error'),
       title: unavailable
@@ -3565,29 +1832,12 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
       icon: Icons.error_outline_rounded,
       action: unavailable ? null : tr('重试'),
       onAction: unavailable ? null : details.load,
-      secondaryAction: needsVerify ? tr('去验证') : null,
-      onSecondaryAction: needsVerify
-          ? () => openPage<void>(
-                context,
-                (_) => const LoginVerifyView(),
-              )
-          : null,
       autofocus: autofocus,
     );
   }
 
-  /// 错误文案里出现这些词，说明卡在登录或人机验证上，重试是没用的。
-  static bool _needsBrowserVerify(String? error) {
-    final text = (error ?? '').toLowerCase();
-    return text.contains('验证') ||
-        text.contains('登录用户') ||
-        text.contains('cloudflare') ||
-        text.contains('cf_clearance') ||
-        text.contains('cf_challenge');
-  }
-
   Widget _episodeTitle(DramaDetails details, _Metrics m) {
-    final current = _currentIndex(details);
+    final current = details.currentIndex;
     final summary = [
       tr('{0} 集', [details.episodes.length]),
       if (current != null) tr('当前第 {0} 集', [details.episodes[current].number]),
@@ -3597,78 +1847,32 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
       children: [
         Text(
           tr('选集'),
-          style: TextStyle(
-            fontSize: m.section,
-            fontWeight: FontWeight.w700,
-            color: _v3 ? V3.textPrimary : null,
-          ),
+          style: TextStyle(fontSize: m.section, fontWeight: FontWeight.w700),
         ),
         const SizedBox(width: 8),
         Text(
           summary,
           style: TextStyle(
             fontSize: m.summary,
-            color: _v3
-                ? V3.textTertiary
-                : Theme.of(context).colorScheme.onSurfaceVariant,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
           ),
         ),
       ],
     );
   }
 
-  Widget _episodeHeader(DramaDetails details, _Metrics m) {
-    if (!_v3) {
-      return Row(
-        children: [
-          Expanded(
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: _episodeTitle(details, m),
-            ),
-          ),
-          if (_currentIndex(details) case final current?)
-            TextButton(
-              onPressed: () => _locate(current),
-              child: Text(tr('定位当前')),
-            ),
-        ],
-      );
-    }
-    // 参考图：左「选集」大粗体，右「共 N 集」灰小字。
-    // 点右侧计数定位当前集，保留原定位能力。
-    final current = _currentIndex(details);
-    return Row(
-      children: [
-        Text(
-          tr('选集'),
-          style: TextStyle(
-            fontSize: m.section,
-            fontWeight: FontWeight.w800,
-            color: V3.textPrimary,
-          ),
+  Widget _episodeHeader(DramaDetails details, _Metrics m) => Row(
+    children: [
+      Expanded(
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: _episodeTitle(details, m),
         ),
-        const Spacer(),
-        // 分组只留下方横滑胶囊（与滑动分页同步、自动滚到当前段），
-        // 不再另设「全部」选段面板与胶囊重复。
-        Semantics(
-          button: current != null,
-          label: current != null ? tr('定位当前') : null,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(999),
-            onTap: current != null ? () => _locate(current) : null,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-              child: Text(
-                tr('共 {0} 集', [details.episodes.length]),
-                style: TextStyle(fontSize: m.summary, color: V3.textTertiary),
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
+      ),
+      if (details.currentIndex case final current?)
+        TextButton(onPressed: () => _locate(current), child: Text(tr('定位当前'))),
+    ],
+  );
 
   Widget _seasonRow(DramaDetails details, _Metrics m) => SeasonStrip(
     seasons: details.seasons,
@@ -3682,75 +1886,207 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
     onSelected: (season) => unawaited(_selectSeason(season)),
   );
 
-  void _selectLine(String lineId) {
-    final details = _details!;
-    if (lineId == details.lineId) return;
-    // 与播放页内换线同语义：悬浮窗同集同进度换线继续播，不杀窗。
-    _float?.session.switchLine(lineId);
-    // 预开的播放句柄绑的是旧线路选集，作废重开。
-    _handle?.dispose();
-    _handle = null;
-    details.selectLine(lineId);
-  }
-
   Future<void> _selectSeason(DramaSeason season) async {
     final details = _details!;
     if (season.drama.id == details.drama.id) return;
-    final floating = _float;
-    if (floating != null) {
-      // 与播放页内换季同语义：窗内切到该季续播，成功后详情跟随；
-      // 失败留在原季，不出现详情新季、窗里旧季各播各的。
-      final ok = await floating.session.playSeason(season);
-      if (!mounted) return;
-      if (!ok) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(tr('{0}切换失败，请稍后重试', [season.label]))),
-        );
-        return;
-      }
-      _handle?.dispose();
-      _handle = null;
-      await details.selectSeason(season);
-      return;
-    }
     _handle?.dispose();
     _handle = null;
     await details.selectSeason(season);
   }
 
   Widget _wideGroupBar(DramaDetails details, _Metrics m) {
-    // 分组只留胶囊：段少时平铺换行，段多时横滑；不再另设
-    // 「全部」选段面板与胶囊重复（当前段由胶囊高亮标明）。
     if (details.groupCount <= 8) {
       return Wrap(
-        spacing: 9,
-        runSpacing: 9,
+        spacing: 8,
+        runSpacing: 8,
         children: [
           for (var group = 0; group < details.groupCount; group++)
             _groupChip(details, m, group),
         ],
       );
     }
-    return SizedBox(
-      height: m.chip + 6,
-      child: ListView.separated(
-        controller: _groupScroll,
-        scrollDirection: Axis.horizontal,
-        itemCount: details.groupCount,
-        separatorBuilder: (_, _) => const SizedBox(width: 8),
-        itemBuilder: (context, group) => _groupChip(details, m, group),
-      ),
+    return Row(
+      spacing: 8,
+      children: [
+        Expanded(
+          child: SizedBox(
+            height: m.chip + 2,
+            child: ListView.separated(
+              controller: _groupScroll,
+              scrollDirection: Axis.horizontal,
+              itemCount: details.groupCount,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (context, group) => _groupChip(details, m, group),
+            ),
+          ),
+        ),
+        Builder(
+          builder: (anchor) => FocusRing(
+            radius: m.chipRadius,
+            child: OutlinedButton.icon(
+              onPressed: () => unawaited(_openGroupPicker(anchor, details)),
+              style: OutlinedButton.styleFrom(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(m.chipRadius),
+                ),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                minimumSize: Size(0, m.chip),
+                foregroundColor: Theme.of(context).colorScheme.onSurfaceVariant,
+                side: BorderSide(
+                  color: Theme.of(context).colorScheme.outlineVariant,
+                ),
+                textStyle: Theme.of(
+                  context,
+                ).textTheme.labelLarge?.copyWith(fontSize: m.chipText),
+              ),
+              icon: const Icon(Icons.apps_rounded, size: 16),
+              label: Text(tr('全部')),
+            ),
+          ),
+        ),
+      ],
     );
   }
 
-  Widget _groupChip(DramaDetails details, _Metrics m, int group) => _GroupChip(
-    key: _groupKey(group),
-    label: details.groupLabel(group),
-    selected: group == details.group,
-    metrics: m,
-    v3: _v3,
-    onPressed: () => details.selectGroup(group),
-  );
+  Future<void> _openGroupPicker(
+    BuildContext anchor,
+    DramaDetails details,
+  ) async {
+    final picked = await showChoicePanel<int>(
+      context: anchor,
+      title: tr('选集分段'),
+      selected: details.group,
+      grid: ChoiceGrid.categories,
+      options: [
+        for (var group = 0; group < details.groupCount; group++)
+          ChoiceOption(group, details.groupLabel(group)),
+      ],
+    );
+    if (!mounted || picked == null) return;
+    _swipeTo(details, picked);
+  }
+
+  Widget _groupChip(DramaDetails details, _Metrics m, int group) =>
+      ValueListenableBuilder<int?>(
+        valueListenable: _groupPreview,
+        builder: (context, preview, _) => _GroupChip(
+          key: _groupKey(group),
+          label: details.groupLabel(group),
+          // 拖动中按实时页码预览选中态，标签与网格同步跟手，
+          // 不等松手后整页刷新才跳。
+          selected: group == (preview ?? details.group),
+          metrics: m,
+          onPressed: () {
+            _groupPreview.value = group;
+            details.selectGroup(group);
+            _revealGroupChip(group);
+          },
+        ),
+      );
+
+  /// 系列多季预留位：系列请求未回时先占同高骨架，回来填入
+  /// 不顶动选集/按钮；确认无系列时平滑收起，不跳一下。
+  Widget _seasonSlot(
+    DramaDetails details,
+    _Metrics m, {
+    required EdgeInsets padding,
+    required bool collapsed,
+  }) {
+    final show = details.seasons.isNotEmpty;
+    final reserve =
+        !show &&
+        details.seasonsPending &&
+        SourceSite.byId(details.drama.source).seasons;
+    // 与 SeasonStrip 同高：标题行+间距+卡片行+内边距。
+    final height = collapsed ? 46.0 : 146.0;
+    final colors = Theme.of(context).colorScheme;
+    return AnimatedSize(
+      duration: Motion.of(context, Motion.medium),
+      curve: Motion.standard,
+      alignment: Alignment.topCenter,
+      child: AnimatedSwitcher(
+        duration: Motion.of(context, Motion.short),
+        child: show
+            ? Padding(
+                key: const ValueKey('seasons'),
+                padding: padding,
+                child: _seasonRow(details, m),
+              )
+            : reserve
+            ? Padding(
+                key: const ValueKey('seasons-reserve'),
+                padding: padding,
+                child: Container(
+                  height: height,
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                  decoration: BoxDecoration(
+                    color: colors.surfaceContainerHighest.withValues(
+                      alpha: .55,
+                    ),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 10,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.layers_rounded,
+                            size: 16,
+                            color: colors.primary,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            tr('系列多季'),
+                            style: TextStyle(
+                              fontSize: m.section,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            tr('加载中'),
+                            style: TextStyle(
+                              fontSize: m.tag,
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (!collapsed)
+                        Row(
+                          spacing: 8,
+                          children: [
+                            for (var i = 0; i < 3; i++)
+                              Container(
+                                width: 116,
+                                height: 82,
+                                decoration: BoxDecoration(
+                                  color: colors.surfaceContainer,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                          ],
+                        ),
+                    ],
+                  ),
+                ),
+              )
+            : const SizedBox(
+                key: ValueKey('seasons-none'),
+                width: double.infinity,
+                height: 0,
+              ),
+      ),
+    );
+  }
 
   PageController _groupPagerFor(DramaDetails details) {
     final drama = details.drama.id;
@@ -3778,36 +2114,33 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
           return rows * extent + math.max(0, rows - 1) * m.cellGap;
         }
 
+        // 高度只随当前组变化（AnimatedSize 平滑），拖动中不逐帧
+        // 改高度逼外层整页重排——那是滑动不跟手、延迟跳的真因。
         return NotificationListener<ScrollNotification>(
           onNotification: (notification) =>
               _groupScrolled(notification, details),
-          child: AnimatedBuilder(
-            animation: pager,
-            builder: (context, child) {
-              final page =
-                  pager.hasClients &&
-                      pager.positions.length == 1 &&
-                      pager.position.hasContentDimensions
-                  ? pager.page ?? group.toDouble()
-                  : group.toDouble();
-              final last = details.groupCount - 1;
-              final low = page.floor().clamp(0, last);
-              final high = (low + 1).clamp(0, last);
-              return SizedBox(
-                height: lerpDouble(heightOf(low), heightOf(high), page - low),
-                child: child,
-              );
-            },
-            child: PageView.builder(
-              key: ValueKey(details.drama.id),
-              controller: pager,
-              itemCount: details.groupCount,
-              itemBuilder: (context, group) => OverflowBox(
-                alignment: Alignment.topCenter,
-                maxHeight: double.infinity,
-                child: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: gutter),
-                  child: _groupRows(details, m, group, columns, extent),
+          child: AnimatedSize(
+            duration: Motion.of(context, Motion.medium),
+            curve: Motion.standard,
+            alignment: Alignment.topCenter,
+            child: SizedBox(
+              height: heightOf(group),
+              child: PageView.builder(
+                key: ValueKey(details.drama.id),
+                controller: pager,
+                // 从手指落下起算位移，拖多少跟多少，不丢起始段。
+                dragStartBehavior: DragStartBehavior.down,
+                allowImplicitScrolling: false,
+                itemCount: details.groupCount,
+                itemBuilder: (context, group) => RepaintBoundary(
+                  child: OverflowBox(
+                    alignment: Alignment.topCenter,
+                    maxHeight: double.infinity,
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(horizontal: gutter),
+                      child: _groupRows(details, m, group, columns, extent),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -3832,9 +2165,20 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
         notification.dragDetails != null) {
       _groupDragging = true;
       _groupTarget = null;
+      _groupPreview.value = details.group;
+    } else if (notification is ScrollUpdateNotification &&
+        _groupDragging &&
+        notification.dragDetails != null) {
+      // 拖过半页标签选中态立刻跟上并滚动到可见，不等松手。
+      final page = _groupPager?.page?.round();
+      if (page != null && page != _groupPreview.value) {
+        _groupPreview.value = page;
+        _revealGroupChip(page);
+      }
     } else if (notification is ScrollEndNotification && _groupDragging) {
       _groupDragging = false;
       final page = _groupPager?.page?.round();
+      _groupPreview.value = null;
       if (page != null && page != details.group) _swipeTo(details, page);
     }
     return false;
@@ -3857,8 +2201,8 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
       pager
           .animateToPage(
             group,
-            duration: Motion.of(context, Motion.long),
-            curve: Motion.standard,
+            duration: const Duration(milliseconds: 260),
+            curve: Curves.easeOutCubic,
           )
           .whenComplete(() {
             if (_groupTarget == group) _groupTarget = null;
@@ -3954,7 +2298,7 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
     int columns,
     double extent,
   ) {
-    final current = _currentIndex(details);
+    final current = details.currentIndex;
     final start = group * episodeGroupSize;
     final episodes = details.episodesIn(group);
     final named = episodesNamed(details.episodes);
@@ -3970,8 +2314,7 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
         metrics: m,
         current: index == current,
         watched: current != null && index < current,
-        v3: _v3,
-        onPressed: () => unawaited(_playFloating(index)),
+        onPressed: () => _play(index),
       );
     }
 
@@ -4006,57 +2349,51 @@ class _GroupChip extends StatelessWidget {
     required this.selected,
     required this.metrics,
     required this.onPressed,
-    this.v3 = false,
   });
   final String label;
   final bool selected;
   final _Metrics metrics;
   final VoidCallback onPressed;
-  final bool v3;
 
   @override
   Widget build(BuildContext context) {
-    if (!v3) {
-      return FocusRing(
-        radius: metrics.chipRadius,
-        child: PillButton(
-          label: label,
-          dense: true,
-          style: selected ? PillStyle.primary : PillStyle.chip,
-          onPressed: onPressed,
-        ),
-      );
-    }
-    // 选集分段胶囊（1-20/21-40…）：选中白底黑字，未选玻璃胶囊。
+    final colors = Theme.of(context).colorScheme;
+    final m = metrics;
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(m.chipRadius),
+    );
+    final padding = EdgeInsets.symmetric(horizontal: m.chipPadding);
+    final size = Size(0, m.chip);
     return FocusRing(
-      radius: V3.radiusChip,
-      child: Material(
-        color: selected ? V3.pillWhite : V3.glassCard,
-        shape: StadiumBorder(
-          side: BorderSide(
-            color: selected ? Colors.transparent : V3.glassCardBorder,
-          ),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onPressed,
-          child: Container(
-            height: V3.chipHeight,
-            alignment: Alignment.center,
-            padding: const EdgeInsets.symmetric(horizontal: V3.chipPaddingH),
-            child: Text(
-              label,
-              style: TextStyle(
-                fontSize: V3.fontChip,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w600,
-                color: selected
-                    ? V3.onPillWhite
-                    : Colors.white.withValues(alpha: .85),
+      radius: m.chipRadius,
+      child: selected
+          ? FilledButton.tonal(
+              onPressed: onPressed,
+              style: FilledButton.styleFrom(
+                shape: shape,
+                padding: padding,
+                minimumSize: size,
+                textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(
+                  fontSize: m.chipText,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
+              child: Text(label),
+            )
+          : OutlinedButton(
+              onPressed: onPressed,
+              style: OutlinedButton.styleFrom(
+                shape: shape,
+                padding: padding,
+                minimumSize: size,
+                foregroundColor: colors.onSurfaceVariant,
+                side: BorderSide(color: colors.outlineVariant),
+                textStyle: Theme.of(
+                  context,
+                ).textTheme.labelLarge?.copyWith(fontSize: m.chipText),
+              ),
+              child: Text(label),
             ),
-          ),
-        ),
-      ),
     );
   }
 }
@@ -4070,48 +2407,32 @@ class _EpisodeCell extends StatelessWidget {
     required this.current,
     required this.watched,
     required this.onPressed,
-    this.v3 = false,
   });
   final Episode episode;
   final bool named;
   final _Metrics metrics;
   final bool current;
   final bool watched;
-  final bool v3;
   final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final skin = appSkinOf(context);
+    final colors = theme.colorScheme;
     final dark = theme.brightness == Brightness.dark;
     final radius = BorderRadius.circular(metrics.cellRadius);
-    // 当前集与主按钮同一套：强调色的容器档，深色浅色都自动配对，不再写死黑白。
-    final inverseFill = theme.colorScheme.primaryContainer;
-    final inverseText = theme.colorScheme.onPrimaryContainer;
     final style = TextStyle(
       fontSize: named && metrics.columns == 0 ? 14 : metrics.cellText,
-      // 参考图集数格数字近白半粗；已看只轻微降灰，不消失。
-      fontWeight: v3
-          ? current
-                ? FontWeight.w700
-                : FontWeight.w600
-          : current
-          ? FontWeight.w700
+      fontWeight: current
+          ? FontWeight.w800
           : watched
           ? FontWeight.w400
-          : FontWeight.w500,
-      color: v3
-          ? current
-                ? V3.onPillWhite
-                : watched
-                ? V3.textSecondary
-                : V3.textPrimary
-          : current
-          ? inverseText
+          : FontWeight.w600,
+      color: current
+          ? colors.onPrimaryContainer
           : watched
-          ? skin.tertiaryText
-          : skin.primaryText,
+          ? colors.onSurfaceVariant
+          : colors.onSurface,
     );
     return FocusRing(
       radius: metrics.cellRadius,
@@ -4123,23 +2444,16 @@ class _EpisodeCell extends StatelessWidget {
         ].join(tr('，')),
         excludeSemantics: true,
         child: Material(
-          // V3 集数格：当前集白格黑字，其余玻璃格白字。
-          color: v3
-              ? current
-                    ? V3.pillWhite
-                    : V3.glassCard
-              : current
-              ? inverseFill
-              : Colors.transparent,
-          shape: RoundedRectangleBorder(
-            borderRadius: radius,
-            side: current
-                ? BorderSide.none
-                : BorderSide(color: v3 ? V3.glassCardBorder : skin.border),
-          ),
+          color: current
+              ? colors.primaryContainer
+              : metrics == _desktop
+              ? colors.surfaceContainerHighest
+              : colors.surfaceContainer,
+          borderRadius: radius,
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: onPressed,
+            overlayColor: AppTheme.overlay(style.color!),
             child: Stack(
               fit: StackFit.expand,
               children: [
@@ -4425,7 +2739,7 @@ class _OtherFollowsDialogState extends State<_OtherFollowsDialog> {
                       padding: const EdgeInsets.only(top: 12),
                       child: Text(
                         error,
-                        style: TextStyle(fontSize: 14, color: colors.error),
+                        style: TextStyle(fontSize: 13, color: colors.error),
                       ),
                     ),
                 ],

@@ -17,6 +17,7 @@ import 'boss_key.dart';
 import 'crash_reporter.dart';
 import 'core_bridge.dart';
 import 'diary_service.dart';
+import 'explore_feed.dart';
 import 'local_files.dart';
 import 'local_resources.dart';
 import 'link_diagnostics.dart';
@@ -31,7 +32,10 @@ import 'source_modules.dart';
 import 'ui/app.dart';
 import 'ui/modules/module_restore.dart';
 import 'ui/player/playback_handle.dart';
+import 'ui/sections/section_page.dart' show initSectionCoverCache;
+import 'ui/sections/section_switcher.dart' show preloadCustomBackground;
 import 'ui/theme/app_theme.dart';
+import 'vpn/subscription_manager.dart' show VpnController;
 import 'window_frame.dart';
 import 'window_on_top.dart';
 import 'windows_data_migration.dart';
@@ -101,6 +105,10 @@ Future<void> main() async {
     '[App] 应用启动，版本: ${device.version}, '
     '平台: ${Platform.operatingSystem}$rendering',
   );
+  await Future.wait([
+    initSectionCoverCache(),
+    preloadCustomBackground(),
+  ]).timeout(const Duration(milliseconds: 250), onTimeout: () => []);
   runApp(AppBootstrap(device: device));
 }
 
@@ -281,12 +289,18 @@ class _AppBootstrapState extends State<AppBootstrap>
         ),
       ).wait;
       local.sourcesChanged();
+      ExploreFeed.shared(repository, local);
       unawaited(CrashReporter.flush(userEnabled: local.crashReports));
       if (!mounted) return;
       setState(() {
         store = local;
         repository.access = local;
       });
+      VpnController.instance.bindSettingsGateway(
+        load: repository.resourceSettings,
+        save: repository.saveResourceSettings,
+      );
+      unawaited(VpnController.instance.ensureLoaded());
       unawaited(bootstrapAppProxy(repository.proxyAgentStatus));
       // 首次启动把通知/存储权限一次申请齐；没给的之后去系统设置开。
       WidgetsBinding.instance.addPostFrameCallback((_) {
