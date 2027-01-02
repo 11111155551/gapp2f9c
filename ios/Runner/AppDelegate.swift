@@ -14,6 +14,7 @@ import MediaPlayer
   private var mediaControls: MediaControls?
   private var pythonSpiderBridge: PythonSpiderBridge?
   private var avPlayerBridge: AVPlayerBridge?
+  private var concordBridge: ConcordProxyBridge?
 
   private var keyWindow: UIWindow? {
     UIApplication.shared.connectedScenes
@@ -69,6 +70,12 @@ import MediaPlayer
     }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "MediaControls") {
       mediaControls = MediaControls(messenger: registrar.messenger())
+    }
+    // Concord 本地代理：与糖果自有二改代理（Go/FFI）并存，独立通道 com.guoapp.app2/vpn。
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "Concord") {
+      concordBridge = ConcordProxyBridge(messenger: registrar.messenger())
+      // 上次留着代理则在后台按已存 profile 恢复；未启动/无配置则直接跳过。
+      ConcordProxyController.shared.restoreIfDesired()
     }
     // 「登录与验证」用：把内嵌浏览器（WKWebView）里的整站 Cookie 交给 Dart。
     // 走 httpCookieStore 才能拿到 httpOnly 的登录会话与 cf_clearance，

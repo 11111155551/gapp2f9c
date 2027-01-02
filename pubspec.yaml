@@ -17,6 +17,9 @@ dependencies:
   media_kit: 1.2.6
   media_kit_video: 2.0.1
   media_kit_libs_video: ^1.0.7
+  # MDK/fvp 第三内核：libmdk Metal 零拷贝 + VideoToolbox 硬解。
+  # 兼容性（与 media_kit 1.2.6 / media_kit_video 2.0.1）需 macOS CI 首次 pub get 验证。
+  fvp: ^0.40.0
   path: ^1.9.1
   path_provider: ^2.1.5
   path_provider_platform_interface: ^2.1.3

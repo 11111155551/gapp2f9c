@@ -147,9 +147,8 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
         let item = AVPlayerItem(asset: asset)
         attach(item: item)
         player.replaceCurrentItem(with: item)
-        // 对齐红果 ensurePiP：open 阶段即建 PiP 控制器并挂 possible 观察，
-        // 不等用户点小窗才建；possible 由系统在图层挂树/出帧后翻 true。
-        ensurePipController()
+        // PiP 控制器不在这里常驻创建：仅手动点小窗（pipStart）时才建并绑定图层，
+        // 平时后台不持有可被系统自动唤起的 PiP 源。
 
         if startMs > 0 {
             player.seek(to: CMTime(seconds: startMs / 1000.0, preferredTimescale: 600))
@@ -220,7 +219,6 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
     }
 
     func pipStatus() -> [String: Any] {
-        ensurePipController()
         let controller = pipController
         return [
             "supported": AVPictureInPictureController.isPictureInPictureSupported(),
@@ -318,7 +316,6 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
         let item = AVPlayerItem(asset: asset)
         attach(item: item)
         player.replaceCurrentItem(with: item)
-        ensurePipController()
         currentTag = n.tag
         lastSize = .zero
         emit(transitionTag: n.tag, auto: true)
@@ -330,7 +327,6 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
 
     func diagnostics() -> [String: Any] {
         let item = player.currentItem
-        ensurePipController()
         let pip = pipController
         let videoTracks = item?.tracks.filter { $0.assetTrack?.mediaType == .video }.count ?? 0
         let audioTracks = item?.tracks.filter { $0.assetTrack?.mediaType == .audio }.count ?? 0
@@ -433,9 +429,8 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
         // 先拆掉上一条 item 的观察者、时间监听和状态观察，换片后旧通知/旧回调不再累积。
         teardownPreviousAttachments()
 
-        // 前向预缓冲拉满（对齐 Exo 大缓冲档位）；AVPlayer 内部有自己的上限，
-        // 超出部分由系统收敛。保持 VideoToolbox 硬解，不在选项里禁用。
-        item.preferredForwardBufferDuration = 35
+        // 前向预缓冲：取较小值，避免为凑满缓冲拖慢首帧上屏；抗卡顿由系统自适应。
+        item.preferredForwardBufferDuration = 5
 
         observers.append(NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,

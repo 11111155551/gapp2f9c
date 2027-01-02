@@ -374,6 +374,16 @@ abstract class AppRepository {
       throw AppFailure(tr('当前环境不支持安装模块'));
   Future<void> uninstallModule(String id) async =>
       throw AppFailure(tr('当前环境不支持卸载模块'));
+  Future<List<ModuleIndexEntry>> bundledIndex() async =>
+      throw AppFailure(tr('当前环境不支持模块索引'));
+  Future<({String file, String fileName, int count, List<String> skipped})>
+      exportModule([String id = '']) async =>
+      throw AppFailure(tr('当前环境不支持导出模块'));
+  Future<({List<({String file, String name})> packages, List<String> failures})>
+      expandModuleArchive(String file) async =>
+      throw AppFailure(tr('当前环境不支持导入模块包'));
+  Future<String> exportCompatRules() async =>
+      '{"version":1,"rules":[]}';
   Future<String> updateBundledModules() async => '';
   Future<ModuleCode> moduleCode(String id) async =>
       throw AppFailure(tr('当前环境不支持导出模块'));
@@ -1707,6 +1717,59 @@ class NativeRepository extends AppRepository {
     }
     final result = await _call({'action': 'uninstallModule', 'source': id});
     _installSources(result['sources']);
+  }
+
+  @override
+  Future<List<ModuleIndexEntry>> bundledIndex() async {
+    _adminPermission();
+    final result = await _call({'action': 'bundledIndex'});
+    return [
+      for (final row in result['items'] as List? ?? const [])
+        ModuleIndexEntry.fromJson(Map<String, dynamic>.from(row as Map)),
+    ];
+  }
+
+  @override
+  Future<({String file, String fileName, int count, List<String> skipped})>
+      exportModule([String id = '']) async {
+    _adminPermission();
+    final result = await _call({'action': 'exportModule', 'source': id});
+    return (
+      file: result['file'] as String,
+      fileName: result['fileName'] as String,
+      count: result['count'] as int? ?? 0,
+      skipped: [
+        for (final row in result['skipped'] as List? ?? const []) '$row',
+      ],
+    );
+  }
+
+  @override
+  Future<({List<({String file, String name})> packages, List<String> failures})>
+      expandModuleArchive(String file) async {
+    _adminPermission();
+    final result = await _call({'action': 'expandModuleArchive', 'file': file});
+    final files = [
+      for (final row in result['files'] as List? ?? const []) '$row',
+    ];
+    final names = [
+      for (final row in result['names'] as List? ?? const []) '$row',
+    ];
+    return (
+      packages: [
+        for (var i = 0; i < files.length; i++)
+          (file: files[i], name: i < names.length ? names[i] : files[i]),
+      ],
+      failures: [
+        for (final row in result['failures'] as List? ?? const []) '$row',
+      ],
+    );
+  }
+
+  @override
+  Future<String> exportCompatRules() async {
+    final data = await _call({'action': 'exportCompatRules'});
+    return data['rules'] as String? ?? '{"version":1,"rules":[]}';
   }
 
   @override

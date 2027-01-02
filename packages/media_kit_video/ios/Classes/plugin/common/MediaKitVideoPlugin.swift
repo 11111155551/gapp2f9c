@@ -25,6 +25,8 @@ public class MediaKitVideoPlugin: NSObject, FlutterPlugin {
         ? PictureInPicture(channel: pipChannel) : nil
       if let pip {
         instance.videoOutputManager.onFrame = { [weak instance] handle, texture in
+          // 非手动画中画期间不喂 PiP 图层，避免系统持有活跃全屏源在后台自动唤起小窗。
+          guard pip.isPresenting else { return }
           guard pip.needsFrame(handle: handle),
                 let frame = texture.copyPixelBuffer()?.takeRetainedValue() else { return }
           pip.enqueue(

@@ -36,6 +36,7 @@ import 'proxy_agent_card.dart';
 import 'storage_view.dart';
 import 'webdav_card.dart';
 import '../../vpn/vpn_page.dart';
+import '../../vpn/vpn_channel.dart';
 
 enum SettingsGroup {
   appearance('外观', Icons.palette_outlined),
@@ -73,10 +74,18 @@ Map<String, String> get _sourceProxyModes => {
   'follow': tr('跟随全局'),
   ..._proxyModes,
 };
+
+/// 两套可切换的代理内核：糖果自有二改内核（xray/sing-box 回落）与果映 Concord 内核。
+const _proxyEngines = {'candy': '糖果内核', 'concord': 'Concord 内核'};
 const _counts = {1: '1', 2: '2', 3: '3', 4: '4', 5: '5', 6: '6'};
 Map<AndroidPlayerEngine, String> get _androidEngines => {
   AndroidPlayerEngine.exoplayer: tr('ExoPlayer（默认）'),
   AndroidPlayerEngine.mpv: tr('mpv（兼容）'),
+};
+Map<PlayerEngine, String> get _iosEngines => {
+  PlayerEngine.mpv: tr('MPV 全能解码（默认）'),
+  PlayerEngine.avplayer: tr('Apple 原生 AVPlayer'),
+  PlayerEngine.mdk: tr('MDK（Metal 硬解）'),
 };
 Map<TelevisionDecoder, String> get _exoDecoders => {
   TelevisionDecoder.optimized: tr('默认（硬解优先）'),
@@ -260,6 +269,15 @@ class SettingsSection extends StatelessWidget {
               onChanged: (engine) =>
                   savePreferences(preferences.copyWith(androidEngine: engine)),
             ),
+          if (Platform.isIOS)
+            ValueTile<PlayerEngine>(
+              title: tr('播放内核'),
+              subtitle: tr('MPV 全能解码；AVPlayer 低功耗直通；MDK 兜底，下次播放生效'),
+              options: _iosEngines,
+              value: preferences.playerEngine,
+              onChanged: (engine) =>
+                  savePreferences(preferences.copyWith(playerEngine: engine)),
+            ),
           ValueTile<TelevisionDecoder>(
             title: tr('解码方式'),
             subtitle: Platform.isIOS
@@ -294,11 +312,11 @@ class SettingsSection extends StatelessWidget {
             onChanged: (value) =>
                 savePreferences(preferences.copyWith(autoAdvance: value)),
           ),
-          ValueTile<PlaybackBufferMode>(
+          ValueTile<BufferMode>(
             title: tr('播放缓冲'),
             subtitle: tr('大缓冲更抗线路抖动，下次播放生效'),
             options: {
-              for (final mode in PlaybackBufferMode.values) mode: mode.label,
+              for (final mode in BufferMode.values) mode: mode.label,
             },
             value: preferences.bufferMode,
             onChanged: (mode) =>
@@ -660,12 +678,13 @@ class SettingsSection extends StatelessWidget {
       ),
       SettingsCard(
         children: [
-          SettingsTile(
-            icon: Icons.lan_outlined,
-            title: tr('节点代理'),
-            subtitle: tr('订阅节点 · 按模块勾选走代理，未勾选直连'),
-            onTap: () => open(tr('节点代理'), (_) => const VpnView()),
-          ),
+          if (store.proxyEngine == 'concord')
+            SettingsTile(
+              icon: Icons.lan_outlined,
+              title: tr('节点代理'),
+              subtitle: tr('Concord 内核 · 订阅节点，按模块勾选走代理，未勾选直连'),
+              onTap: () => open(tr('节点代理'), (_) => const VpnView()),
+            ),
           ?_editorError(),
           ValueTile<int>(
             title: tr('同时下载数量'),
@@ -764,6 +783,23 @@ class SettingsSection extends StatelessWidget {
     ),
   ];
 
+  /// 切换代理内核：先停掉另一套再持久化选择。两套后端任一未就绪/未接通都忽略，
+  /// 不阻断 UI；Concord 侧原生桥尚未编译接通时 stop 会抛 VpnCoreUnavailable，吞掉即可。
+  Future<void> _switchProxyEngine(BuildContext context, String engine) async {
+    if (store.proxyEngine == engine) return;
+    final repo = AppScope.of(context).repository;
+    try {
+      if (engine == 'candy') {
+        await VpnChannel.instance.stop();
+      } else {
+        await repo.proxyAgentEnable(false);
+      }
+    } catch (_) {
+      // 另一套内核未就绪或尚未接通，忽略。
+    }
+    await store.setProxyEngine(engine);
+  }
+
   List<Widget> _network(BuildContext context) {
     final admin = store.profile.admin;
     final settings = editor.settings;
@@ -774,12 +810,22 @@ class SettingsSection extends StatelessWidget {
         _Note(settings.warning),
       SettingsCard(
         children: [
-          SettingsTile(
-            icon: Icons.lan_outlined,
-            title: tr('节点代理'),
-            subtitle: tr('订阅节点 · 按模块勾选走代理，未勾选直连'),
-            onTap: () => open(tr('节点代理'), (_) => const VpnView()),
+          ValueTile<String>(
+            title: tr('代理内核'),
+            subtitle: tr('两套内核并存，切换时自动停掉另一套，避免端口冲突'),
+            options: _proxyEngines,
+            value: store.proxyEngine,
+            onChanged: editable
+                ? (value) => _switchProxyEngine(context, value)
+                : null,
           ),
+          if (store.proxyEngine == 'concord')
+            SettingsTile(
+              icon: Icons.lan_outlined,
+              title: tr('节点代理'),
+              subtitle: tr('Concord 内核 · 订阅节点，按模块勾选走代理，未勾选直连'),
+              onTap: () => open(tr('节点代理'), (_) => const VpnView()),
+            ),
           ?_editorError(),
           ValueTile<String>(
             title: tr('连接方式'),
@@ -824,11 +870,12 @@ class SettingsSection extends StatelessWidget {
           ),
         ],
       ),
-      ProxyAgentCard(
-        editable: admin && editable,
-        note: tr('代理内核在 App 内运行，只接管小果自己的请求，不改变系统网络。已支持 VLESS（含 REALITY）、Trojan、Shadowsocks、Hysteria2；VMess、TUIC、SSR 和 Hysteria2 混淆暂不支持。'),
-        store: store,
-      ),
+      if (store.proxyEngine == 'candy')
+        ProxyAgentCard(
+          editable: admin && editable,
+          note: tr('代理内核在 App 内运行，只接管小果自己的请求，不改变系统网络。已支持 VLESS（含 REALITY）、Trojan、Shadowsocks、Hysteria2；VMess、TUIC、SSR 和 Hysteria2 混淆暂不支持。'),
+          store: store,
+        ),
       SettingsCard(
         children: [
           SettingsTile(

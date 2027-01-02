@@ -7,6 +7,7 @@ import 'package:path/path.dart' as path;
 
 import '../../android_exo_player.dart';
 import '../../core_bridge.dart';
+import '../../ios_av_player.dart';
 import '../../ios_mpv_queue_player.dart';
 import '../../local_store.dart';
 import '../../models.dart';
@@ -32,7 +33,7 @@ void ensureMediaKitInitialized() {
   );
 }
 
-Player _mpvPlayer(PlaybackBufferMode bufferMode) {
+Player _mpvPlayer(BufferMode bufferMode) {
   ensureMediaKitInitialized();
   final configuration = PlayerConfiguration(
     bufferSize: bufferMode.mpvDemuxerMaxBytes,
@@ -48,10 +49,18 @@ Player _mpvPlayer(PlaybackBufferMode bufferMode) {
   );
 }
 
+Player _avPlayerPlayer() {
+  final configuration = const PlayerConfiguration();
+  return Player(
+    configuration: configuration,
+    platformPlayer: IOSAvPlayer(configuration: configuration),
+  );
+}
+
 Player _exoPlayer({
   required bool software,
   required bool lowMemory,
-  required PlaybackBufferMode bufferMode,
+  required BufferMode bufferMode,
 }) {
   final configuration = const PlayerConfiguration();
   return Player(
@@ -84,6 +93,7 @@ class PlaybackHandle {
         preferences.androidEngine == AndroidPlayerEngine.exoplayer;
     final Player main;
     final Player? standby;
+    Player? fallback;
     if (useExoPlayer) {
       main = _exoPlayer(
         software: decoder == TelevisionDecoder.software,
@@ -91,9 +101,18 @@ class PlaybackHandle {
         bufferMode: preferences.bufferMode,
       );
       standby = null;
+      fallback = () => _mpv(decoder);
+    } else if (Platform.isIOS &&
+        preferences.playerEngine == PlayerEngine.avplayer) {
+      // AVPlayer 低功耗直通；失败由会话层回退 mpv。MDK(fvp) 封装未就绪，
+      // 选择 mdk 时暂回落 mpv，待 fvp 内核接入后补第三兜底。
+      main = _avPlayerPlayer();
+      standby = null;
+      fallback = () => _mpv(decoder);
     } else {
       main = _mpv(decoder);
       standby = preopen && !Platform.isIOS ? _mpv(decoder) : null;
+      fallback = null;
     }
     session = PlaybackSession(
       repository: repository,
@@ -101,7 +120,7 @@ class PlaybackHandle {
       detail: detail,
       player: main,
       standby: standby,
-      nativeFallback: useExoPlayer ? () => _mpv(decoder) : null,
+      nativeFallback: fallback,
       index: index,
       position: position,
       autoplay: autoplay,
@@ -111,7 +130,7 @@ class PlaybackHandle {
   PlaybackHandle.forSession(this.session);
 
   late final PlaybackSession session;
-  PlaybackBufferMode _bufferMode = PlaybackBufferMode.standard;
+  BufferMode _bufferMode = BufferMode.balanced;
   final _videos = <Player, VideoController>{};
 
   VideoController? video(Player player) => _videos[player];

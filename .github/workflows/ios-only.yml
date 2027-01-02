@@ -113,6 +113,15 @@ jobs:
           for t in xml2-config xslt-config pkg-config; do command -v "$t" >/dev/null 2>&1 && echo "$t: $(command -v $t)" || echo "$t: (missing)"; done
           echo "--- CMake ---"
           command -v cmake >/dev/null 2>&1 && cmake --version | head -1 || echo "cmake: (missing)"
+      - name: Setup Rust toolchain (Concord kernel)
+        if: ${{ !cancelled() }}
+        uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios-sim
+      - name: Build Concord iOS static framework
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash scripts/build_concord_ios.sh
       - name: Build unsigned iOS packages
         env:
           # 诊断期临时把 lxml 加入编译清单（C 扩展失败降级纯 P1，不阻断出包）；

@@ -32,10 +32,14 @@ const danmakuColors = [
 
 enum AndroidPlayerEngine { exoplayer, mpv }
 
-/// iOS 播放内核：mpv 为现有默认；avplayer 为苹果系统 AVPlayer 备选内核（兼容/投屏）。
+/// iOS 播放内核：
+/// mpv 为现有默认（libmpv/ffmpeg 全能解码）；
+/// avplayer 为苹果系统 AVPlayer（低功耗、系统硬解直通、投屏/PiP）；
+/// mdk 为 fvp/libmdk（Metal 零拷贝、VideoToolbox 硬解、杜比视界/HDR，第三兜底内核）。
 enum PlayerEngine {
   mpv('mpv'),
-  avplayer('avplayer');
+  avplayer('avplayer'),
+  mdk('mdk');
 
   const PlayerEngine(this._name);
   final String _name;
@@ -73,6 +77,14 @@ enum BufferMode {
 
   final String _label;
   String get label => tr(_label);
+
+  /// 对应 media_kit PlayerConfiguration.bufferSize（字节），与
+  /// PlaybackSession._configure 里各档 demuxer 上限保持同一量级。
+  int get mpvDemuxerMaxBytes => switch (this) {
+        BufferMode.large => 512 << 20,
+        BufferMode.balanced => 256 << 20,
+        BufferMode.lowLatency => 16 << 20,
+      };
 }
 
 enum DanmakuCoverage {
@@ -204,6 +216,7 @@ class PlaybackPreferences {
     this.videoFit = VideoFit.auto,
     this.desktopBindings = const DesktopPlayerBindings(),
     this.diagnosticLogging = true,
+    this.resolveRetry = true,
   });
 
   final double speed;
@@ -263,6 +276,9 @@ class PlaybackPreferences {
   /// 诊断/代理日志总开关：关闭后内核不写 app.log、不记代理内存日志。
   final bool diagnosticLogging;
 
+  /// 解析失败/持续缓冲时是否自动重试/换线一次。
+  final bool resolveRetry;
+
   bool preopens({required bool television}) => preopen ?? !television;
 
   PlaybackPreferences copyWith({
@@ -309,6 +325,7 @@ class PlaybackPreferences {
     VideoFit? videoFit,
     DesktopPlayerBindings? desktopBindings,
     bool? diagnosticLogging,
+    bool? resolveRetry,
   }) => PlaybackPreferences(
     speed: speed ?? this.speed,
     quality: quality ?? this.quality,
@@ -353,6 +370,7 @@ class PlaybackPreferences {
     videoFit: videoFit ?? this.videoFit,
     desktopBindings: desktopBindings ?? this.desktopBindings,
     diagnosticLogging: diagnosticLogging ?? this.diagnosticLogging,
+    resolveRetry: resolveRetry ?? this.resolveRetry,
   );
 
   Map<String, dynamic> toJson() => {
@@ -399,6 +417,7 @@ class PlaybackPreferences {
     if (skipOutroSeconds > 0) 'skipOutroSeconds': skipOutroSeconds,
     if (volumeBoost) 'volumeBoost': volumeBoost,
     if (!diagnosticLogging) 'diagnosticLogging': diagnosticLogging,
+    if (!resolveRetry) 'resolveRetry': resolveRetry,
     'videoFit': videoFit.name,
     if (!desktopBindings.isDefault) 'desktopBindings': desktopBindings.toJson(),
   };
@@ -506,6 +525,7 @@ class PlaybackPreferences {
       ),
       volumeBoost: boolOr('volumeBoost', false),
       diagnosticLogging: boolOr('diagnosticLogging', true),
+      resolveRetry: boolOr('resolveRetry', true),
       videoFit: VideoFit.values.asNameMap()[value['videoFit']] ?? VideoFit.auto,
       desktopBindings: DesktopPlayerBindings.fromJson(value['desktopBindings']),
     );

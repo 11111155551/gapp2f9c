@@ -15,6 +15,7 @@ import 'direct_playback.dart';
 import 'diary_service.dart';
 import 'follow_state.dart';
 import 'ios_av_player.dart';
+import 'ios_mpv_profile.dart';
 import 'ios_mpv_queue_player.dart';
 import 'local_store.dart';
 import 'media_controls.dart';
@@ -2105,6 +2106,17 @@ class PlaybackSession extends ChangeNotifier {
     // 非 iOS 听剧期间新开的集 vid=no，关听剧后没人写回 auto，
     // 永久黑屏只剩声音。
     await platform.setProperty('vid', _videoHidden ? 'no' : 'auto');
+
+    // iOS mpv 增强调优：NV12 零拷贝、直渲染、ASS 排版、HDR 映射、人声预设等。
+    // 仅作用于 NativePlayer(libmpv)；AVPlayer/Exo 内核不接 mpv 属性。
+    if (Platform.isIOS && platform is NativePlayer) {
+      await IosMpvProfile.applyToPlayer(
+        platform.setProperty,
+        hdr: IosHdrToneMappingMode.fromId(null),
+        vocal: VocalLoudnessPreset.fromId(null),
+        isLive: liveStream,
+      );
+    }
   }
 
   Future<void> play(

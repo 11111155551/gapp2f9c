@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'app_language.dart';
 import 'catalog_sort.dart' show normalizedSearchText;
 import 'diary_service.dart';
+import 'dock_preferences.dart';
 import 'download_preferences.dart';
 import 'follow_state.dart';
 import 'legacy_secret_cleanup.dart';
@@ -14,6 +15,7 @@ import 'local_files.dart';
 import 'local_profiles.dart';
 import 'local_snapshot.dart';
 import 'models.dart';
+import 'page_animation.dart';
 import 'playback_preferences.dart';
 import 'stats/watch_log.dart';
 import 'theme_color.dart';
@@ -161,6 +163,7 @@ class LocalStore extends ChangeNotifier {
   Map<String, FollowCheck> _followChecks = {};
   Map<String, Object?> _settings = {};
   Map<String, Object?> _userSettings = {};
+  DockPreferences? _cachedDock;
   Future<void> _writes = Future<void>.value();
   List<LocalProfile> _profiles = [];
   String _current = 'default';
@@ -707,6 +710,59 @@ class LocalStore extends ChangeNotifier {
     for (final site in SourceSite.values)
       if (!locked && profile.allows(site.id)) site,
   ];
+
+  bool get mangaSectionInstalled =>
+      preferences.getBool('section.manga.installed') ?? false;
+  bool get animeSectionInstalled =>
+      preferences.getBool('section.anime.installed') ?? false;
+
+  bool get desktopSidebar => preferences.getBool('desktopSidebar') ?? false;
+
+  DockPreferences get dockPreferences =>
+      _cachedDock ??= DockPreferences.fromJson(
+        Map<String, dynamic>.from(_map(_settings['dock'])),
+      );
+
+  PageAnimation get pageAnimation =>
+      PageAnimation.values.asNameMap()[preferences.getString('pageAnimation')] ??
+      PageAnimation.defaultMode;
+
+  Future<void> setDesktopSidebar(bool value) => _queue(() async {
+    await preferences.setBool('desktopSidebar', value);
+    _notify();
+  });
+
+  Future<void> setMangaSectionInstalled(bool value) => _queue(() async {
+    await preferences.setBool('section.manga.installed', value);
+    _notify();
+  });
+
+  Future<void> setAnimeSectionInstalled(bool value) => _queue(() async {
+    await preferences.setBool('section.anime.installed', value);
+    _notify();
+  });
+
+  Future<void> setPageAnimation(PageAnimation value) => _queue(() async {
+    await preferences.setString('pageAnimation', value.name);
+    _notify();
+  });
+
+  /// 代理内核选择：`candy` = 糖果自有二改内核（xray/sing-box 回落，FFI 直连 Go 库）；
+  /// `concord` = 果映 Concord 内核（Rust 静态库，独立通道 com.guoapp.app2/vpn）。
+  /// 两套并存、独立入口；切换时由页面层互斥停掉另一套，避免端口冲突。
+  String get proxyEngine => preferences.getString('proxyEngine') ?? 'candy';
+
+  Future<void> setProxyEngine(String value) => _queue(() async {
+    await preferences.setString('proxyEngine', value);
+    _notify();
+  });
+
+  Future<void> setDockPreferences(DockPreferences value) {
+    _cachedDock = value;
+    _settings = {..._settings, 'dock': value.toJson()};
+    _notify();
+    return _queue(() => _saveSettings(_settings));
+  }
 
   bool sourceEnabled(String source) => switch (_settings['sourceSwitches']) {
     final Map switches when switches[source] is bool =>

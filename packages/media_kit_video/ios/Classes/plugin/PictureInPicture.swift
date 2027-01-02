@@ -64,6 +64,8 @@ final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
   private var possibleObservation: NSKeyValueObservation?
 
   var selectedHandle: Int64? { playback?.handle }
+  /// 是否正处于手动画中画（供插件层决定要不要继续把渲染帧喂给 PiP 图层）。
+  var isPresenting: Bool { presenting }
   private var presenting: Bool { starting || controller.isPictureInPictureActive }
   private var hasTimeline: Bool {
     guard let playback else { return false }
@@ -112,7 +114,13 @@ final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
       try? session.setCategory(.playback)
       try? session.setActive(true)
     }
-    attachLayer()
+    // 仅手动进入画中画期间才把 PiP 图层挂到全屏层；平时不持有活跃 PiP 源，
+    // 避免系统在退后台时把全屏视频源自动唤起为画中画。
+    if presenting {
+      attachLayer()
+    } else {
+      layer.removeFromSuperlayer()
+    }
     if previous?.generation != next.generation || previous?.handle != next.handle {
       trace("handoff generation=\(next.generation) position=\(next.position.seconds) duration=\(next.duration.seconds) rate=\(next.rate) continues=\(next.continues) active=\(presenting)")
       pendingFrame = nil
@@ -305,7 +313,8 @@ final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
   func needsFrame(handle: Int64) -> Bool {
     guard let playback, playback.handle == handle, playback.acceptingFrames,
           !playback.failed else { return false }
-    return !hasTimeline || presenting
+    // 只有手动画中画期间才需要把渲染帧喂给 PiP 图层。
+    return presenting
   }
 
   func enqueue(
@@ -313,7 +322,7 @@ final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
   ) {
     guard let playback, playback.handle == handle,
           refresh ? hasTimeline : needsFrame(handle: handle) else { return }
-    if layer.superlayer == nil { attachLayer() }
+    if presenting, layer.superlayer == nil { attachLayer() }
     if layer.status == .failed { layer.flush() }
     guard !hasTimeline || layer.isReadyForMoreMediaData,
           let buffer = decodedFrame ? source : copyFrame(source) else { return }

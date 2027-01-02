@@ -17,6 +17,9 @@
 		AB43A1D4B12B4F6EB9116137 /* AVPlayerBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62DE16963FF947D1B914AD4C /* AVPlayerBridge.swift */; };
 		C0FFEE010000000000000001 /* AirPlayRouteButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE020000000000000002 /* AirPlayRouteButton.swift */; };
 		D1A2B3C400010000000000A1 /* AvPlayerViewFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1A2B3C400020000000000A2 /* AvPlayerViewFactory.swift */; };
+		C0FFEE21A000000000000021 /* ConcordCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE20A000000000000020 /* ConcordCore.swift */; };
+		C0FFEE23A000000000000023 /* ConcordProxyController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE22A000000000000022 /* ConcordProxyController.swift */; };
+		C0FFEE25A000000000000025 /* ConcordProxyBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE24A000000000000024 /* ConcordProxyBridge.swift */; };
 		97C146FC1CF9000F007C117D /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FA1CF9000F007C117D /* Main.storyboard */; };
 		97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FD1CF9000F007C117D /* Assets.xcassets */; };
 		97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */; };
@@ -60,6 +63,10 @@
 		62DE16963FF947D1B914AD4C /* AVPlayerBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AVPlayerBridge.swift; sourceTree = "<group>"; };
 		C0FFEE020000000000000002 /* AirPlayRouteButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirPlayRouteButton.swift; sourceTree = "<group>"; };
 		D1A2B3C400020000000000A2 /* AvPlayerViewFactory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AvPlayerViewFactory.swift; sourceTree = "<group>"; };
+		C0FFEE20A000000000000020 /* ConcordCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConcordCore.swift; sourceTree = "<group>"; };
+		C0FFEE22A000000000000022 /* ConcordProxyController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConcordProxyController.swift; sourceTree = "<group>"; };
+		C0FFEE24A000000000000024 /* ConcordProxyBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConcordProxyBridge.swift; sourceTree = "<group>"; };
+		C0FFEE26A000000000000026 /* concord_ios.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = concord_ios.h; sourceTree = "<group>"; };
 		7AFA3C8E1D35360C0083082E /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Release.xcconfig; path = Flutter/Release.xcconfig; sourceTree = "<group>"; };
 		9740EEB21CF90195004384FC /* Debug.xcconfig */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.xcconfig; name = Debug.xcconfig; path = Flutter/Debug.xcconfig; sourceTree = "<group>"; };
 		9740EEB31CF90195004384FC /* Generated.xcconfig */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.xcconfig; name = Generated.xcconfig; path = Flutter/Generated.xcconfig; sourceTree = "<group>"; };
@@ -137,6 +144,10 @@
 				62DE16963FF947D1B914AD4C /* AVPlayerBridge.swift */,
 				C0FFEE020000000000000002 /* AirPlayRouteButton.swift */,
 				D1A2B3C400020000000000A2 /* AvPlayerViewFactory.swift */,
+				C0FFEE20A000000000000020 /* ConcordCore.swift */,
+				C0FFEE22A000000000000022 /* ConcordProxyController.swift */,
+				C0FFEE24A000000000000024 /* ConcordProxyBridge.swift */,
+				C0FFEE26A000000000000026 /* concord_ios.h */,
 			);
 			path = Runner;
 			sourceTree = "<group>";
@@ -313,6 +324,9 @@
 				AB43A1D4B12B4F6EB9116137 /* AVPlayerBridge.swift in Sources */,
 				C0FFEE010000000000000001 /* AirPlayRouteButton.swift in Sources */,
 				D1A2B3C400010000000000A1 /* AvPlayerViewFactory.swift in Sources */,
+				C0FFEE21A000000000000021 /* ConcordCore.swift in Sources */,
+				C0FFEE23A000000000000023 /* ConcordProxyController.swift in Sources */,
+				C0FFEE25A000000000000025 /* ConcordProxyBridge.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

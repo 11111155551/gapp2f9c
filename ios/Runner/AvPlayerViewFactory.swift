@@ -12,7 +12,7 @@ import AVFoundation
 /// 窗口挂载（didMoveToWindow）与后续布局（layoutSubviews）都会重新查实例补绑，
 /// 避免图层一直挂不进宿主视图层级。
 final class AvPlayerViewFactory: NSObject, FlutterPlatformViewFactory {
-    private weak var bridge: AVPlayerBridge?
+    private let bridge: AVPlayerBridge?
 
     init(bridge: AVPlayerBridge?) {
         self.bridge = bridge
@@ -81,7 +81,7 @@ private final class AvPlayerHostView: UIView {
 
 final class AvPlayerPlatformView: NSObject, FlutterPlatformView {
     private let container: AvPlayerHostView
-    private weak var bridge: AVPlayerBridge?
+    private let bridge: AVPlayerBridge?
     private let playerId: Int
     private weak var playerLayer: AVPlayerLayer?
 
