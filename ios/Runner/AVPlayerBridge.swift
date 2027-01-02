@@ -157,13 +157,13 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
 
     /// 把音频会话落到 playback 类别：绕过 Ring/Silent 静音拨杆，并允许 AirPlay
     /// 输出。类别只在首次配齐一次，全程不 `setActive(false)`——反复 deactivate
-    /// 会丢掉已建立的 AirPlay 路由；仅当会话未激活时再激活。policy 用
-    /// longFormVideo 配对 Info.plist 的 LongFormVideo：不设此策略的视频内容会被
-    /// 留在本机，即便系统在把长视频路由到 AirPlay 也不外推。
+    /// 会丢掉已建立的 AirPlay 路由。长视频策略由 Info.plist
+    /// `AVInitialRouteSharingPolicy=LongFormVideo` 承担；运行时只设
+    /// category+mode，不再传 policy/options（该组合在部分机型抛 OSStatus -50）。
     private func activatePlaybackSession() {
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.playback, mode: .moviePlayback, policy: .longFormVideo, options: [.allowAirPlay])
+            try session.setCategory(.playback, mode: .moviePlayback)
             lastSessionError = ""
         } catch {
             let ns = error as NSError
