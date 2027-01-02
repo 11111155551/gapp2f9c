@@ -43,6 +43,10 @@ workflows:
           # 设备包需要预编译 mpv 依赖集（native/build/darwin-mpv/ios-arm64/Frameworks/Mpv.framework），
           # 原仓库脚本只在模拟器分支里跑这一步，设备构建得显式准备
           ( cd native/darwin_mpv && python3 build.py --platform ios --arch arm64 )
+          # Go 核心静态库 + DuanjuCore.xcframework 必须由仓库脚本生成，否则链接时 _DuanjuRequest/_DuanjuFree 未定义
+          echo "== 构建 Go 核心（c-archive → xcframework）"
+          python3 scripts/build_ios.py --core-only
+          ls ios/DuanjuCore/DuanjuCore.xcframework
           echo "== 生成 Flutter 构建配置"
           flutter build ios --config-only --release --no-codesign
           echo "== pod install"
