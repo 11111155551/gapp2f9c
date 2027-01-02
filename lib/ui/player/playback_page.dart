@@ -202,6 +202,13 @@ class _PlaybackPageState extends State<PlaybackPage> {
     // returnHandleOnExit 时无条件交还停靠：不受 keepPlayingOnExit
     // 限制，暂停/报错态也交回；只保留显式关闭、电视、会话失效、
     // 资料锁定与无停靠控制器这几道安全闸。
+    // 画中画进行中退出页面：小窗要悬浮保留，不能 dispose 掉播放器，
+    // 否则原生 PiP 控制器随实例一起销毁、小窗直接关掉。PiP 态豁免
+    // 退出续播开关（AvPlayer 桥读自身 pipActive，mpv 线读 PiP 单例）。
+    final pipPlatform = _session.player.platform;
+    final pipActive =
+        (pipPlatform is IOSAvPlayer && pipPlatform.pipActive.value) ||
+        _pip.active;
     final canDock =
         !_forceDispose &&
         !_televisionCached &&
@@ -209,6 +216,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
         !widget.store.locked &&
         _backgroundPlayback != null &&
         (widget.returnHandleOnExit ||
+            pipActive ||
             (_session.keepPlayingOnExit &&
                 !_session.paused &&
                 _session.error == null));
