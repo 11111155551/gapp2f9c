@@ -1807,6 +1807,7 @@ class LocalStore extends ChangeNotifier {
     required bool download,
     bool browse = true,
     String? pin,
+    String? avatar,
   }) => _queue(() async {
     _requireAdmin();
     final old = _profiles.where((profile) => profile.id == id).firstOrNull;
@@ -1847,6 +1848,7 @@ class LocalStore extends ChangeNotifier {
       browse: isAdmin ? true : browse,
       salt: salt,
       pinHash: hash,
+      avatar: avatar ?? old?.avatar ?? '',
     );
     final profiles =
         [

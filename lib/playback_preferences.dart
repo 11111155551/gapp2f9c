@@ -231,6 +231,9 @@ class PlaybackPreferences {
     this.desktopBindings = const DesktopPlayerBindings(),
     this.diagnosticLogging = true,
     this.resolveRetry = true,
+    this.danmakuBlockEnabled = true,
+    this.backgroundPlaybackSources = const [],
+    this.keepPlayingOnExitSources = const [],
   });
 
   final double speed;
@@ -293,6 +296,23 @@ class PlaybackPreferences {
   /// 解析失败/持续缓冲时是否自动重试/换线一次。
   final bool resolveRetry;
 
+  /// 是否屏蔽含屏蔽词的弹幕。
+  final bool danmakuBlockEnabled;
+
+  /// 允许后台播放的自定义模块 id 清单（空=全部）。
+  final List<String> backgroundPlaybackSources;
+
+  /// 退出后继续播放的自定义模块 id 清单（空=全部）。
+  final List<String> keepPlayingOnExitSources;
+
+  bool backgroundPlaybackAllowed(String source) =>
+      backgroundPlaybackSources.isEmpty ||
+      backgroundPlaybackSources.contains(source);
+
+  bool keepPlayingOnExitFor(String source) =>
+      keepPlayingOnExitSources.isEmpty ||
+      keepPlayingOnExitSources.contains(source);
+
   bool preopens({required bool television}) => preopen ?? !television;
 
   PlaybackPreferences copyWith({
@@ -340,6 +360,9 @@ class PlaybackPreferences {
     DesktopPlayerBindings? desktopBindings,
     bool? diagnosticLogging,
     bool? resolveRetry,
+    bool? danmakuBlockEnabled,
+    List<String>? backgroundPlaybackSources,
+    List<String>? keepPlayingOnExitSources,
   }) => PlaybackPreferences(
     speed: speed ?? this.speed,
     quality: quality ?? this.quality,
@@ -385,6 +408,11 @@ class PlaybackPreferences {
     desktopBindings: desktopBindings ?? this.desktopBindings,
     diagnosticLogging: diagnosticLogging ?? this.diagnosticLogging,
     resolveRetry: resolveRetry ?? this.resolveRetry,
+    danmakuBlockEnabled: danmakuBlockEnabled ?? this.danmakuBlockEnabled,
+    backgroundPlaybackSources:
+        backgroundPlaybackSources ?? this.backgroundPlaybackSources,
+    keepPlayingOnExitSources:
+        keepPlayingOnExitSources ?? this.keepPlayingOnExitSources,
   );
 
   Map<String, dynamic> toJson() => {
@@ -432,6 +460,11 @@ class PlaybackPreferences {
     if (volumeBoost) 'volumeBoost': volumeBoost,
     if (!diagnosticLogging) 'diagnosticLogging': diagnosticLogging,
     if (!resolveRetry) 'resolveRetry': resolveRetry,
+    if (!danmakuBlockEnabled) 'danmakuBlockEnabled': danmakuBlockEnabled,
+    if (backgroundPlaybackSources.isNotEmpty)
+      'backgroundPlaybackSources': backgroundPlaybackSources,
+    if (keepPlayingOnExitSources.isNotEmpty)
+      'keepPlayingOnExitSources': keepPlayingOnExitSources,
     'videoFit': videoFit.name,
     if (!desktopBindings.isDefault) 'desktopBindings': desktopBindings.toJson(),
   };
@@ -540,6 +573,17 @@ class PlaybackPreferences {
       volumeBoost: boolOr('volumeBoost', false),
       diagnosticLogging: boolOr('diagnosticLogging', true),
       resolveRetry: boolOr('resolveRetry', true),
+      danmakuBlockEnabled: boolOr('danmakuBlockEnabled', true),
+      backgroundPlaybackSources: (value['backgroundPlaybackSources'] is List)
+          ? (value['backgroundPlaybackSources'] as List)
+              .whereType<String>()
+              .toList()
+          : const [],
+      keepPlayingOnExitSources: (value['keepPlayingOnExitSources'] is List)
+          ? (value['keepPlayingOnExitSources'] as List)
+              .whereType<String>()
+              .toList()
+          : const [],
       videoFit: VideoFit.values.asNameMap()[value['videoFit']] ?? VideoFit.auto,
       desktopBindings: DesktopPlayerBindings.fromJson(value['desktopBindings']),
     );
