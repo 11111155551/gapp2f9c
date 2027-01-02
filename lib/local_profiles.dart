@@ -17,6 +17,7 @@ class LocalProfile {
     this.browse = true,
     this.salt = '',
     this.pinHash = '',
+    this.avatar = '',
   });
   final String id;
   final String name;
@@ -26,6 +27,7 @@ class LocalProfile {
   final bool browse;
   final String salt;
   final String pinHash;
+  final String avatar;
   bool get protected => salt.isNotEmpty && pinHash.isNotEmpty;
   bool allows(String source) => admin || sources.contains(source);
 
@@ -38,6 +40,7 @@ class LocalProfile {
     'browse': browse,
     'salt': salt,
     'pinHash': pinHash,
+    'avatar': avatar,
   };
 
   factory LocalProfile.fromJson(Map<String, dynamic> value) {
@@ -70,6 +73,7 @@ class LocalProfile {
       browse: value['browse'] != false,
       salt: salt,
       pinHash: hash,
+      avatar: (value['avatar'] as String? ?? '').trim(),
     );
   }
 }

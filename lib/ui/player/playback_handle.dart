@@ -60,7 +60,6 @@ Player _avPlayerPlayer() {
 Player _exoPlayer({
   required bool software,
   required bool lowMemory,
-  required BufferMode bufferMode,
 }) {
   final configuration = const PlayerConfiguration();
   return Player(
@@ -69,7 +68,6 @@ Player _exoPlayer({
       configuration: configuration,
       software: software,
       lowMemory: lowMemory,
-      bufferMode: bufferMode,
     ),
   );
 }
@@ -93,12 +91,11 @@ class PlaybackHandle {
         preferences.androidEngine == AndroidPlayerEngine.exoplayer;
     final Player main;
     final Player? standby;
-    Player? fallback;
+    Player Function()? fallback;
     if (useExoPlayer) {
       main = _exoPlayer(
         software: decoder == TelevisionDecoder.software,
         lowMemory: television,
-        bufferMode: preferences.bufferMode,
       );
       standby = null;
       fallback = () => _mpv(decoder);

@@ -32,6 +32,7 @@ dependencies:
   ffmpeg_kit_flutter_new_min_gpl: 2.6.7
   file_picker: 13.1.0
   crypto: ^3.0.7
+  qr: ^4.0.1
   encrypt: ^5.0.3
   window_manager: ^0.5.1
   package_info_plus: ^10.2.1

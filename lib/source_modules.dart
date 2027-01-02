@@ -223,6 +223,8 @@ class ModuleIndexEntry {
     required this.version,
     this.description = '',
     this.repo = '',
+    this.owner = '',
+    this.downloadUrl = '',
     this.adult = false,
     this.requiresLogin = false,
     this.bundled = false,
@@ -236,6 +238,8 @@ class ModuleIndexEntry {
         version: json['version'] as String? ?? '',
         description: json['description'] as String? ?? '',
         repo: json['repo'] as String? ?? '',
+        owner: json['owner'] as String? ?? '',
+        downloadUrl: json['downloadUrl'] as String? ?? '',
         adult: json['adult'] == true,
         requiresLogin: json['requiresLogin'] == true,
         bundled: json['bundled'] == true,
@@ -248,6 +252,8 @@ class ModuleIndexEntry {
   final String version;
   final String description;
   final String repo;
+  final String owner;
+  final String downloadUrl;
   final bool adult;
 
   /// 在线索引声明需登录（requiresLogin: true）。
@@ -257,6 +263,21 @@ class ModuleIndexEntry {
   final String codeHash;
 
   bool get loginRequired => requiresLogin || isLoginModuleId(id);
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'version': version,
+        'description': description,
+        'repo': repo,
+        'owner': owner,
+        'downloadUrl': downloadUrl,
+        'adult': adult,
+        'requiresLogin': requiresLogin,
+        'bundled': bundled,
+        'manifestHash': manifestHash,
+        'codeHash': codeHash,
+      };
 }
 
 class ModuleCode {

@@ -9001,7 +9001,6 @@ class _AnimePlayPageState extends State<_AnimePlayPage>
                   configuration: const PlayerConfiguration(),
                   platformPlayer: AndroidExoPlayer(
                     configuration: const PlayerConfiguration(),
-                    bufferMode: bufferMode,
                   ),
                 )
               : Player(

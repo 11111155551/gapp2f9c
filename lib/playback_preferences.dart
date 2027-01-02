@@ -85,6 +85,20 @@ enum BufferMode {
         BufferMode.balanced => 256 << 20,
         BufferMode.lowLatency => 16 << 20,
       };
+
+  /// mpv `cache-secs` / `demuxer-readahead-secs`（秒）。
+  int get mpvCacheSecs => switch (this) {
+        BufferMode.large => 30,
+        BufferMode.balanced => 15,
+        BufferMode.lowLatency => 5,
+      };
+
+  /// mpv `demuxer-max-back-bytes`（字节），回溯缓冲上限。
+  int get mpvDemuxerMaxBackBytes => switch (this) {
+        BufferMode.large => 128 << 20,
+        BufferMode.balanced => 64 << 20,
+        BufferMode.lowLatency => 16 << 20,
+      };
 }
 
 enum DanmakuCoverage {
