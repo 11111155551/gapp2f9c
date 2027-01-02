@@ -337,6 +337,7 @@ class PlaybackSession extends ChangeNotifier {
           'allows=${info['allowsExternal']} protected=${info['protectedContent']} '
           'obscured=${info['obscured']} host=${info['hostSize']} '
           'hostAttached=${info['hostAttached']} layerInTree=${info['layerInTree']} '
+          'ready=${info['readyForDisplay']} bufFull=${info['bufferFull']} '
           'layerFrame=${info['layerFrame']} sessionActive=${info['sessionActive']} '
           'instance=${info['instanceId']} req=${info['requestedPlayerId']} '
           'registry=${info['registryCount']} ids=${info['registryIds']} '

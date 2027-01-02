@@ -367,6 +367,8 @@ final class AvInstance: NSObject, AVPictureInPictureControllerDelegate {
             "protectedContent": item?.asset.hasProtectedContent ?? false,
             "hostAttached": playerLayer.superlayer != nil,
             "layerInTree": (playerLayer.superlayer?.delegate as? UIView)?.window != nil,
+            "readyForDisplay": playerLayer.isReadyForDisplay,
+            "bufferFull": item?.isPlaybackBufferFull ?? false,
             "hostSize": hostViewSize(),
             "layerFrame": "\(Int(playerLayer.frame.width))x\(Int(playerLayer.frame.height))",
             "instanceId": id,
